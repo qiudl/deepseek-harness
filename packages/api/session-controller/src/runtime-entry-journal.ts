@@ -15,11 +15,11 @@ import { RUNTIME_ENTRY_CONTRACT, parseRuntimeEntryBinding, parseRuntimeEntryRece
 import { createRuntimeEntryManifest, type RuntimeEntryManifestInputs } from './runtime-entry-manifest.ts'
 
 // Native entry is optional: importing the ordinary Web composition must not load SQLite.
-const requireSqlite = createRequire(import.meta.url)
 let sqliteConstructor: typeof DatabaseSync | undefined
 function openDatabase(...args: ConstructorParameters<typeof DatabaseSync>): DatabaseSync {
   if (sqliteConstructor === undefined) {
-    const sqlite = requireSqlite('node:sqlite') as typeof import('node:sqlite')
+    // The private Host bundle can be loaded from a data URL.
+    const sqlite = createRequire(process.execPath)('node:sqlite') as typeof import('node:sqlite')
     sqliteConstructor = sqlite.DatabaseSync
   }
   return new sqliteConstructor(...args)
