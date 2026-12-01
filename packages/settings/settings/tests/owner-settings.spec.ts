@@ -44,6 +44,33 @@ it('retains the owner file and its live consumers when the default model is unch
   expect(disposed).not.toHaveBeenCalled()
 })
 
+it('keeps an inherited model expression when the owner saves the same selection', async () => {
+  const { ctx, profile, ownerSettingsPath, start } = await configurationFixture({ ownerSettings: {
+    'default-model': { reasoningEffort: 'high' },
+  } })
+  await ctx.fiber.dispose()
+  const patch = "- id: default-model\n  config:\n    provider: test\n    model: !!js '\"original\"'\n"
+  writeFileSync(profile.patchPath, patch)
+  const reopened = await start()
+  const before = readFileSync(ownerSettingsPath)
+  const file = statSync(ownerSettingsPath)
+  const disposed = vi.fn()
+  await reopened.inject(['agentDefaultModel'], (scope) => { scope.effect(() => () => { disposed() }) })
+  const current = reopened.agentDefaultModel.currentSelection()
+  expect(current).toEqual({ provider: 'test', model: 'original', reasoningEffort: 'high' })
+
+  await reopened.agentDefaultModel.saveSelection(current)
+
+  expect(readFileSync(ownerSettingsPath)).toEqual(before)
+  expect(statSync(ownerSettingsPath).ino).toBe(file.ino)
+  expect(disposed).not.toHaveBeenCalled()
+  await reopened.agentDefaultModel.saveSelection({ ...current, model: 'chosen' })
+  expect(parse(readFileSync(ownerSettingsPath, 'utf8'))).toEqual({
+    'default-model': { model: 'chosen', reasoningEffort: 'high' },
+  })
+  expect(readFileSync(profile.patchPath, 'utf8')).toBe(patch)
+})
+
 it('uses the previous queued save when comparing the default model and reasoning effort', async () => {
   const { ctx, start } = await configurationFixture({ hmr: false, ownerSettings: {
     'default-model': { model: 'owner', reasoningEffort: 'high' },

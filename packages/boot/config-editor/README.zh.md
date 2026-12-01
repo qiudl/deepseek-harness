@@ -30,7 +30,7 @@ kind: "package-reference"
   name: '@deepseek-ai/dsh-config-editor'
 ```
 
-使用 [settings](../../settings/settings/README.zh.md) 提供只编辑即时字段的表单。编辑完整配置的调用方可使用 `ctx.configEditor.edit()`。普通字段保留 Loader 的正常生命周期。编辑回调在 profile 锁内执行，返回 `undefined` 即跳过持久化和配置更新。
+使用 [settings](../../settings/settings/README.zh.md) 提供只编辑即时字段的表单。编辑完整配置的调用方可使用 `ctx.configEditor.edit()`。普通字段保留 Loader 的正常生命周期。编辑回调在 profile 锁内执行，返回 `undefined` 即跳过持久化和配置更新。调用回调的第三个参数可对当前配置中的表达式求值。
 
 嵌入式 Host 将可选字段 `ownerSettingsPath` 设置为可变迁移代际设置文件的绝对路径。此模式将旧设置节合并到组合后的插件配置上，映射已改名的设置节，并将修改写回同一文件，供重启、旧配置认领和迁移导出读取。文件必须是仅属主可访问、单硬链接、不超过 16 MiB 的普通文件，且 YAML 各节必须是对象。文件缺失或不安全时拒绝启动；编辑器不会重命名源文件。写入保留未安装插件的设置节以及未编辑字段的凭据。应用失败时恢复之前的文件和 Loader 配置。
 
