@@ -239,18 +239,28 @@ function command<O extends keyof Commands>(operation: O, value: HostProjectMemor
           checkpoint: checkpoint(p.checkpoint),
           queryDigest: p.queryDigest === null ? null : digest(p.queryDigest),
         }
-        : { requestId: id(p.requestId), expectedScopeVersion: version(p.expectedScopeVersion), mode: p.mode }
+        : {
+          requestId: id(p.requestId),
+          expectedScopeVersion: version(p.expectedScopeVersion),
+          mode: p.mode,
+          ...('selectedSequence' in p && typeof p.selectedSequence === 'string'
+            ? { selectedSequence: sequence(p.selectedSequence) } : {}),
+        }
     ) as Commands[O]
   }
   if (operation === 'history_page' || operation === 'delta_page') {
-    const p = c as HostProjectMemoryCommands['history_page']
+    const p = c as HostProjectMemoryCommands['delta_page'] & { snapshotId?: string; selectedSequence?: string }
     return {
-      ...(operation === 'history_page' ? { snapshotId: id(p.snapshotId) } : {}),
+      ...(operation === 'history_page' ? { snapshotId: id(p.snapshotId as string) } : {}),
       journalEpoch: id(p.journalEpoch),
       afterCursor: p.afterCursor === null ? null : id(p.afterCursor),
       throughSequence: sequence(p.throughSequence),
       pageSize: p.pageSize,
       maxBytes: p.maxBytes,
+      ...(operation === 'history_page' && p.selectedSequence !== undefined
+        ? { selectedSequence: sequence(p.selectedSequence) } : {}),
+      ...(operation === 'delta_page' && p.skipThroughSequence !== undefined
+        ? { skipThroughSequence: sequence(p.skipThroughSequence) } : {}),
     } as Commands[O]
   }
   if (operation === 'search') {
@@ -264,6 +274,8 @@ function command<O extends keyof Commands>(operation: O, value: HostProjectMemor
     } as Commands[O]
   }
   const p = c as HostProjectMemoryCommands['evidence']
+  if ('mode' in p) return { mode: p.mode, journalEpoch: p.journalEpoch === null ? null : id(p.journalEpoch),
+    afterSequence: sequence(p.afterSequence) } as Commands[O]
   return {
     sourceEventId: id(p.sourceEventId),
     sourceRevision: version(p.sourceRevision),
@@ -737,7 +749,8 @@ export class DesktopProjectOperationMemory {
             )) ||
           ('items' in result &&
             result.items.some(i => i.snippet !== '' || i.rightId !== null || i.rightGeneration !== null)) ||
-          (d.operation === 'evidence' && (!('status' in result) || result.status !== 'missing'))
+          (d.operation === 'evidence' && (!('status' in result) ||
+            result.status !== ('mode' in req.commandBody ? 'source_controls' : 'missing')))
         )
           return unavailable()
         const sourceAuthorityVersion = decimal(out.sourceAuthorityVersion, true),

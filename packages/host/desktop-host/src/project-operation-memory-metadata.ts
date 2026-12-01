@@ -57,6 +57,7 @@ type Plan = Readonly<{
   sourceAuthorityVersion: string
   journalEpoch: string
   syncStartSequence: string | null
+  selectedSequence?: string
 }>
 type Published = Readonly<{
   proof: HostProjectMemorySourceProof
@@ -513,13 +514,16 @@ export class ProjectOperationMemoryMetadata {
   plan(directive: HostProjectMemoryDirective): Plan | null {
     const raw = this.options.database.get('plan', directive.requestId)
     if (raw === null) return null
-    const p = row(raw, ['requestId', 'contextDigest', 'sourceAuthorityVersion', 'journalEpoch', 'syncStartSequence'])
+    const selected = typeof raw === 'object' && Object.hasOwn(raw, 'selectedSequence')
+    const p = row(raw, ['requestId', 'contextDigest', 'sourceAuthorityVersion', 'journalEpoch', 'syncStartSequence',
+      ...(selected ? ['selectedSequence'] : [])])
     const result = {
       requestId: scalar(p.requestId, UUID),
       contextDigest: scalar(p.contextDigest, /^[a-f0-9]{64}$/u),
       sourceAuthorityVersion: decimal(p.sourceAuthorityVersion, true),
       journalEpoch: id(p.journalEpoch),
       syncStartSequence: p.syncStartSequence === null ? null : decimal(p.syncStartSequence, false),
+      ...(selected ? { selectedSequence: decimal(p.selectedSequence, true) } : {}),
     }
     if (result.requestId !== directive.requestId || result.contextDigest !== this.planContext(directive))
       return conflict()
@@ -539,6 +543,7 @@ export class ProjectOperationMemoryMetadata {
     epoch: string,
     guard: () => void,
     syncStart?: string,
+    selectedSequence?: string,
   ): void {
     this.options.database.transaction(guard, () => {
       const prior = this.plan(directive),
@@ -548,6 +553,8 @@ export class ProjectOperationMemoryMetadata {
           sourceAuthorityVersion: decimal(version, true),
           journalEpoch: id(epoch),
           syncStartSequence: syncStart === undefined ? (prior?.syncStartSequence ?? null) : decimal(syncStart, false),
+          ...(selectedSequence === undefined ? (prior?.selectedSequence === undefined ? {} : { selectedSequence: prior.selectedSequence })
+            : { selectedSequence: decimal(selectedSequence, true) }),
         }
       if (prior && !same(prior, next)) return conflict()
       this.options.database.put(

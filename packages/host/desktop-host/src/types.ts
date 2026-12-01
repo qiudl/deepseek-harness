@@ -146,7 +146,7 @@ export interface ProfileWorkerHandle {
   readonly operatePrivateTwin?: (command: import('./private-twin-worker-protocol.ts').PrivateTwinWorkerCommand,
     signal: AbortSignal) => Promise<import('./private-twin-worker-protocol.ts').PrivateTwinWorkerReply>
   /** Observe one exact Bot/Session association through the private Profile producer. */
-  readonly resolveBotSessionIdentity?: (botId: string, sessionId: string, signal: AbortSignal) =>
+  readonly resolveBotSessionIdentity?: (botId: string, sessionId: string, signal: AbortSignal, privateChat?: true) =>
   Promise<import('@deepseek-ai/dsh-host-control-protocol').HostBotSessionCoordinates | null>
   /** Read one Bot identity only when the Profile plugin holds its exclusive writer lock. */
   readonly resolveBotIdentity?: (botId: string, signal: AbortSignal) => Promise<import('@deepseek-ai/dsh-host-control-protocol').HostBotIdentity | null>

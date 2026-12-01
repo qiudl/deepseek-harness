@@ -33,8 +33,25 @@ describe('session.delete', () => {
       ok: true,
       value: { deleted: true },
     })
-    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(sid('session-remote'))
+    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(sid('session-remote'), { sourceDeleted:true })
     await ctx.fiber.dispose()
+  })
+
+  it('awaits the source-deletion listener after archive and before the exposed method acknowledges', async () => {
+    const ctx = new Context(), sequence: string[] = []
+    const sessionId = sid('session-deleted')
+    ctx.provide('workspaceRegistry', { archiveSession: async () => { sequence.push('archived') } } as never)
+    ctx.provide('agents', { get: () => undefined } as never)
+    ctx.on('api-session/source-deleted', async (id) => {
+      expect(id).toBe(sessionId)
+      await Promise.resolve()
+      sequence.push('source-controls committed')
+    })
+    try {
+      const commands = new SessionCommandController(ctx, {} as never, '/tmp')
+      await expect(commands.delete({ sessionId })).resolves.toEqual({ deleted:true })
+      expect(sequence).toEqual(['archived','source-controls committed'])
+    } finally { await ctx.fiber.dispose() }
   })
 
   it('archives an idle Session without removing its immutable log', async () => {
@@ -42,7 +59,7 @@ describe('session.delete', () => {
     const commands = controller(archiveSession)
 
     await expect(commands.delete({ sessionId: sid('session-idle') })).resolves.toEqual({ deleted: true })
-    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(sid('session-idle'))
+    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(sid('session-idle'), { sourceDeleted:true })
   })
 
   it('cancels queued and active work before reporting a live Session deleted', async () => {
@@ -54,7 +71,7 @@ describe('session.delete', () => {
     await expect(commands.delete({ sessionId: sid('session-running') })).resolves.toEqual({ deleted: true })
     expect(cancel).toHaveBeenCalledExactlyOnceWith({ kind: 'user' })
     expect(whenIdle).toHaveBeenCalledOnce()
-    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(sid('session-running'))
+    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(sid('session-running'), { sourceDeleted:true })
   })
 
   it('maps only a definite archive miss to session/not-found', async () => {

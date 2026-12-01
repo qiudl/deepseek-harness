@@ -9,6 +9,7 @@ import { DesktopCollaborationAnalysis, handleDesktopCollaborationAnalysisRequest
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   parseHostProjectMemoryEnvironment,
+  createHostProjectOperationEvent,
   parseHostProjectMemoryDirective,
   parseHostProjectMemoryRequest,
   encodeHostProjectMemoryDirective,
@@ -161,7 +162,7 @@ async function fixture(confirm = true, journalEpoch = 'journal_1', nativeEffectR
       state.mutation?.(view)
       await state.block?.()
       if (state.deadline) state.now = view.deadline
-      const result = view.operation === 'evidence' ? { status: 'missing' } : state.prepareResult
+      const result = view.operation === 'evidence' && !('mode' in view.command) ? { status: 'missing' } : state.prepareResult
       const output = {
         operation: view.operation,
         sourceAuthorityVersion: state.version,
@@ -1301,6 +1302,83 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     }
     expect(await f.call()).toMatchObject({ status: 'error', code: 'timeout' })
     expect(f.counts().signatures).toBe(0)
+  })
+
+  it('signs only the empty skip interval for a Slark-authorized delta floor', async () => {
+    const f = await fixture()
+    f.state.prepareResult = { ...(structuredClone(data.readResults[0]!.value) as object), snapshotId: null }
+    const prepared = f.signed('prepare_snapshot', {
+      requestId: f.request().directive.requestId, expectedScopeVersion: '1', mode: 'delta',
+    })
+    expect(await f.call(prepared)).toMatchObject({ status: 'ok' })
+
+    const body = { journalEpoch: 'journal_1', afterCursor: null, throughSequence: '1',
+      pageSize: 10, maxBytes: 8192, skipThroughSequence: '1' }
+    const page = structuredClone(data.readResults[2]!.value) as { events: Record<string, unknown>[] }
+    const original = page.events[0]!
+    const { payloadDigest, ...fields } = original
+    const request = f.signed('delta_page', body)
+    const { scope } = request.directive
+    const fromPausedInterval = createHostProjectOperationEvent({
+      ...fields, sourcePolicy: 'live_reference_v1', content: null,
+      originActorRef: scope.sourceRef.actorRef, projectId: scope.projectId,
+      sourceLocator: { providerId: scope.sourceRef.providerId, sourceEventId: fields.sourceEventId,
+        sourceRevision: fields.sourceRevision, sourceDigest: payloadDigest },
+    })
+    const before = f.counts().signatures
+    f.state.prepareResult = { ...page, events: [fromPausedInterval] }
+    expect(await f.call(request)).toMatchObject({ status: 'error', code: 'capability_unavailable' })
+    expect(f.counts().signatures).toBe(before)
+
+    const empty = { ...page, events: [] }
+    f.state.prepareResult = empty
+    expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'error', code: 'capability_unavailable' })
+    expect(f.counts().signatures).toBe(before)
+
+    f.state.prepareResult = { ...empty, coverage: {
+      state: 'partial', fromSequence: '0', scannedThroughSequence: '1', throughSequence: '1',
+      gaps: [{ fromSequence: '1', toSequence: '1', reason: 'history_not_selected' }],
+    } }
+    expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'ok', operation: 'delta_page' })
+    expect(f.counts().signatures).toBe(before + 1)
+    expect(f.views.at(-1)).toMatchObject({ command: { skipThroughSequence: '1' } })
+  })
+
+  it('signs metadata-only controls after binding them to the requested journal epoch and cursor', async () => {
+    const f = await fixture()
+    const command = { mode:'source_controls',journalEpoch:null,afterSequence:'0' }
+    f.state.prepareResult = { status:'source_controls',journalEpoch:'journal_1',fromSequence:'0',scannedThroughSequence:'2',
+      controls:[{ sequence:'2',sourceEventId:'source-event',revision:'1',kind:'deleted' }] }
+    expect(await f.call(f.signed('evidence',command))).toMatchObject({ status:'ok',operation:'evidence',
+      result:f.state.prepareResult,sourceProof:{ snapshotId:null } })
+    expect(f.views.at(-1)).toMatchObject({ command })
+    const continuation = { ...command, journalEpoch: 'journal_1', afterSequence: '2' }
+    const next = { status: 'source_controls', journalEpoch: 'journal_1', fromSequence: '2',
+      scannedThroughSequence: '2', controls: [] }
+    f.state.prepareResult = next
+    expect(await f.call(f.signed('evidence', continuation))).toMatchObject({ status: 'ok', result: next })
+    expect(f.views.at(-1)).toMatchObject({ command: continuation })
+    const before = f.counts().signatures
+    f.state.prepareResult = { ...next, fromSequence: '1' }
+    expect(await f.call(f.signed('evidence',command))).toMatchObject({ status:'error',code:'capability_unavailable' })
+    expect(f.counts().signatures).toBe(before)
+  })
+
+  it('signs a selected history page only for the boundary persisted by the signed prepare', async () => {
+    const f = await fixture()
+    const preparation = structuredClone(data.readResults[0]!.value) as { snapshotId: string }
+    f.state.prepareResult = preparation
+    const prepare = { requestId:f.request().directive.requestId, expectedScopeVersion:'1', mode:'history' }
+    expect(await f.call(f.signed('prepare_snapshot', { ...prepare, selectedSequence:'2' })))
+      .toMatchObject({ status:'error', code:'capability_unavailable' })
+    expect(await f.call(f.signed('prepare_snapshot', { ...prepare, selectedSequence:'1' }))).toMatchObject({ status:'ok' })
+    expect(await f.call(f.signed('prepare_snapshot', prepare))).toMatchObject({ status:'error',code:'capability_unavailable' })
+    f.state.prepareResult = { ...(structuredClone(data.readResults[1]!.value) as object), events: [] }
+    const body = { snapshotId:preparation.snapshotId,journalEpoch:'journal_1',afterCursor:null,throughSequence:'1',
+      pageSize:10,maxBytes:8192 }
+    expect(await f.call(f.signed('history_page', body))).toMatchObject({ status:'error',code:'capability_unavailable' })
+    expect(await f.call(f.signed('history_page', { ...body, selectedSequence:'1' }))).toMatchObject({ status:'ok',operation:'history_page' })
+    expect(f.views.at(-1)).toMatchObject({ command:{ selectedSequence:'1' } })
   })
 
   it('executes a filtered-empty delta, missing evidence without a Right and refuses DSP delivery operations or pre-aborted callers', async () => {

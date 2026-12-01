@@ -348,8 +348,8 @@ export class DshWebProfileWorkerFactory {
       bootstrapCookie,
       ...(privateTwinToken === undefined ? {} : { operatePrivateTwin: (command: PrivateTwinWorkerCommand, signal: AbortSignal) =>
         this.privateTwinOperation(viewOrigin, privateTwinToken, command, signal, () => requestedStop || settled, actualExit.signal) }),
-      resolveBotSessionIdentity: (botId, sessionId, signal) => this.resolveBotSessionIdentity(
-        viewOrigin, sourceToken, botId, sessionId, signal, () => requestedStop || settled),
+      resolveBotSessionIdentity: (botId, sessionId, signal, privateChat) => this.resolveBotSessionIdentity(
+        viewOrigin, sourceToken, botId, sessionId, signal, () => requestedStop || settled, privateChat),
       resolveBotIdentity: (botId, signal) => this.resolveBotIdentity(
         viewOrigin, sourceToken, botId, signal, () => requestedStop || settled),
       listBotRoster: (afterBotId, limit, signal) => this.listBotRoster(
@@ -590,13 +590,15 @@ export class DshWebProfileWorkerFactory {
 
   private async resolveBotSessionIdentity(
     viewOrigin: string, token: string, botId: string, sessionId: string,
-    signal: AbortSignal, stopped: () => boolean,
+    signal: AbortSignal, stopped: () => boolean, privateChat?: true,
   ): Promise<HostBotSessionCoordinates | null> {
-    const target = parseHostBotSessionTarget({ bot_id: botId, session_id: sessionId })
+    const target = parseHostBotSessionTarget({ bot_id: botId, session_id: sessionId,
+      ...(privateChat ? { private_chat: privateChat } : {}) })
     const result = await this.postPrivateProfileResource(viewOrigin, token, '/internal/desktop-bot-session-identity',
       target, 10_000, 2048, signal, stopped, (bytes) => {
         const identity = parseHostBotSessionIdentity(JSON.parse(bytes.toString('utf8')))
-        if (identity !== null && (identity.bot_id !== target.bot_id || identity.session_id !== target.session_id))
+        if (identity !== null && (identity.bot_id !== target.bot_id || identity.session_id !== target.session_id ||
+          identity.private_chat !== target.private_chat))
           throw new HostAuthorityError('profile_mismatch')
         return identity
       })

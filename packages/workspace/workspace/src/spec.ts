@@ -85,6 +85,8 @@ export const workspaceDomainState = z.object({
   defaultWorkspaceId: workspaceId.optional(),
   workspaceIds: z.array(workspaceId),
   archivedSessionIds: z.array(sessionId).default([]),
+  /** An explicit delete leaves a durable signal for operation sources. Ordinary archive never adds an entry. */
+  sourceDeletedSessionIds: z.array(sessionId).optional(),
   pinnedSessionIds: z.array(sessionId).default([]),
   /** Sessions created from the dedicated collaboration entry point. */
   dedicatedCollaborationSessionIds: z.array(sessionId).default([]),

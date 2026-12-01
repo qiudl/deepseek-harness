@@ -522,7 +522,7 @@ it.skipIf(process.platform === 'win32')('wires profile, extension, and migration
   if (!receiver) throw Error('missing startup Bot/Session receiver')
   expect(await receiver.read(sessionTarget, collaborationSignal)).toEqual(sessionTarget)
   receiver.assertCurrent()
-  expect(resolveBotSessionIdentity).toHaveBeenCalledWith('bot_1', 'session_1', collaborationSignal)
+  expect(resolveBotSessionIdentity).toHaveBeenCalledWith('bot_1', 'session_1', collaborationSignal, undefined)
   await expect(serverOptions.listBotRoster?.(profile.profileId, '', 50, collaborationSignal))
     .resolves.toEqual({ bots: [{ bot_id: 'bot_1', actor_ref: 'deepseek-bot:bot_1',
       display_name: 'My Bot' }], next_cursor: null })

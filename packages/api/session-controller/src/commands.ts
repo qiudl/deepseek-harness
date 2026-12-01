@@ -236,7 +236,7 @@ export class SessionCommandController {
    */
   async delete(request: SessionDeleteRequest): Promise<SessionDeleteValue> {
     try {
-      await this.ctx.workspaceRegistry.archiveSession(request.sessionId)
+      await this.ctx.workspaceRegistry.archiveSession(request.sessionId, { sourceDeleted: true })
     } catch (error) {
       if (!(error instanceof WorkspaceUnknownSessionError)) throw error
       throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId }, { cause: error })
@@ -246,6 +246,7 @@ export class SessionCommandController {
       agent.cancel({ kind: 'user' })
       await agent.whenIdle()
     }
+    await this.ctx.parallel('api-session/source-deleted', request.sessionId)
     return { deleted: true }
   }
 

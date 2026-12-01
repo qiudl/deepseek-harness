@@ -74,6 +74,7 @@ export class ProjectOperationMemoryNativeQualifier {
     cut: NativeActivationCut,
     environments: readonly HostProjectMemoryEnvironment[],
     now: number,
+    selectedSequence?: string,
   ): NativePolicyPin {
     value.assertCurrent()
     const o = parseRuntimeEntryObservation(value.observation),
@@ -202,7 +203,8 @@ export class ProjectOperationMemoryNativeQualifier {
       fail()
     const historical = event.occurredAt >= d.scope.historyFrom && event.occurredAt <= d.scope.historyTo
     if (
-      (d.operation === 'history_page' && !historical) ||
+      (d.operation === 'history_page' && (selectedSequence === undefined ? !historical :
+        event.sourceSequence !== selectedSequence || BigInt(r.entryEffectSeq) <= BigInt(cut.effectHead))) ||
       (d.operation === 'delta_page' && BigInt(r.entryEffectSeq) <= BigInt(cut.effectHead) && !historical) ||
       (d.operation !== 'history_page' && d.operation !== 'delta_page')
     )

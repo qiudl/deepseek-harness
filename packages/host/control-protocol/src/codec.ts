@@ -2867,11 +2867,14 @@ function decodeProfileRequest(frame: Record<string, unknown>):
     } } satisfies ProfileBotIdentityV2Request
   }
   if (frame.method === 'profile.bot_session_identity') {
+    const privateChat = Object.hasOwn(params, 'private_chat')
     exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
-      'authority_binding_version', 'account_issuer', 'account_subject', 'bot_id', 'session_id'])
+      'authority_binding_version', 'account_issuer', 'account_subject', 'bot_id', 'session_id',
+      ...(privateChat ? ['private_chat'] : [])])
     return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
       ...collaborationAccountParams(params),
-      ...parseHostBotSessionTarget({ bot_id: params.bot_id, session_id: params.session_id }),
+      ...parseHostBotSessionTarget({ bot_id: params.bot_id, session_id: params.session_id,
+        ...(privateChat ? { private_chat: params.private_chat } : {}) }),
     } } satisfies ProfileBotSessionIdentityRequest
   }
   if (frame.method === 'profile.private_twin') {

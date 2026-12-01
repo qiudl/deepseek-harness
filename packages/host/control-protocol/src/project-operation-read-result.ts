@@ -193,7 +193,19 @@ function search(value: unknown) {
   return r
 }
 function evidence(value: unknown) {
-  if (choice(discriminant(value, 'status'), ['missing', 'ready']) === 'missing')
+  const status = choice(discriminant(value, 'status'), ['missing', 'ready', 'source_controls'])
+  if (status === 'source_controls') {
+    const result = object(value, { status: (v: unknown) => choice(v, ['source_controls']), journalEpoch: reference,
+      fromSequence: sequence, scannedThroughSequence: sequence,
+      controls: (v: unknown) => list(v, 32, value => object(value, { sequence, sourceEventId: reference,
+        revision, kind: (kind: unknown) => choice(kind, ['corrected', 'deleted']) })) })
+    if (BigInt(result.fromSequence) > BigInt(result.scannedThroughSequence) || result.controls.some((row, i) =>
+      (row.kind === 'corrected' && row.revision === '1') ||
+      BigInt(row.sequence) <= BigInt(result.controls[i - 1]?.sequence ?? result.fromSequence) ||
+      BigInt(row.sequence) > BigInt(result.scannedThroughSequence))) return invalid()
+    return result
+  }
+  if (status === 'missing')
     return object(value, { status: (v: unknown) => choice(v, ['missing']) })
   const r = object(value, {
     status: (v: unknown) => choice(v, ['ready']),
@@ -294,6 +306,8 @@ function resultFields(op: HostProjectMemoryReadOperation, value: HostProjectMemo
     ]
   }
   const r = value as HostProjectMemoryReadResults['evidence']
+  if (r.status === 'source_controls') return [r.status, r.journalEpoch, r.fromSequence, r.scannedThroughSequence,
+    r.controls.map(row => [row.sequence, row.sourceEventId, row.revision, row.kind])]
   return r.status === 'missing'
     ? [r.status]
     : [
@@ -420,6 +434,10 @@ function readEnvelope(request: unknown, value: unknown, options: unknown) {
     const previous = object(options, { previousCheckpoint: checkpoint }).previousCheckpoint
     check(result.checkpoint)
     check(previous)
+    const selected = 'selectedSequence' in c ? c.selectedSequence : undefined
+    if (selected !== undefined && (req.directive.direction !== 'dsh_to_slark' || !result.eof ||
+      previous.sequence !== (BigInt(selected) - 1n).toString() || result.coverage.fromSequence !== previous.sequence ||
+      result.events.some(event => event.sourceSequence !== selected))) return invalid()
     if (
       previous.journalEpoch !== c.journalEpoch ||
       result.checkpoint.journalEpoch !== c.journalEpoch ||
@@ -437,7 +455,7 @@ function readEnvelope(request: unknown, value: unknown, options: unknown) {
           e.originActorRef !== s.sourceRef.actorRef ||
           e.projectId !== s.projectId ||
           !s.materialKinds.includes(e.kind) ||
-          (op === 'history_page' && (e.occurredAt < s.historyFrom || e.occurredAt > s.historyTo)),
+          (op === 'history_page' && selected === undefined && (e.occurredAt < s.historyFrom || e.occurredAt > s.historyTo)),
       )
     )
       return invalid()
@@ -461,7 +479,13 @@ function readEnvelope(request: unknown, value: unknown, options: unknown) {
   } else {
     const result = r.result as HostProjectMemoryReadResults['evidence'],
       c = req.commandBody as HostProjectMemoryCommands['evidence']
-    if (
+    if ('mode' in c) {
+      if (result.status !== 'source_controls' || d.direction !== 'dsh_to_slark' || source === null ||
+        source.snapshotId !== null || result.journalEpoch !== source.journalEpoch ||
+        (c.journalEpoch !== null && c.journalEpoch !== result.journalEpoch) ||
+        c.afterSequence !== result.fromSequence) return invalid()
+    } else if (result.status === 'source_controls') return invalid()
+    else if (
       result.status === 'ready' &&
       (result.sourceEventId !== c.sourceEventId ||
         result.sourceRevision !== c.sourceRevision ||

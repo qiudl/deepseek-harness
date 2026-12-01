@@ -43,6 +43,29 @@ it('requires the private worker token and exact target before reading the curren
   expect(f.original.resolveLocalBotSession).toHaveBeenCalledWith({ botId: 'bot_1', sessionId: 'session-2' })
 })
 
+it('requires the provider to attest the selected private chat without reading accessors', async () => {
+  const f = await fixture()
+  const selectedPrivate = { ...target, private_chat: true }
+  const observed = { botId: 'bot_1', sessionId: 'session-2' }
+  let reads = 0
+  for (const value of [
+    observed,
+    { ...observed, extra: true },
+    Object.defineProperty({ ...observed }, 'privateChat', { value: true }),
+    { ...observed, get privateChat() { reads++; return true } },
+    { ...observed, privateChat: false },
+  ]) {
+    f.original.resolveLocalBotSession.mockResolvedValue(value)
+    expect((await f.post(selectedPrivate)).status).toBe(422)
+  }
+  expect(reads).toBe(0)
+  f.original.resolveLocalBotSession.mockResolvedValue({ ...observed, privateChat: true })
+  const response = await f.post(selectedPrivate)
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual(selectedPrivate)
+  expect(f.original.resolveLocalBotSession).toHaveBeenLastCalledWith({ ...observed, privateChat: true })
+})
+
 it('returns explicit absence when the current producer is missing', async () => {
   const f = await fixture()
   f.setProvider(undefined)

@@ -372,7 +372,7 @@ describe('Windows Desktop Host startup', () => {
     expect(nativePhase).toHaveBeenCalledWith(nativeTarget, expect.any(AbortSignal))
     expect(await client.resolveBotSessionIdentity({ ...account, botId: 'bot_1', sessionId: 'session_1' }))
       .toEqual({ bot_id: 'bot_1', session_id: 'session_1', host_profile_id: ensured.profileId })
-    expect(sessionRead).toHaveBeenCalledWith('bot_1', 'session_1', expect.any(AbortSignal))
+    expect(sessionRead).toHaveBeenCalledWith('bot_1', 'session_1', expect.any(AbortSignal), undefined)
     const registrationChallenge = parseHostCollaborationRegistrationChallenge({
       registration_request_id: randomUUID(), challenge_id: randomUUID(), challenge_nonce: 'A'.repeat(43),
       expires_at: now + 1_000, audience: 'https://slark.example.test', environment_id: account.authorityEnvironmentId,
