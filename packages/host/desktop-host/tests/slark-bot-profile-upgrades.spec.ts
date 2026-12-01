@@ -457,8 +457,9 @@ posixIt('rejects malformed package patches and out-of-order participant calls be
     rewritten = parse(participant.rewritePatch('', targetConfig))
     throw Error('stop before installation')
   })).resolves.toEqual({ state: 'failed' })
+  const operationId = f.journal.entries(f.id)[0]!.operationId
   expect(rewritten).toEqual([{ id: 'bot', config: {
-    ...targetConfig, home: expect.stringMatching(/\/bot-upgrades\/[^/]+$/u),
+    ...targetConfig, home: join(f.profileRoot, 'bot-upgrades', operationId),
   } }])
   expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
   expect(await f.target.activeGeneration()).toBe(1)
