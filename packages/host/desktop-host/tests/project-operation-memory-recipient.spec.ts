@@ -11,6 +11,7 @@ import {
   encodeHostProjectMemorySourceProof, hostProjectMemorySourceProofDigest, hostProjectMemoryBatchDigest,
   createHostProjectOperationEvent, hostProjectMemoryHostAckDigest, encodeHostProjectMemoryReceipt,
   parseHostProjectMemoryReceipt, encodeHostTwinBindingAck, hostProjectMemoryQueryDigest, parseHostProjectMemoryCommand,
+  hostTwinBindingOfferDigest, hostTwinBindingCommandDigest, parseHostRuntimeEntryOriginsConfiguration,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostProjectMemoryDirective, HostProjectMemoryCommands, HostProjectMemoryStage, HostProjectMemoryHostAck, HostProjectMemorySourceProof, HostProjectMemoryReceipt } from '@deepseek-ai/dsh-host-control-protocol'
 import { twinBindingFixture, replaceFixtureValue } from '../../control-protocol/tests/twin-binding-fixture.ts'
@@ -23,6 +24,11 @@ import { ProjectOperationMemoryRecipientImports } from '../src/project-operation
 import { TwinBindingReceipts } from '../src/twin-binding-receipts.ts'
 import { createPosixTwinBindingReceiptFile } from '../src/twin-binding-receipt-files.ts'
 import type { ProjectMemoryDatabaseLimits } from '../src/project-operation-memory-database.ts'
+import { hostTwinBindingScopeFields } from '../../control-protocol/src/twin-binding-offer.ts'
+import { DesktopHost } from '../src/desktop-host.ts'
+import { ProfileRegistry } from '../src/profile-registry.ts'
+import { registryFileFixture } from './registry-file-fixture.ts'
+import { openUnixAccountSocket } from './unix-account-socket.test-support.ts'
 
 const corpus = JSON.parse(readFileSync(new URL('../../control-protocol/tests/fixtures/project-operation-memory-v3-owner-private.json', import.meta.url), 'utf8')) as { wire: [{ value: HostProjectMemoryDirective }, { value: HostProjectMemorySourceProof }] }
 function checkedPeer(changes: object) {
@@ -31,7 +37,7 @@ function checkedPeer(changes: object) {
   return peer
 }
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
-async function fixture(capacity?: ProjectMemoryDatabaseLimits) {
+async function fixture(capacity?: ProjectMemoryDatabaseLimits, { enrollAccount = false } = {}) {
   const v = twinBindingFixture(), cloud = generateKeyPairSync('ed25519'), installation = generateKeyPairSync('ed25519')
   const publicKey = installation.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64url')
   const peer = checkedPeer({ ...corpus.wire[0].value.peer, publicKey })
@@ -48,13 +54,31 @@ async function fixture(capacity?: ProjectMemoryDatabaseLimits) {
   const state = { now: 2000, current: true, profile: v.ack.hostProfileId, bot: true,
     mutate: undefined as (() => void) | undefined, block: undefined as (() => Promise<void>) | undefined }
   const root = mkdtempSync(join(tmpdir(), 'req0006-recipient-'))
+  const opened: ProjectOperationMemoryRecipientDatabase[] = []
+  onTestFinished(async () => { for (const db of opened.toReversed()) await db.close(); rmSync(root, { recursive: true, force: true }) })
+  const credentials = { keyHandle: 'recipient-fixture-key', unlockMaterial: Buffer.alloc(32, 11).toString('base64url'),
+    accountAccessToken: 'synthetic-recipient-account-token' }
+  let host: DesktopHost | undefined
+  if (enrollAccount) {
+    const clock = { now: () => state.now }
+    const registry = new ProfileRegistry({ root: join(root, 'registry'), clock, deviceIndexKey: Buffer.alloc(32, 12),
+      ...registryFileFixture() })
+    host = new DesktopHost({ registry, clock, runtimeGeneration: 1, ensureProfileWorker: async () => {},
+      verifyAccountAccessToken: () => ({ issuer: account.issuer, subject: account.subject }) })
+    const profile = await host.ensureAccountProfile({ ...account, ...credentials })
+    const sourceScope = v.offer.directions[0].scope
+    sourceScope.sourceRef.hostProfileId = profile.profileId
+    sourceScope.scopeDigest = hash('slark.project-operation-memory-confirmed-scope/v1\0' + JSON.stringify(hostTwinBindingScopeFields(sourceScope)))
+    v.ack.hostProfileId = profile.profileId
+    v.ack.scopeDigest = hostTwinBindingOfferDigest(v.offer)
+    v.ack.payloadDigest = hostTwinBindingCommandDigest(v.ack.requestId, v.offer)
+    state.profile = profile.profileId
+  }
   const identity = { profileId: v.ack.hostProfileId, installationId: peer.installationId, publicKey }
   const files = () => ProjectOperationMemoryDatabaseFiles.posix({ ...identity, root: join(root, 'recipient'), storePurpose: 'recipient_import', legacyRoots: [], uid: process.getuid!(), pid: process.pid, processNonce: randomUUID() })
-  const opened: ProjectOperationMemoryRecipientDatabase[] = []
   async function openDatabase() { const db = await ProjectOperationMemoryRecipientDatabase.open(await files(),
     capacity); opened.push(db); return db }
   let database = await openDatabase()
-  onTestFinished(async () => { for (const db of opened.toReversed()) await db.close(); rmSync(root, { recursive: true, force: true }) })
   const confirmations = new TwinBindingReceipts({ ...identity, file: createPosixTwinBindingReceiptFile(join(root, 'original-confirmations'), process.getuid!()) })
   const localPeer = { installationId: peer.installationId, publicKey, hostInstanceId: peer.hostInstanceId, processNonce: peer.processNonce }
   const original = { ...v.ack, peer: localPeer }
@@ -142,12 +166,64 @@ async function fixture(capacity?: ProjectMemoryDatabaseLimits) {
   }
   const run = (operation: keyof HostProjectMemoryCommands, command: unknown, signal = new AbortController().signal, changes: object = {}) => operateAccountProjectOperationMemory(options, account, request(operation, command, changes), 'bound-main', signal)
   const stage = async (c: HostProjectMemoryStage) => await run('apply', c) as HostProjectMemoryHostAck
-  return { v, account, state, options, request, metadata, execute, page, withProof, receipt, run, stage, open,
+  return { v, account, state, options, request, metadata, execute, page, withProof, receipt, run, stage, open, host,
+    identity, installation, credentials,
     originalAck, confirmations, root, stored, botReads,
     get database() { return database }, async restart() { await database.close(); database = await openDatabase() } }
 }
 
 describe.skipIf(process.platform === 'win32')('POSIX actual recipient metadata composition', () => {
+  it.each(['available', 'absent'] as const)('routes a reverse receipt over the owner Unix socket with memory policy %s',
+    async (policy) => {
+      const f = await fixture(undefined, { enrollAccount: true })
+      if (!f.host) throw Error('expected enrolled Account')
+      const { installationId, publicKey, hostInstanceId, processNonce } = f.options.peer
+      const digest = 'a'.repeat(64)
+      const runtimeEntryOrigins = parseHostRuntimeEntryOriginsConfiguration({
+        schemaVersion: 1, implementationDigest: digest, compositionDigest: digest, artifactPins: [
+          { path: join(f.root, 'project-operation-native-entry.js'), sha256: digest },
+          { path: join(f.root, 'project-operation-journal.js'), sha256: digest },
+        ],
+      })
+      const nativeReceiver = vi.fn(() => { throw Error('reverse receipt must not invoke a native Worker') })
+      const confirmations = vi.fn((_profileId: string) => f.confirmations)
+      const recipient = vi.fn((profileId: string, store: TwinBindingReceipts) =>
+        new ProjectOperationMemoryRecipientImports({ ...f.identity, profileId, confirmations: store,
+          database: f.database, environments: f.options.environments }))
+      const client = await openUnixAccountSocket({ host: f.host, now: f.options.now,
+        profilePersistenceGeneration: () => 1, identity: { installationId, installationPublicKey: publicKey,
+          installationPrivateKey: f.installation.privateKey, hostInstanceId, processNonce, executableSignatureDigest: digest,
+          runtimeGeneration: 1, schemaGeneration: 1 },
+        collaborationAnalysis: f.execute, createProjectOperationMemoryMetadata: f.metadata,
+        resolveBotIdentity: f.botReads, createTwinBindingReceiptStore: confirmations,
+        createProjectOperationMemoryRecipientImports: recipient,
+        runtimeEntryOrigins, runtimeEntryReceiver: nativeReceiver, runtimeEntryProfileRoot: () => f.root,
+        ...(policy === 'available' ? { projectOperationMemoryEnvironments: f.options.environments } : {}),
+      })
+      expect(client.inspection.capabilities).not.toContain('profile.runtime_entry')
+      const { profileId } = await client.ensureAccountProfile({ ...f.account, ...f.credentials })
+      expect(profileId).toBe(f.identity.profileId)
+      const send = (request: ReturnType<typeof f.request>) => client.operateProjectOperationMemory({ ...f.account, request })
+      const staged = f.page()
+      const lookup = f.request('receipt', { deliveryId: staged.deliveryId, batchId: staged.batchId, batchDigest: staged.batchDigest })
+      if (policy === 'available') {
+        const ack = await f.stage(staged)
+        await expect(send(lookup)).resolves.toMatchObject({ status: 'found', effectiveState: 'staged', hostApplyAck: ack })
+        expect(confirmations).toHaveBeenCalledExactlyOnceWith(profileId)
+        expect(recipient).toHaveBeenCalledExactlyOnceWith(profileId, f.confirmations)
+        expect(f.botReads).toHaveBeenCalledTimes(1)
+      } else {
+        await expect(send(lookup)).resolves.toEqual({ status: 'error', code: 'capability_unavailable',
+          requestId: lookup.directive.requestId, retryable: false })
+        expect(confirmations).not.toHaveBeenCalled()
+        expect(recipient).not.toHaveBeenCalled()
+        expect(f.botReads).not.toHaveBeenCalled()
+      }
+      expect(f.metadata).not.toHaveBeenCalled()
+      expect(f.execute).not.toHaveBeenCalled()
+      expect(nativeReceiver).not.toHaveBeenCalled()
+    })
+
   it('recovers an isolated reverse receipt without opening the source database or DSP', async () => {
     const f = await fixture(), command = { deliveryId: randomUUID(), batchId: randomUUID(), batchDigest: '0'.repeat(64) }
     expect(await f.run('receipt', command)).toEqual({ status: 'missing' })

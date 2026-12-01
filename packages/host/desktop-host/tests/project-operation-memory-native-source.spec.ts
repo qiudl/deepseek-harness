@@ -1,9 +1,10 @@
 /** Real private stores and signatures; source-page inputs are controlled. No whole-chain or Right activation positive. */
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   RuntimeEntryJournal,
   readRuntimeEntryFrontier,
@@ -28,11 +29,17 @@ import {
 } from '@deepseek-ai/dsh-host-control-protocol'
 import type {
   HostProjectMemoryDirective,
+  HostProjectMemoryHostAck,
+  HostProjectMemoryReceipt,
   HostProjectMemoryStage,
   HostProjectOperationEvent,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import { ProjectOperationMemoryDatabaseFiles } from '../src/project-operation-memory-database-files.ts'
-import { ProjectOperationMemoryNativeDatabase } from '../src/project-operation-memory-native-database.ts'
+import {
+  ProjectOperationMemoryNativeDatabase,
+  projectMemoryRecordBytes,
+} from '../src/project-operation-memory-native-database.ts'
+import { parseNativeActivationCut, ProjectOperationMemoryNativeCuts } from '../src/project-operation-memory-native-cut.ts'
 import { ProjectOperationMemoryNativeSource } from '../src/project-operation-memory-native-source.ts'
 import {
   ProjectOperationMemoryMetadata,
@@ -135,8 +142,11 @@ async function fixture() {
     directive,
     command: { operation: 'confirm' as const, requestId: directive.requestId, offer: v.offer },
   }
-  const capture = () =>
-    source.captureActivation(input, intent.confirmation, anchor, readRuntimeEntryFrontier(path), signer, () => {})
+  const frontier = () => readRuntimeEntryFrontier(path)
+  const capture = () => source.captureActivation(input, intent.confirmation, anchor, frontier(), signer, () => {})
+  const cutRecordKey = createHash('sha256').update(JSON.stringify([
+    directive.authorityEnvironmentId, directive.ownerUserId, v.offer.directions[0].scope.scopeDigest,
+  ])).digest('hex')
   const checkpoint = (sequence: string) =>
     parseHostProjectMemoryCheckpoint({
       journalEpoch: anchor.journalEpoch,
@@ -144,7 +154,7 @@ async function fixture() {
       scopeDigest: d.scope.scopeDigest,
       recipientDigest: '80ce40ba2ad4aae38a29d21e21fe0229e87ae35b2cbd6f20b886f9b98ec6b198',
     })
-  const page = (events: readonly HostProjectOperationEvent[] = []) => {
+  const preparePage = (events: readonly HostProjectOperationEvent[] = []) => {
     const result = parseHostProjectMemoryReadResult('delta_page', {
       events,
       scannedThroughSequence: '1',
@@ -168,21 +178,14 @@ async function fixture() {
       signature: signer(Buffer.from(encodeHostProjectMemorySourceProof(unsigned))),
     })
     if (!('events' in result)) throw Error('actual page result missing')
-    source.publishRead(
-      {
-        proof,
-        requestId: randomUUID(),
-        previousCheckpoint: checkpoint('0'),
-        checkpoint: checkpoint('1'),
-        eventsDigest: projectOperationMemoryEventsDigest(events),
-        eof: true,
-      },
-      result,
-      [],
-      2000,
-      signer,
-      () => {},
-    )
+    const publication = {
+      proof,
+      requestId: randomUUID(),
+      previousCheckpoint: checkpoint('0'),
+      checkpoint: checkpoint('1'),
+      eventsDigest: projectOperationMemoryEventsDigest(events),
+      eof: true,
+    }
     const partial = {
       phase: 'stage',
       batchDigest: '0'.repeat(64),
@@ -206,7 +209,43 @@ async function fixture() {
         partial,
       ),
     }) as HostProjectMemoryStage
-    return { proof, command }
+    return { proof, command, result, publication }
+  }
+  const page = (events: readonly HostProjectOperationEvent[] = []) => {
+    const selected = preparePage(events)
+    source.publishRead(selected.publication, selected.result, [], 2000, signer, () => {})
+    return selected
+  }
+  const receiptFor = (
+    ack: HostProjectMemoryHostAck,
+    dispositions: readonly unknown[] = [],
+    stage: HostProjectMemoryReceipt['stage'] = 'delivery_committed',
+  ) => {
+    const unsigned = parseHostProjectMemoryReceipt({
+      schemaVersion: 1,
+      issuer: d.issuer,
+      keyId: 'dsh-assertion-memory-test',
+      authorityEnvironmentId: d.authorityEnvironmentId,
+      deliveryId: ack.deliveryId,
+      batchId: ack.batchId,
+      bindingId: ack.bindingId,
+      bindingGeneration: ack.bindingGeneration,
+      scopeVersion: ack.scopeVersion,
+      scopeDigest: ack.scopeDigest,
+      recipientDigest: ack.recipientDigest,
+      readDirectiveDigest: ack.readDirectiveDigest,
+      sourceProofDigest: ack.sourceProofDigest,
+      applyDirectiveDigest: ack.applyDirectiveDigest,
+      hostApplyAckDigest: hostProjectMemoryHostAckDigest(ack),
+      batchDigest: ack.batchDigest,
+      checkpoint: ack.checkpoint,
+      stage,
+      dispositions,
+      committedAt: 2500,
+      signature: 'A'.repeat(86),
+    })
+    const signature = sign(null, Buffer.from(encodeHostProjectMemoryReceipt(unsigned)), cloud.privateKey)
+    return parseHostProjectMemoryReceipt({ ...unsigned, signature: signature.toString('base64url') })
   }
   return {
     source,
@@ -215,17 +254,167 @@ async function fixture() {
     intent,
     input,
     signer,
+    frontier,
     capture,
+    cutRecordKey,
     acknowledge,
     database,
     checkpoint,
+    preparePage,
     page,
-    cloud,
+    receiptFor,
     base,
     policy,
   }
 }
+
+function liveReference(d: HostProjectMemoryDirective, materialDependencies: readonly unknown[] = []) {
+  const id = randomUUID()
+  return createHostProjectOperationEvent({
+    originSide: 'dsh',
+    originActorRef: d.scope.sourceRef.actorRef,
+    sourceEventId: id,
+    sourceRevision: '1',
+    sourceSequence: '1',
+    projectId: d.scope.projectId,
+    occurredAt: 1000,
+    kind: 'operation',
+    taskRef: null,
+    stepRef: null,
+    invocationRef: null,
+    evidenceRef: null,
+    sourcePolicy: 'live_reference_v1',
+    sourceLocator: {
+      providerId: d.scope.sourceRef.providerId,
+      sourceEventId: id,
+      sourceRevision: '1',
+      sourceDigest: 'a'.repeat(64),
+    },
+    materialDependencies,
+    content: null,
+  })
+}
 describe.skipIf(process.platform === 'win32')('native source cut and original metadata delivery', () => {
+  it('parses only detached activation coordinates with bounded decimal sequences and own data properties', async () => {
+    const f = await fixture(), cut = f.capture()
+    const parsed = parseNativeActivationCut(cut)
+    expect(parsed).toEqual(cut)
+    expect(parsed).not.toBe(cut)
+    expect(Object.isFrozen(parsed)).toBe(true)
+    expect(parseNativeActivationCut({ ...cut, effectHead: '9223372036854775807' }).effectHead).toBe('9223372036854775807')
+    for (const value of [
+      null,
+      { ...cut, extra: 'unsupported' },
+      { ...cut, journalId: 'not-a-journal' },
+      { ...cut, journalEpoch: '0' },
+      { ...cut, effectHead: '9223372036854775808' },
+      { ...cut, activationSequence: '01' },
+      { ...cut, scopeDigest: 'a'.repeat(63) },
+    ]) {
+      expect(() => parseNativeActivationCut(value)).toThrow('unavailable')
+    }
+    const getAnchor = vi.fn(() => cut.anchorId)
+    const getter = Object.defineProperty({ ...cut }, 'anchorId', { get: getAnchor })
+    expect(() => parseNativeActivationCut(getter)).toThrow('unavailable')
+    expect(getAnchor).not.toHaveBeenCalled()
+  })
+
+  it('rejects mismatched database and original confirmation identities before persisting a cut', async () => {
+    const f = await fixture(), signCut = vi.fn(f.signer)
+    for (const change of [
+      { profileId: randomUUID() },
+      { installationId: randomUUID() },
+      { publicKey: Buffer.alloc(32, 42).toString('base64url') },
+    ]) {
+      expect(() => new ProjectOperationMemoryNativeCuts({ ...f.base, ...change, database: f.database }))
+        .toThrow('unavailable')
+    }
+    const d = f.input.directive
+    const readReceipt = {
+      ...f.input,
+      command: {
+        operation: 'receipt' as const,
+        requestId: d.requestId,
+        bindingId: d.bindingId,
+        bindingGeneration: d.bindingGeneration,
+        scopeDigest: d.scopeDigest,
+        payloadDigest: d.payloadDigest,
+      },
+    }
+    expect(() => f.source.captureActivation(
+      readReceipt, f.intent.confirmation, f.anchor, f.frontier(), signCut, () => {},
+    )).toThrow('unavailable')
+    expect(() => f.source.captureActivation(
+      f.input, { ...f.intent.confirmation, payloadDigest: 'a'.repeat(64) }, f.anchor, f.frontier(), signCut, () => {},
+    )).toThrow('unavailable')
+    expect(() => f.source.captureActivation(
+      { ...f.input, directive: { ...d, peer: { ...d.peer, installationId: randomUUID() } } },
+      f.intent.confirmation, f.anchor, f.frontier(), signCut, () => {},
+    )).toThrow('unavailable')
+    expect(signCut).not.toHaveBeenCalled()
+    expect(f.database.get('cut', f.cutRecordKey)).toBeNull()
+  })
+
+  it('discards an incorrectly signed cut or a cut whose current guard is withdrawn during signing', async () => {
+    const f = await fixture(), before = f.database.usage()
+    const key = generateKeyPairSync('ed25519').privateKey
+    const wrongSigner = (bytes: Buffer) => sign(null, bytes, key).toString('base64url')
+    expect(() => f.source.captureActivation(
+      f.input, f.intent.confirmation, f.anchor, f.frontier(), wrongSigner, () => {},
+    )).toThrow('unavailable')
+    let withdrawn = false
+    expect(() => f.source.captureActivation(
+      f.input, f.intent.confirmation, f.anchor, f.frontier(), (bytes) => {
+        withdrawn = true
+        return f.signer(bytes)
+      }, () => { if (withdrawn) throw new Error('fixture guard withdrawn') },
+    )).toThrow('fixture guard withdrawn')
+    expect(f.database.get('cut', f.cutRecordKey)).toBeNull()
+    expect(f.database.usage()).toEqual(before)
+    expect(f.capture()).toMatchObject({ effectHead: '0' })
+  })
+
+  it('refuses malformed or altered stored cuts without rewriting the original record key', async () => {
+    const f = await fixture()
+    f.capture()
+    const original = f.acknowledge(), stored = f.database.get('cut', f.cutRecordKey)
+    if (!stored || typeof stored !== 'object') throw new Error('fixture cut missing')
+    for (const cut of [
+      { ...stored, purpose: 'other' },
+      { ...stored, signature: Buffer.alloc(64, 42).toString('base64url') },
+    ]) {
+      f.database.put('cut', f.cutRecordKey, cut, {
+        rows: 1, bytes: projectMemoryRecordBytes('cut', f.cutRecordKey, cut), release: true,
+      }, () => {})
+      const usage = f.database.usage()
+      expect(() => f.source.cutFor(f.d, original)).toThrow('unavailable')
+      expect(f.database.get('cut', f.cutRecordKey)).toEqual(cut)
+      expect(f.database.usage()).toEqual(usage)
+    }
+  })
+
+  it('keeps the first coordinates on retry and refuses a different signed scope association', async () => {
+    const f = await fixture(), cut = f.capture(), before = f.database.usage(), signCut = vi.fn(f.signer)
+    const later = { ...f.frontier(), effectHead: '3' }
+    expect(f.source.captureActivation(
+      f.input, f.intent.confirmation, f.anchor, later, signCut, () => {},
+    )).toEqual(cut)
+    expect(() => f.source.captureActivation(
+      f.input, f.intent.confirmation, { ...f.anchor, journalEpoch: randomUUID() }, later, signCut, () => {},
+    )).toThrow('idempotency_conflict')
+    expect(signCut).not.toHaveBeenCalled()
+    const original = f.acknowledge()
+    expect(() => f.source.cutFor(f.d, {
+      ...original, anchor: { ...original.anchor, journalEpoch: randomUUID() },
+    })).toThrow('idempotency_conflict')
+    const scope = { ...f.d.scope, recipientRef: { ...f.d.scope.recipientRef, audienceRef: 'another-audience' } }
+    expect(() => f.source.cutFor({ ...f.d, scope }, original)).toThrow('idempotency_conflict')
+    const otherOwner = { ...f.d, ownerUserId: brandString<HostProjectMemoryDirective['ownerUserId']>('another-owner') }
+    expect(f.source.cutFor(otherOwner, original)).toBeNull()
+    expect(f.source.cutFor(f.d, original)).toEqual(cut)
+    expect(f.database.usage()).toEqual(before)
+  })
+
   it('captures the actual v2 frontier once before Ack, and retains the original cut on reopen', async () => {
     const f = await fixture(),
       cut = f.capture(),
@@ -259,35 +448,7 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
       selected = f.page()
     const ack = f.source.stage(f.d, selected.command, original, 2000, f.signer, () => {})
     expect(f.source.stage(f.d, selected.command, original, 2100, f.signer, () => {})).toEqual(ack)
-    const unsigned = parseHostProjectMemoryReceipt({
-      schemaVersion: 1,
-      issuer: f.d.issuer,
-      keyId: 'dsh-assertion-memory-test',
-      authorityEnvironmentId: f.d.authorityEnvironmentId,
-      deliveryId: ack.deliveryId,
-      batchId: ack.batchId,
-      bindingId: ack.bindingId,
-      bindingGeneration: ack.bindingGeneration,
-      scopeVersion: ack.scopeVersion,
-      scopeDigest: ack.scopeDigest,
-      recipientDigest: ack.recipientDigest,
-      readDirectiveDigest: ack.readDirectiveDigest,
-      sourceProofDigest: ack.sourceProofDigest,
-      applyDirectiveDigest: ack.applyDirectiveDigest,
-      hostApplyAckDigest: hostProjectMemoryHostAckDigest(ack),
-      batchDigest: ack.batchDigest,
-      checkpoint: ack.checkpoint,
-      stage: 'delivery_committed',
-      dispositions: [],
-      committedAt: 2500,
-      signature: 'A'.repeat(86),
-    })
-    const receipt = parseHostProjectMemoryReceipt({
-      ...unsigned,
-      signature: sign(null, Buffer.from(encodeHostProjectMemoryReceipt(unsigned)), f.cloud.privateKey).toString(
-        'base64url',
-      ),
-    })
+    const receipt = f.receiptFor(ack)
     const command = {
       deliveryId: ack.deliveryId,
       batchId: ack.batchId,
@@ -303,6 +464,150 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
     })
     expect(f.source.committedCheckpoint(f.d, f.checkpoint('0')).sequence).toBe('1')
   })
+
+  it('reuses a signed publication and rejects stale pages, mismatched data, and references with material dependencies', async () => {
+    const f = await fixture(), before = f.database.usage(), signer = vi.fn(f.signer)
+    const { publication, result, proof } = f.preparePage([liveReference(f.d)])
+    const publish = (data = publication, now = 2000) => {
+      f.source.publishRead(data, result, [], now, signer, () => {})
+    }
+    expect(() => { publish({ ...publication, eventsDigest: '0'.repeat(64) }) }).toThrow('unavailable')
+    expect(() => { publish({ ...publication, checkpoint: f.checkpoint('2') }) }).toThrow('unavailable')
+    expect(() => { publish(publication, proof.issuedAt - 1) }).toThrow('unavailable')
+    expect(() => { publish(publication, proof.expiresAt) }).toThrow('unavailable')
+    const dependent = f.preparePage([liveReference(f.d, [{ rightId: randomUUID(), generation: '1', revision: '1' }])])
+    expect(() => { f.source.publishRead(dependent.publication, dependent.result, [], 2000, signer, () => {}) })
+      .toThrow('unavailable')
+    expect(signer).not.toHaveBeenCalled()
+    expect(f.database.usage()).toEqual(before)
+
+    publish()
+    const key = hostProjectMemorySourceProofDigest(proof)
+    const first = f.database.get('published', key), retained = f.database.usage()
+    expect(first).toMatchObject({
+      requestId: publication.requestId,
+      policies: [{ sourcePolicy: 'live_reference_v1', entryReceiptDigest: null, attributionDigest: null }],
+    })
+    expect(JSON.stringify(first)).not.toContain('sourceLocator')
+    publish()
+    expect(() => { publish({ ...publication, requestId: randomUUID() }) }).toThrow('idempotency_conflict')
+    expect(f.database.get('published', key)).toEqual(first)
+    expect(f.database.usage()).toEqual(retained)
+  })
+
+  it('does not stage without the original activation cut, matching publication, and current page', async () => {
+    const f = await fixture(), initial = f.database.usage()
+    const { command } = f.preparePage()
+    const original = f.acknowledge()
+    expect(() => f.source.stage(f.d, command, original, 2000, f.signer, () => {})).toThrow('unavailable')
+    expect(f.database.usage()).toEqual(initial)
+
+    const ready = await fixture()
+    ready.capture()
+    const acknowledged = ready.acknowledge(), pending = ready.preparePage([liveReference(ready.d)])
+    const stage = (c = pending.command, now = 2000) => ready.source.stage(ready.d, c, acknowledged, now, ready.signer, () => {})
+    expect(() => stage()).toThrow('unavailable')
+    ready.source.publishRead(pending.publication, pending.result, [], 2000, ready.signer, () => {})
+    const retained = ready.database.usage()
+    expect(() => stage(pending.command, pending.proof.expiresAt)).toThrow('unavailable')
+    expect(() => stage({ ...pending.command, expectedCheckpoint: ready.checkpoint('2') })).toThrow('unavailable')
+    expect(() => stage({ ...pending.command, events: [liveReference(ready.d)] })).toThrow('unavailable')
+    expect(ready.database.usage()).toEqual(retained)
+    expect(stage().checkpoint).toEqual(ready.checkpoint('1'))
+  })
+
+  it('refuses corrupted publication metadata in SQLite before staging and retains the original on recovery', async () => {
+    const f = await fixture()
+    f.capture()
+    const original = f.acknowledge(), { command, proof } = f.page([liveReference(f.d)])
+    const key = command.sourceProofDigest, saved = f.database.get('published', key)
+    if (!saved || typeof saved !== 'object' || !('policies' in saved) || !Array.isArray(saved.policies))
+      throw new Error('fixture publication missing')
+    const policy: unknown = saved.policies[0]
+    if (!policy || typeof policy !== 'object') throw new Error('fixture policy missing')
+    const retain = (value: object) => {
+      f.database.put('published', key, value, {
+        rows: 1, bytes: projectMemoryRecordBytes('published', key, value), expiresAt: proof.expiresAt, release: true,
+      }, () => {})
+    }
+    const stage = () => f.source.stage(f.d, command, original, 2000, f.signer, () => {})
+    for (const value of [
+      { ...saved, eof: 'true' },
+      { ...saved, policies: [{ ...policy, sourceRevision: '0' }] },
+      { ...saved, policies: [{ ...policy, sourcePolicy: 'unknown' }] },
+      { ...saved, policies: [{ ...policy, entryReceiptDigest: 'a'.repeat(64) }] },
+      { ...saved, policies: [{ ...policy, sourcePolicy: 'owner_native_operation_fact_v1' }] },
+      { ...saved, policies: [policy, policy] },
+      { ...saved, signature: Buffer.alloc(64, 42).toString('base64url') },
+    ]) {
+      retain(value)
+      const before = f.database.usage()
+      expect(stage).toThrow('unavailable')
+      expect(f.database.get('published', key)).toEqual(value)
+      expect(f.database.usage()).toEqual(before)
+    }
+    retain(saved)
+    expect(stage().checkpoint).toEqual(f.checkpoint('1'))
+    expect(f.database.get('published', key)).toBeNull()
+  })
+
+  it.each(['delivery_committed', 'reconciliation_only'] as const)(
+    'accepts only the matching reference disposition for %s and advances only a committed delta',
+    async (stage) => {
+      const f = await fixture()
+      f.capture()
+      const original = f.acknowledge(), reference = liveReference(f.d)
+      const { command } = f.page([reference])
+      const ack = f.source.stage(f.d, command, original, 2000, f.signer, () => {})
+      const disposition = {
+        sourceEventId: reference.sourceEventId, sourceRevision: reference.sourceRevision,
+        rightId: null, rightGeneration: null, reason: null,
+      }
+      const finalize = (cloudMaterialReceipt: HostProjectMemoryReceipt) =>
+        f.source.finalize(f.d, { ...command, cloudMaterialReceipt }, 3000, () => {}, f.signer)
+      const prior = f.database.usage()
+      const invalid = stage === 'delivery_committed'
+        ? { ...disposition, state: 'retained', rightId: randomUUID(), rightGeneration: '1' }
+        : { ...disposition, state: 'reference_only' }
+      expect(() => finalize(f.receiptFor(ack, [invalid], stage))).toThrow('unavailable')
+      expect(() => finalize(f.receiptFor(ack, [{ ...disposition, state: 'rejected', sourceEventId: randomUUID() }], stage)))
+        .toThrow('unavailable')
+      const state = stage === 'delivery_committed' ? 'reference_only' : 'rejected'
+      const accepted = { ...disposition, state }
+      for (const incomplete of [[], [accepted, accepted]]) {
+        const receipt = f.receiptFor(ack, incomplete, stage)
+        expect(() => finalize(receipt)).toThrow('unavailable')
+      }
+      expect(f.database.usage()).toEqual(prior)
+      expect(f.source.committedCheckpoint(f.d, f.checkpoint('0')).sequence).toBe('0')
+      const receipt = f.receiptFor(ack, [accepted], stage)
+      expect(finalize(receipt).status).toBe(stage === 'delivery_committed' ? 'activated' : 'reconciliation_only')
+      expect(finalize(receipt).status).toBe(stage === 'delivery_committed' ? 'already_activated' : 'reconciliation_only')
+      expect(f.source.read(f.d, command)).toMatchObject({ status: 'found', cloudMaterialReceipt: receipt })
+      expect(f.source.committedCheckpoint(f.d, f.checkpoint('0')).sequence).toBe(stage === 'delivery_committed' ? '1' : '0')
+    },
+  )
+
+  it('refuses a staged delivery whose separately signed manifest no longer matches its stored digest', async () => {
+    const f = await fixture()
+    f.capture()
+    const original = f.acknowledge(), { command } = f.page([liveReference(f.d)])
+    f.source.stage(f.d, command, original, 2000, f.signer, () => {})
+    const key = createHash('sha256').update('dsh.project-operation-memory-native-delivery/v1\0' + JSON.stringify([
+      f.d.authorityEnvironmentId, f.d.ownerUserId, command.deliveryId,
+    ])).digest('hex')
+    const delivery = f.database.get('delivery', key)
+    if (!delivery || typeof delivery !== 'object') throw new Error('fixture delivery missing')
+    const altered = { ...delivery, eventsDigest: '0'.repeat(64) }
+    f.database.put('delivery', key, altered, {
+      rows: 1, bytes: projectMemoryRecordBytes('delivery', key, altered), release: true,
+    }, () => {})
+    const before = f.database.usage()
+    expect(() => f.source.read(f.d, command)).toThrow('unavailable')
+    expect(f.database.get('delivery', key)).toEqual(altered)
+    expect(f.database.usage()).toEqual(before)
+  })
+
   it('rejects a caller-selected native Event before publication without the actual qualification pin', async () => {
     const f = await fixture()
     f.capture()
