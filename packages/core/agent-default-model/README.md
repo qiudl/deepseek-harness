@@ -54,7 +54,7 @@ const selection = ctx.agentDefaultModel.currentSelection()
 await ctx.agentDefaultModel.saveSelection({ provider, model, reasoningEffort: 'high' })
 ```
 
-Without a configuration editor, `saveSelection()` is a no-op. The service does not validate catalog membership; the consumer opening a model request owns availability diagnostics.
+`saveSelection()` skips persistence and configuration updates when the provider, model, and optional reasoning effort match the current default. Without a configuration editor, the call is a no-op. The consumer opening a model request validates catalog membership and owns availability diagnostics.
 
 -----
 

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { Context, FiberState, Service } from '@deepseek-ai/cordis'
 import { entryListSchema, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import yaml from 'js-yaml'
-import type { Entry, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
+import { interpolate, type Entry, type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-hmr'
 import { composeEntries, loadProfileDirectory, readProfilePatches, reconcileProfilePatches } from '@deepseek-ai/dsh-app-boot'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -137,12 +137,17 @@ export class ConfigEditor extends Service {
 
   /** Validate, persist, and reconcile a plugin's next config; ordinary fields keep normal lifecycle rules.
    * @param entry Current Loader entry, also used to detect replacement during the write.
-   * @param change Derive a raw config from the current entry and its inherited layer.
+   * @param change Derive a raw config from the current entry and its inherited layer, or return undefined to skip the edit.
+   * The third callback argument evaluates Loader expressions in the current config on demand.
    * @returns Fulfillment after Loader reconciliation completes.
    */
   async edit(
     entry: Entry,
-    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    change: (
+      current: Record<string, unknown>,
+      inherited: Record<string, unknown>,
+      resolveCurrent: () => unknown,
+    ) => Record<string, unknown> | undefined,
   ): Promise<void> {
     const run = async (): Promise<void> => {
       const path = this.documentPath
@@ -157,9 +162,10 @@ export class ConfigEditor extends Service {
         }
         const current = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
         const inherited = this.inherited(entry, loadProfileDirectory('dsh', this.ownerContext.profileContext.dir, this.ownerContext.profileContext.installAnchor))
-        const next = change(current, inherited)
         const fiber = entry.fiber
+        const next = change(current, inherited, () => interpolate(fiber.ctx, current))
         if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
+        if (next === undefined) return
         fiber.resolveConfig(next)
         let before: string
         try { before = await readFile(path, 'utf8') }
@@ -214,7 +220,7 @@ export class ConfigEditor extends Service {
 
   private async editOwnerSettings(
     entry: Entry,
-    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    change: Parameters<ConfigEditor['edit']>[1],
     beforePatches: PatchOptions[],
     path: string,
     fiber: NonNullable<Entry['fiber']>,
@@ -225,8 +231,9 @@ export class ConfigEditor extends Service {
     const schema = settingsSchema(fiber)
     const previous = ownerSettingsSection(before.sections, entry.options.id)
     const current = mergeOwnerSettings(inherited, ownerSettingsValues(schema, previous)) as Record<string, unknown>
-    const next = change(current, inherited)
+    const next = change(current, inherited, () => interpolate(fiber.ctx, current))
     if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
+    if (next === undefined) return
     if (!isDeepStrictEqual(next, mergeOwnerSettings(inherited, ownerSettingsValues(schema, next)))) {
       throw new Error('Owner settings edits may change only volatile Config fields')
     }
