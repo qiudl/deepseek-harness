@@ -24,6 +24,44 @@ it('loads owner defaults when the consumer precedes the configuration editor', a
   expect(restarted.agentDefaultModel.currentSelection()).toEqual({ provider: 'test', model: 'owner' })
 })
 
+it('retains the owner file and its live consumers when the default model is unchanged', async () => {
+  const { ctx, ownerSettingsPath } = await configurationFixture({ ownerSettings: {
+    'default-model': { model: 'owner', reasoningEffort: 'high' },
+  } })
+  const before = readFileSync(ownerSettingsPath)
+  const file = statSync(ownerSettingsPath)
+  const disposed = vi.fn()
+  await ctx.inject(['agentDefaultModel'], (scope) => { scope.effect(() => () => { disposed() }) })
+
+  const current = ctx.agentDefaultModel.currentSelection()
+  await Promise.all([
+    ctx.agentDefaultModel.saveSelection(current),
+    ctx.agentDefaultModel.saveSelection(current),
+  ])
+
+  expect.soft(readFileSync(ownerSettingsPath)).toEqual(before)
+  expect.soft(statSync(ownerSettingsPath).ino).toBe(file.ino)
+  expect(disposed).not.toHaveBeenCalled()
+})
+
+it('uses the previous queued save when comparing the default model and reasoning effort', async () => {
+  const { ctx, start } = await configurationFixture({ hmr: false, ownerSettings: {
+    'default-model': { model: 'owner', reasoningEffort: 'high' },
+  } })
+  const model = ctx.agentDefaultModel
+  const current = model.currentSelection()
+  const withoutEffort = { provider: current.provider, model: current.model }
+  const clear = model.saveSelection(withoutEffort)
+  const restore = model.saveSelection(current)
+
+  await Promise.all([clear, restore])
+
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual(current)
+  await ctx.fiber.dispose()
+  const restarted = await start()
+  expect(restarted.agentDefaultModel.currentSelection()).toEqual(current)
+})
+
 it('refreshes an active consumer when the owner editor is reactivated', async () => {
   const { ctx, ownerSettingsPath } = await configurationFixture({ ownerSettings: {
     'default-model': { provider: 'test', model: 'owner' },

@@ -30,7 +30,7 @@ Mount this service in a profile application with Loader and `profileContext`.
   name: '@deepseek-ai/dsh-config-editor'
 ```
 
-Use [settings](../../settings/settings/README.md) for forms restricted to live fields. Callers that edit complete configuration can use `ctx.configEditor.edit()`; ordinary fields retain Loader’s normal lifecycle.
+Use [settings](../../settings/settings/README.md) for forms restricted to live fields. Callers that edit complete configuration can use `ctx.configEditor.edit()`. Ordinary fields retain Loader’s normal lifecycle. The edit callback runs under the profile lock and can return `undefined` to skip persistence and the configuration update.
 
 The embedded Host sets optional `ownerSettingsPath` to its absolute, mutable migration-generation settings file. This mode merges released sections over composed plugin configs, maps renamed sections, and saves edits back to that same file for restart, legacy claims, and migration export. Files must be regular, owner-only, singly linked, at most 16 MiB, and valid YAML object sections. Missing or unsafe files reject activation; the editor never renames the source. Writes preserve unavailable sections and secrets outside the edited fields. Failed application restores the previous file and Loader configuration.
 

@@ -137,12 +137,12 @@ export class ConfigEditor extends Service {
 
   /** Validate, persist, and reconcile a plugin's next config; ordinary fields keep normal lifecycle rules.
    * @param entry Current Loader entry, also used to detect replacement during the write.
-   * @param change Derive a raw config from the current entry and its inherited layer.
+   * @param change Derive a raw config from the current entry and its inherited layer, or return undefined to skip the edit.
    * @returns Fulfillment after Loader reconciliation completes.
    */
   async edit(
     entry: Entry,
-    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown> | undefined,
   ): Promise<void> {
     const run = async (): Promise<void> => {
       const path = this.documentPath
@@ -160,6 +160,7 @@ export class ConfigEditor extends Service {
         const next = change(current, inherited)
         const fiber = entry.fiber
         if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
+        if (next === undefined) return
         fiber.resolveConfig(next)
         let before: string
         try { before = await readFile(path, 'utf8') }
@@ -214,7 +215,7 @@ export class ConfigEditor extends Service {
 
   private async editOwnerSettings(
     entry: Entry,
-    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown> | undefined,
     beforePatches: PatchOptions[],
     path: string,
     fiber: NonNullable<Entry['fiber']>,
@@ -227,6 +228,7 @@ export class ConfigEditor extends Service {
     const current = mergeOwnerSettings(inherited, ownerSettingsValues(schema, previous)) as Record<string, unknown>
     const next = change(current, inherited)
     if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
+    if (next === undefined) return
     if (!isDeepStrictEqual(next, mergeOwnerSettings(inherited, ownerSettingsValues(schema, next)))) {
       throw new Error('Owner settings edits may change only volatile Config fields')
     }

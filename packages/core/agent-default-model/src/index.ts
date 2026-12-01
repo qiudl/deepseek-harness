@@ -74,8 +74,8 @@ export class AgentDefaultModelConfig extends Service {
 
   /**
    * Save the complete default model selection. A deployment without a configuration
-   * editor keeps its composition entry. Saves commit in submission order; a failed
-   * save rejects its caller without blocking later saves.
+   * editor keeps its composition entry. Saves compare against the latest config
+   * in submission order. A failed save rejects its caller without blocking later saves.
    * @param next - resolved selection accepted by an entry point.
    * @returns fulfillment after the optional profile write settles.
    */
@@ -88,7 +88,11 @@ export class AgentDefaultModelConfig extends Service {
       provider: next.provider, model: next.model,
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
-    const saved = this.saves.then(() => editor.edit(entry, () => config))
+    const saved = this.saves.then(() => editor.edit(entry, (current) => {
+      if (current.provider === config.provider && current.model === config.model
+        && current.reasoningEffort === config.reasoningEffort) return
+      return config
+    }))
     this.saves = saved.catch(() => {})
     await saved
   }

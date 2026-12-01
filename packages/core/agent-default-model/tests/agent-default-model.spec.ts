@@ -1,4 +1,5 @@
 /** Default model references remain live without a settings service. */
+import { readFileSync, statSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import DefaultModel from '../src/index.ts'
@@ -30,6 +31,18 @@ it('persists complete selections through its owning profile entry', async () => 
   await standalone.plugin(DefaultModel, { provider: 'test', model: 'original' })
   await standalone.agentDefaultModel.saveSelection({ provider: 'test', model: 'ignored' })
   expect(standalone.agentDefaultModel.currentSelection().model).toBe('original')
+})
+
+it('leaves the profile patch in place when saving the inherited default', async () => {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const { ctx, profile } = await configurationFixture({ hmr: false })
+  const before = readFileSync(profile.patchPath)
+  const file = statSync(profile.patchPath)
+
+  await ctx.agentDefaultModel.saveSelection(ctx.agentDefaultModel.currentSelection())
+
+  expect(readFileSync(profile.patchPath)).toEqual(before)
+  expect(statSync(profile.patchPath).ino).toBe(file.ino)
 })
 
 it('serializes overlapping saves and continues after a rejected write', async () => {
