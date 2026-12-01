@@ -86,7 +86,7 @@ it.each(['restored archive', 'target archive', 'mismatched archive', 'unverified
   let interrupted = true
   const executor = new ProfilePluginExecutor({ resolve: () => f.root, uid: process.getuid!(),
     togglePlan: () => { throw Error('plugin_toggle_unsupported') }, acknowledgeToggle: async () => {},
-    upgradePlan: async () => ({ patch: after, rollback: { spec: 'bundled:fixture@1.0.0', digest: rollbackDigest } }),
+    upgradePlan: async () => ({ patch: after, targetConfig: {}, rollback: { spec: 'bundled:fixture@1.0.0', digest: rollbackDigest } }),
     bundledPlugin: () => ({ entryIds: ['bot'], dependency: 'file:target.tgz' }),
     ...(mode === 'unverified target' ? {} : { verifyUpgradeTarget: async () => {
       if (readFileSync(join(f.web, 'node_modules/fixture/client.js'), 'utf8') !== 'target version') throw Error('invalid_target')
@@ -159,7 +159,7 @@ it('preflights supported updates separately from legacy updates and surfaces pla
   const f = fixture(); const profile = f.authority()
   writeFileSync(f.manifest, JSON.stringify({ dependencies: { fixture: '1.0.0' }, dsh: { profile: { bundles: ['fixture'] } } }))
   writeFileSync(join(f.web, 'cordis.patch.yml'), '[]\n')
-  const plan = vi.fn(async () => ({ patch: '[]\n', rollback: { spec: 'bundled:fixture@1.0.0', digest: 'a'.repeat(64) } }))
+  const plan = vi.fn(async () => ({ patch: '[]\n', targetConfig: {}, rollback: { spec: 'bundled:fixture@1.0.0', digest: 'a'.repeat(64) } }))
   const toggle = vi.fn(() => ({ patch: '', expected: [], disabled: [], previousExpected: [], previousDisabled: [] }))
   const executor = new ProfilePluginExecutor({ resolve: () => f.root, uid: process.getuid!(), install: async () => {},
     acknowledge: async () => {}, acknowledgeToggle: async () => {}, togglePlan: toggle, upgradePlan: plan })
@@ -186,7 +186,7 @@ it('refuses legacy update without recoverable context and detects changes during
     togglePlan: () => { throw Error('plugin_toggle_unsupported') },
     upgradePlan: async () => {
       if (change) writeFileSync(patchPath, '# concurrent\n[]\n')
-      return { patch: '[]\n', rollback: { spec: 'bundled:fixture@1.0.0', digest: 'a'.repeat(64) } }
+      return { patch: '[]\n', targetConfig: {}, rollback: { spec: 'bundled:fixture@1.0.0', digest: 'a'.repeat(64) } }
     }, bundledPlugin: () => ({ entryIds: [], dependency: 'file:target.tgz' }) })
   const request = JSON.stringify({ action: 'update', packageName: 'fixture', spec: 'bundled:fixture@2.0.0' })
   const context = { kind: 'plugin' as const, signal: new AbortController().signal, guard() {} }
@@ -207,7 +207,7 @@ it('does not bypass unsupported toggle errors for other actions or sources', () 
   writeFileSync(f.manifest, JSON.stringify({ dependencies: { fixture: '1.0.0' }, dsh: { profile: { bundles: ['fixture'] } } }))
   const executor = new ProfilePluginExecutor({ resolve: () => f.root, uid: process.getuid!(), install: async () => {},
     acknowledge: async () => {}, acknowledgeToggle: async () => {}, togglePlan: () => { throw Error('plugin_toggle_unsupported') },
-    upgradePlan: async () => ({ patch: '', rollback: { spec: 'bundled:fixture@1.0.0', digest: 'a'.repeat(64) } }) })
+    upgradePlan: async () => ({ patch: '', targetConfig: {}, rollback: { spec: 'bundled:fixture@1.0.0', digest: 'a'.repeat(64) } }) })
   for (const request of [
     { action: 'toggle', packageName: 'fixture', enabled: true },
     { action: 'update', packageName: 'fixture', spec: 'fixture@2.0.0' },
@@ -226,7 +226,7 @@ it.each(['success', 'failure', 'wrong dependency', 'tree changed', 'same tree', 
   let acknowledgements = 0
   const executor = new ProfilePluginExecutor({ resolve: () => f.root, uid: process.getuid!(),
     togglePlan: () => { throw Error('plugin_toggle_unsupported') }, acknowledgeToggle: async () => {},
-    upgradePlan: async () => ({ patch: 'preserved\n', rollback: { spec: 'bundled:fixture@1.0.0', digest } }),
+    upgradePlan: async () => ({ patch: 'preserved\n', targetConfig: {}, rollback: { spec: 'bundled:fixture@1.0.0', digest } }),
     bundledPlugin: () => ({ entryIds: ['bot'], dependency: 'file:target.tgz' }),
     install: async () => { writeFileSync(f.manifest, manifest('file:target.tgz')); throw Error('installation interrupted') },
     rollbackUpgrade: async (_root, upgrade) => {

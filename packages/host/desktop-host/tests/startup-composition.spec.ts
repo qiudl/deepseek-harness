@@ -54,7 +54,8 @@ const mocks = vi.hoisted(() => ({
   verifyRollback: vi.fn(async () => ({ spec: 'bundled:ds-bot@0.2.0', digest: 'd'.repeat(64) })),
   verifyTarget: vi.fn(async () => 'e'.repeat(64)),
   captureTree: vi.fn(() => ({ bytes: Buffer.from('tree'), digest: 'f'.repeat(64) })),
-  prepareUpgrade: vi.fn(async () => ({ patch: '[]\n', patches: [] })),
+  prepareUpgrade: vi.fn(async (): Promise<{ patch: string; patches: import('@deepseek-ai/dsh-app-boot').ProfileLayer['patches'] }> =>
+    ({ patch: '[]\n', patches: [] })),
 }))
 
 vi.mock('@deepseek-ai/dsh-app-boot', async load => ({
@@ -397,12 +398,23 @@ it.skipIf(process.platform === 'win32')('wires profile, extension, and migration
   expect(upgradeOptions.home(profile.profileId)).toBe('bot')
   mocks.loadProfileDirectory.mockReturnValueOnce({ layers: [], patches: [] })
   expect(upgradeOptions.home(profile.profileId)).toBe('bot')
-  mocks.loadProfileDirectory.mockReturnValueOnce({ layers: [], patches: [], skippedBundles: [] } as never)
-  mocks.pluginEntries.mockReturnValueOnce([]).mockReturnValueOnce([
-    { entryId: 'include:bot', moduleName: 'ds-bot' }, { entryId: 'include:web-search-auto', moduleName: 'ds-bot/web-search' },
-  ])
-  await expect(pluginOptions.upgradePlan(profile.profileId, 'ds-bot', 'bundled:ds-bot@0.3.8-slark.1', '[]\n', 'file:old.tgz'))
-    .resolves.toMatchObject({ patch: '[]\n', rollback: { spec: 'bundled:ds-bot@0.2.0' } })
+  const bundleConfig = { slarkExternalGroup: true, slarkNativeAgentTurns: true }
+  const localConfig = { ...bundleConfig, slarkChannelMirror: true }
+  for (const [patch, targetConfig] of [
+    ['', bundleConfig],
+    ['- id: bot\n  config: { slarkExternalGroup: true, slarkNativeAgentTurns: true, slarkChannelMirror: true }\n', localConfig],
+  ] as const) {
+    mocks.loadProfileDirectory.mockReturnValueOnce({
+      layers: [{ packageName: 'ds-bot', patches: [{ insert: [{ id: 'bot', name: 'ds-bot' }] }] }],
+      patches: [], skippedBundles: [],
+    } as never)
+    mocks.prepareUpgrade.mockResolvedValueOnce({ patch, patches: [{ insert: [{ id: 'bot', name: 'ds-bot', config: bundleConfig }] }] })
+    mocks.pluginEntries.mockReturnValueOnce([]).mockReturnValueOnce([
+      { entryId: 'include:bot', moduleName: 'ds-bot' }, { entryId: 'include:web-search-auto', moduleName: 'ds-bot/web-search' },
+    ])
+    await expect(pluginOptions.upgradePlan(profile.profileId, 'ds-bot', 'bundled:ds-bot@0.3.8-slark.1', patch, 'file:old.tgz'))
+      .resolves.toMatchObject({ patch, targetConfig, rollback: { spec: 'bundled:ds-bot@0.2.0' } })
+  }
   await expect(pluginOptions.upgradePlan(profile.profileId, 'other', 'bundled:other@0.3.8-slark.1', '[]\n', 'file:old.tgz'))
     .rejects.toThrow('profile_upgrade_policy_unavailable')
   mocks.loadProfileDirectory.mockReturnValueOnce({ layers: [], patches: [], skippedBundles: [] } as never)

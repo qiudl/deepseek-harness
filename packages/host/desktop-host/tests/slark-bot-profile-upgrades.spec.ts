@@ -123,7 +123,7 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
   },
   togglePlan: () => ({ patch: '', expected: [], disabled: [], previousExpected: [], previousDisabled: [] }),
   acknowledgeToggle: async () => {},
-  upgradePlan: async () => ({ patch: '[]\n', rollback: { spec: `bundled:ds-bot@${predecessor.version}`, digest: predecessor.sha256 } }),
+  upgradePlan: async () => ({ patch: '[]\n', targetConfig: {}, rollback: { spec: `bundled:ds-bot@${predecessor.version}`, digest: predecessor.sha256 } }),
   bundledPlugin: () => ({ entryIds: ['bot'], dependency: `file:.bundled-plugins/${next.sha256}.tgz` }),
   verifyUpgradeTarget: async () => {
     const identity: unknown = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'))
@@ -446,15 +446,20 @@ posixIt('restores a prepared original operation whose package checkpoint did not
 
 posixIt('rejects malformed package patches and out-of-order participant calls before any publication', async () => {
   const f = await fixture()
+  const targetConfig = { slarkExternalGroup: true, slarkChannelReverseBridge: true, prefs: { show: false } }
+  let rewritten: unknown
   await expect(f.run(async (participant) => {
     for (const patch of ['[broken', 'name: wrong-shape', '- value: ' + 'x'.repeat(1_048_576)]) {
-      expect(() => participant.rewritePatch(patch)).toThrow('invalid_patch')
+      expect(() => participant.rewritePatch(patch, targetConfig)).toThrow('invalid_patch')
     }
-    expect(parse(participant.rewritePatch(''))).toMatchObject([{ id: 'bot' }])
     await expect(participant.selectData()).rejects.toThrow('profile_upgrade_phase')
     await expect(participant.restart()).rejects.toThrow('profile_upgrade_phase')
+    rewritten = parse(participant.rewritePatch('', targetConfig))
     throw Error('stop before installation')
   })).resolves.toEqual({ state: 'failed' })
+  expect(rewritten).toEqual([{ id: 'bot', config: {
+    ...targetConfig, home: expect.stringMatching(/\/bot-upgrades\/[^/]+$/u),
+  } }])
   expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
   expect(await f.target.activeGeneration()).toBe(1)
   expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)

@@ -212,13 +212,14 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
     const recovery = { digest: entry.dataDigest, beforeRootDigest: data.beforeRootDigest, afterRootDigest: data.afterRootDigest }
     const participant: ProfilePluginUpgradeParticipant = {
       recovery,
-      rewritePatch: (patch) => {
+      rewritePatch: (patch, targetConfig) => {
         guard()
         const doc: Document = parseDocument(patch)
         if (doc.errors.length || doc.warnings.length) throw new ProfileUpgradeFailure('invalid_patch')
         if (doc.contents === null) doc.contents = doc.createNode([])
         if (!isSeq(doc.contents)) throw new ProfileUpgradeFailure('invalid_patch')
         doc.contents.add(doc.createNode({ id: 'bot', config: {
+          ...targetConfig,
           home: join(this.options.profileRoot(entry.profileId), 'bot-upgrades', entry.operationId),
         } }))
         const result = doc.toString()
