@@ -88,6 +88,17 @@ describe('frozen v3 owner-private memory bytes', () => {
     expect(() => commands.parseHostProjectMemoryCommand('history_page', { ...skipped, snapshotId: 'snapshot-1' })).toThrow()
   })
 
+  it('matches the signed selected history bytes and rejects a changed page boundary', () => {
+    const prepare = { requestId: '11111111-1111-4111-8111-111111111111', expectedScopeVersion:'1', mode:'history', selectedSequence:'7' }
+    const page = { snapshotId:'snapshot-1',journalEpoch:'epoch-1',afterCursor:null,throughSequence:'7',pageSize:5,maxBytes:2048,selectedSequence:'7' }
+    expect(commands.hostProjectMemoryCommandDigest('prepare_snapshot', prepare))
+      .toBe('6564c12d4ff6880aef2f3ffbe0a59593f177b94ab221b68f16b9b78460a4c3b9')
+    expect(commands.hostProjectMemoryCommandDigest('history_page', page))
+      .toBe('ab7d3b25da04095e2975ead88250f743e39dfe266f2be7686e55dc21ca7727ef')
+    expect(() => commands.parseHostProjectMemoryCommand('history_page',{ ...page,selectedSequence:'6' })).toThrow()
+    expect(() => commands.parseHostProjectMemoryCommand('prepare_snapshot',{ ...prepare,mode:'delta' })).toThrow()
+  })
+
   it('keeps all signed purposes and all seven command arrays literal', () => {
     const codecs = [
       [

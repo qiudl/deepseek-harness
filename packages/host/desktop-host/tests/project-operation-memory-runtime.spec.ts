@@ -1328,6 +1328,23 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     expect(f.views.at(-1)).toMatchObject({ command: { skipThroughSequence: '1' } })
   })
 
+  it('signs a selected history page only for the boundary persisted by the signed prepare', async () => {
+    const f = await fixture()
+    const preparation = structuredClone(data.readResults[0]!.value) as { snapshotId: string }
+    f.state.prepareResult = preparation
+    const prepare = { requestId:f.request().directive.requestId, expectedScopeVersion:'1', mode:'history' }
+    expect(await f.call(f.signed('prepare_snapshot', { ...prepare, selectedSequence:'2' })))
+      .toMatchObject({ status:'error', code:'capability_unavailable' })
+    expect(await f.call(f.signed('prepare_snapshot', { ...prepare, selectedSequence:'1' }))).toMatchObject({ status:'ok' })
+    expect(await f.call(f.signed('prepare_snapshot', prepare))).toMatchObject({ status:'error',code:'capability_unavailable' })
+    f.state.prepareResult = { ...(structuredClone(data.readResults[1]!.value) as object), events: [] }
+    const body = { snapshotId:preparation.snapshotId,journalEpoch:'journal_1',afterCursor:null,throughSequence:'1',
+      pageSize:10,maxBytes:8192 }
+    expect(await f.call(f.signed('history_page', body))).toMatchObject({ status:'error',code:'capability_unavailable' })
+    expect(await f.call(f.signed('history_page', { ...body, selectedSequence:'1' }))).toMatchObject({ status:'ok',operation:'history_page' })
+    expect(f.views.at(-1)).toMatchObject({ command:{ selectedSequence:'1' } })
+  })
+
   it('executes a filtered-empty delta, missing evidence without a Right and refuses DSP delivery operations or pre-aborted callers', async () => {
     const f = await fixture(),
       prepared = { ...(structuredClone(data.readResults[0]!.value) as object), snapshotId: null }

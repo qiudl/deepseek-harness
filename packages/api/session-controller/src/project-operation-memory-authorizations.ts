@@ -150,6 +150,7 @@ type Prepare = Readonly<{
   requestId: ProjectOperationMemoryId
   expectedScopeVersion: ProjectOperationMemoryVersion
   mode: 'history' | 'delta'
+  selectedSequence?: ProjectOperationMemorySequence
 }>
 type Resume = Readonly<{
   requestId: ProjectOperationMemoryId
@@ -172,7 +173,7 @@ type Page = Readonly<{
 /** Strictly parsed semantic commands; no callback, key, mode override, delivery mutation or body export. */
 export type ProjectOperationMemoryReadCommands = Readonly<{
   prepare_snapshot: Prepare | Resume
-  history_page: Page & Readonly<{ snapshotId: ProjectOperationMemoryId }>
+  history_page: Page & Readonly<{ snapshotId: ProjectOperationMemoryId; selectedSequence?: ProjectOperationMemorySequence }>
   delta_page: Page & Readonly<{ skipThroughSequence?: ProjectOperationMemorySequence }>
   search: Readonly<{
     query: string

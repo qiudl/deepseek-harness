@@ -420,6 +420,10 @@ function readEnvelope(request: unknown, value: unknown, options: unknown) {
     const previous = object(options, { previousCheckpoint: checkpoint }).previousCheckpoint
     check(result.checkpoint)
     check(previous)
+    const selected = 'selectedSequence' in c ? c.selectedSequence : undefined
+    if (selected !== undefined && (req.directive.direction !== 'dsh_to_slark' || !result.eof ||
+      previous.sequence !== (BigInt(selected) - 1n).toString() || result.coverage.fromSequence !== previous.sequence ||
+      result.events.some(event => event.sourceSequence !== selected))) return invalid()
     if (
       previous.journalEpoch !== c.journalEpoch ||
       result.checkpoint.journalEpoch !== c.journalEpoch ||
@@ -437,7 +441,7 @@ function readEnvelope(request: unknown, value: unknown, options: unknown) {
           e.originActorRef !== s.sourceRef.actorRef ||
           e.projectId !== s.projectId ||
           !s.materialKinds.includes(e.kind) ||
-          (op === 'history_page' && (e.occurredAt < s.historyFrom || e.occurredAt > s.historyTo)),
+          (op === 'history_page' && selected === undefined && (e.occurredAt < s.historyFrom || e.occurredAt > s.historyTo)),
       )
     )
       return invalid()

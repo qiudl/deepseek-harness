@@ -217,6 +217,15 @@ export async function operateAccountProjectOperationMemory(
         requestId: d.requestId,
         retryable: false,
       })
+    const selectedSequence = (request.commandBody as { selectedSequence?: string }).selectedSequence
+    if ((d.operation === 'history_page' || d.operation === 'prepare_snapshot' && plan &&
+      'mode' in request.commandBody && request.commandBody.mode !== 'resume') &&
+      selectedSequence !== plan?.selectedSequence)
+      throw new HostAuthorityError('unavailable')
+    const workerPlan = plan === null ? null : {
+      requestId: plan.requestId, contextDigest: plan.contextDigest, sourceAuthorityVersion: plan.sourceAuthorityVersion,
+      journalEpoch: plan.journalEpoch, syncStartSequence: plan.syncStartSequence,
+    }
     const actualAccount = {
       authorityEnvironmentId: account.authorityEnvironmentId,
       accountIssuer: account.issuer,
@@ -240,7 +249,7 @@ export async function operateAccountProjectOperationMemory(
         },
         confirmation: original.confirmation,
         anchor: original.anchor,
-        plan,
+        plan: workerPlan,
         currentCommittedCheckpoint,
         ...(nativeCut === null ? {} : { nativeActivationCut: nativeCut }),
       }),
@@ -286,9 +295,10 @@ export async function operateAccountProjectOperationMemory(
             e.originActorRef !== d.scope.sourceRef.actorRef ||
             e.projectId !== d.scope.projectId ||
             !d.scope.materialKinds.includes(e.kind) ||
+            (selectedSequence !== undefined && e.sourceSequence !== selectedSequence) ||
             (e.sourcePolicy === 'live_reference_v1' &&
               (e.sourceLocator.providerId !== d.scope.sourceRef.providerId)) ||
-            (d.operation === 'history_page' &&
+            (d.operation === 'history_page' && selectedSequence === undefined &&
               (e.occurredAt < d.scope.historyFrom || e.occurredAt > d.scope.historyTo)),
         )) ||
       ('items' in result &&
@@ -322,7 +332,7 @@ export async function operateAccountProjectOperationMemory(
         if (witness.observation.sourceEventMapping?.journalEpoch !== out.journalEpoch)
           throw new HostAuthorityError('unavailable')
         nativeFacts.push(
-          nativeSource.qualifyRuntimeEntry(witness, event, d, nativeCut, options.environments, options.now()),
+          nativeSource.qualifyRuntimeEntry(witness, event, d, nativeCut, options.environments, options.now(), selectedSequence),
         )
         nativeWitnesses.push(witness)
         guard()
@@ -339,6 +349,14 @@ export async function operateAccountProjectOperationMemory(
         result.historyCut.timeZone !== d.scope.timeZone)
     )
       throw new HostAuthorityError('unavailable')
+    if (d.operation === 'prepare_snapshot' && selectedSequence !== undefined) {
+      const selected = BigInt(selectedSequence)
+      if (d.direction !== 'dsh_to_slark' || !('activationSequence' in result) || !result.snapshotId ||
+        selected <= BigInt(result.activationSequence) ||
+        result.throughSequence !== selected.toString() ||
+        result.checkpoint.sequence !== (selected - 1n).toString())
+        throw new HostAuthorityError('unavailable')
+    }
     const checkpoints =
       'checkpoint' in result ? [result.checkpoint] : 'resumeRef' in result ? [result.resumeRef.checkpoint] : []
     if (
@@ -424,6 +442,7 @@ export async function operateAccountProjectOperationMemory(
         proof.journalEpoch,
         guard,
         'syncStartSequence' in result && plan?.syncStartSequence !== null ? result.syncStartSequence : undefined,
+        selectedSequence,
       )
     guard()
     const signature = options.sign(Buffer.from(encodeHostProjectMemorySourceProof(proof)))

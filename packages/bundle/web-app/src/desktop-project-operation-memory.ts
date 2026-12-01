@@ -239,11 +239,17 @@ function command<O extends keyof Commands>(operation: O, value: HostProjectMemor
           checkpoint: checkpoint(p.checkpoint),
           queryDigest: p.queryDigest === null ? null : digest(p.queryDigest),
         }
-        : { requestId: id(p.requestId), expectedScopeVersion: version(p.expectedScopeVersion), mode: p.mode }
+        : {
+          requestId: id(p.requestId),
+          expectedScopeVersion: version(p.expectedScopeVersion),
+          mode: p.mode,
+          ...('selectedSequence' in p && typeof p.selectedSequence === 'string'
+            ? { selectedSequence: sequence(p.selectedSequence) } : {}),
+        }
     ) as Commands[O]
   }
   if (operation === 'history_page' || operation === 'delta_page') {
-    const p = c as HostProjectMemoryCommands['delta_page'] & { snapshotId?: string }
+    const p = c as HostProjectMemoryCommands['delta_page'] & { snapshotId?: string; selectedSequence?: string }
     return {
       ...(operation === 'history_page' ? { snapshotId: id(p.snapshotId as string) } : {}),
       journalEpoch: id(p.journalEpoch),
@@ -251,6 +257,8 @@ function command<O extends keyof Commands>(operation: O, value: HostProjectMemor
       throughSequence: sequence(p.throughSequence),
       pageSize: p.pageSize,
       maxBytes: p.maxBytes,
+      ...(operation === 'history_page' && p.selectedSequence !== undefined
+        ? { selectedSequence: sequence(p.selectedSequence) } : {}),
       ...(operation === 'delta_page' && p.skipThroughSequence !== undefined
         ? { skipThroughSequence: sequence(p.skipThroughSequence) } : {}),
     } as Commands[O]

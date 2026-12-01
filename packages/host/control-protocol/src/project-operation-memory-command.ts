@@ -36,6 +36,11 @@ import {
 function prepare(value: unknown) {
   const mode = choice(discriminant(value, 'mode'), ['history', 'delta', 'resume'])
   const identity = { requestId, expectedScopeVersion: revision }
+  if (mode === 'history' && value !== null && typeof value === 'object' && Object.hasOwn(value, 'selectedSequence')) {
+    const selected = object(value, { ...identity, mode: (v: unknown) => choice(v, ['history']), selectedSequence: sequence })
+    if (selected.selectedSequence === '0') return invalid()
+    return selected
+  }
   if (mode !== 'resume') return object(value, { ...identity, mode: (v: unknown) => choice(v, ['history', 'delta']) })
   const r = object(value, {
     ...identity,
@@ -63,7 +68,14 @@ const pageSchema = {
   pageSize: (v: unknown) => integer(v, 1, 50),
   maxBytes: (v: unknown) => integer(v, 1024, 32768),
 }
-const history = (v: unknown) => object(v, { snapshotId: reference, ...pageSchema })
+const historyPage = (value: unknown) => object(value, { snapshotId: reference, ...pageSchema })
+function history(value: unknown): ReturnType<typeof historyPage> & Readonly<{ selectedSequence?: string }> {
+  const selected = value !== null && typeof value === 'object' && Object.hasOwn(value, 'selectedSequence')
+  if (!selected) return historyPage(value)
+  const result = object(value, { snapshotId: reference, ...pageSchema, selectedSequence: sequence })
+  if (result.selectedSequence === '0' || result.selectedSequence !== result.throughSequence) return invalid()
+  return result
+}
 const deltaPage = (value: unknown) => object(value, pageSchema)
 function delta(value: unknown): ReturnType<typeof deltaPage> & Readonly<{ skipThroughSequence?: string }> {
   const hasSkip = value !== null && typeof value === 'object' && Object.hasOwn(value, 'skipThroughSequence')
@@ -210,11 +222,12 @@ function commandFields(operation: HostProjectMemoryOperation, value: HostProject
           checkpointFields(c.checkpoint),
           c.queryDigest,
         ]
-        : [c.requestId, c.expectedScopeVersion, c.mode]
+        : [c.requestId, c.expectedScopeVersion, c.mode, ...('selectedSequence' in c ? [c.selectedSequence] : [])]
     }
     case 'history_page': {
       const c = value as HostProjectMemoryCommands['history_page']
-      return [c.snapshotId, c.journalEpoch, c.afterCursor, c.throughSequence, c.pageSize, c.maxBytes]
+      return [c.snapshotId, c.journalEpoch, c.afterCursor, c.throughSequence, c.pageSize, c.maxBytes,
+        ...(c.selectedSequence === undefined ? [] : [c.selectedSequence])]
     }
     case 'delta_page': {
       const c = value as HostProjectMemoryCommands['delta_page']
