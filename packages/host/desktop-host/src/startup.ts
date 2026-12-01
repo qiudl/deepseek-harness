@@ -46,7 +46,7 @@ import { planPluginToggle } from './plugin-toggle-plan.ts'
 import { composedEntryIds, pluginBundleEntries } from './plugin-bundle-entries.ts'
 import { BundledPluginCatalog, bundledDependencySpec, parseBundledPluginSpec } from './bundled-plugins.ts'
 import { verifyCopiedBundledPlugin, verifyProfileRollbackArchive } from './bundled-plugin-recovery.ts'
-import { prepareBundledPluginUpgrade } from './plugin-upgrade-plan.ts'
+import { isPlainJson, prepareBundledPluginUpgrade } from './plugin-upgrade-plan.ts'
 import { parseDocument } from 'yaml'
 import { capturePluginTree } from './plugin-tree-snapshot.ts'
 import { waitForPluginRuntime } from './plugin-runtime-ack.ts'
@@ -816,11 +816,16 @@ export async function startDesktopHostApplication(
           const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overrides, 'ds-bot-settings-seat-v1')
           const document = parseDocument(plan.patch)
           if (document.errors.length || document.warnings.length) throw Error('invalid_patch')
-          const local = document.toJSON() as ProfileLayer['patches']
+          const local = (document.toJSON() ?? []) as ProfileLayer['patches']
+          if (!Array.isArray(local)) throw Error('invalid_patch')
           const layers = loaded.layers.map(layer => layer.packageName === packageName ? { ...layer, patches: plan.patches } : layer)
           const actual = pluginBundleEntries(layers, [...local, ...overrides], packageName, sharedDisabled).map(row => row.entryId.slice('include:'.length)).sort()
           if (JSON.stringify(actual) !== JSON.stringify([...plugin.entryIds].sort())) throw Error('plugin_entry_conflict')
-          return { patch: plan.patch, rollback }
+          const bot = composeEntries([...layers.map(layer => layer.patches), local, overrides]).find(entry => entry.id === 'bot')
+          const targetConfig: unknown = bot?.config === undefined ? {} : bot.config
+          if (!targetConfig || typeof targetConfig !== 'object' || Array.isArray(targetConfig)
+            || !isPlainJson(targetConfig)) throw Error('invalid_patch')
+          return { patch: plan.patch, rollback, targetConfig: targetConfig as Record<string, unknown> }
         },
         rollbackUpgrade: async (profileRoot: string, upgrade: import('./plugin-package-recovery.ts').PluginUpgradeRecovery,
           context: Parameters<ProfilePluginExecutor['execute']>[2]) => {

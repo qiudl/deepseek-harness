@@ -30,7 +30,7 @@ interface BundledPluginIdentity { readonly entryIds: readonly string[]; readonly
 /** Private data participant supplied by the embedding's reviewed migration owner. */
 export interface ProfilePluginUpgradeParticipant {
   readonly recovery: PluginUpgradeDataRecovery
-  rewritePatch(patch: string): string
+  rewritePatch(patch: string, targetConfig: Record<string, unknown>): string
   prepare(evidence: PluginPackageRecovery): void
   selectData(): Promise<void>
   restart(): ReturnType<ProfileWorkerMaintenancePermit['activate']>
@@ -55,7 +55,7 @@ interface ProfilePluginExecutorOptions {
   togglePlan?(this: void, profileId: string, packageName: string, enabled: boolean, patch: string): PluginTogglePlan
   /** Plan an exact bundled update without changing Profile files. */
   upgradePlan?(this: void, profileId: string, packageName: string, spec: string, patch: string, originalDependency: string):
-  Promise<{ patch: string; rollback: { spec: string; digest: string } }>
+  Promise<{ patch: string; rollback: { spec: string; digest: string }; targetConfig: Record<string, unknown> }>
   acknowledgeToggle?(this: void, profileId: string, plan: PluginTogglePlan, context: Lifetime): Promise<void>
   repair?(this: void, profileRoot: string, packageName: string, context: Lifetime): Promise<void>
   rollbackUpgrade?(this: void, profileRoot: string, upgrade: PluginUpgradeRecovery, context: Lifetime): Promise<string>
@@ -768,7 +768,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     if (!context.operationId || !context.checkpointPluginPackage || this.options.windows) throw Error('upgrade_required')
     const tree = capturePluginTree(join(root, 'profiles/web/node_modules', parsed.packageName), this.options.uid)
     context.guard(); context.signal.throwIfAborted()
-    const patch = participant ? participant.rewritePatch(plan.patch) : plan.patch
+    const patch = participant ? participant.rewritePatch(plan.patch, plan.targetConfig) : plan.patch
     const upgrade: PluginUpgradeRecovery = { operationId: context.operationId, beforeDigest: this.patchDigest(original),
       afterDigest: this.patchDigest(patch), rollbackSpec: plan.rollback.spec, rollbackDigest: plan.rollback.digest,
       treeDigest: tree.digest, ...(participant ? { data: participant.recovery } : {}) }
