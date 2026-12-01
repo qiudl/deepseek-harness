@@ -1303,6 +1303,31 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     expect(f.counts().signatures).toBe(0)
   })
 
+  it('signs only the empty skip interval for a Slark-authorized delta floor', async () => {
+    const f = await fixture()
+    f.state.prepareResult = { ...(structuredClone(data.readResults[0]!.value) as object), snapshotId: null }
+    const prepared = f.signed('prepare_snapshot', {
+      requestId: f.request().directive.requestId, expectedScopeVersion: '1', mode: 'delta',
+    })
+    expect(await f.call(prepared)).toMatchObject({ status: 'ok' })
+
+    const body = { journalEpoch: 'journal_1', afterCursor: null, throughSequence: '1',
+      pageSize: 10, maxBytes: 8192, skipThroughSequence: '1' }
+    const empty = { ...(structuredClone(data.readResults[2]!.value) as object), events: [] }
+    f.state.prepareResult = empty
+    const before = f.counts().signatures
+    expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'error', code: 'capability_unavailable' })
+    expect(f.counts().signatures).toBe(before)
+
+    f.state.prepareResult = { ...empty, coverage: {
+      state: 'partial', fromSequence: '0', scannedThroughSequence: '1', throughSequence: '1',
+      gaps: [{ fromSequence: '1', toSequence: '1', reason: 'history_not_selected' }],
+    } }
+    expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'ok', operation: 'delta_page' })
+    expect(f.counts().signatures).toBe(before + 1)
+    expect(f.views.at(-1)).toMatchObject({ command: { skipThroughSequence: '1' } })
+  })
+
   it('executes a filtered-empty delta, missing evidence without a Right and refuses DSP delivery operations or pre-aborted callers', async () => {
     const f = await fixture(),
       prepared = { ...(structuredClone(data.readResults[0]!.value) as object), snapshotId: null }

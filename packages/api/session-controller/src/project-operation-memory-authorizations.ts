@@ -173,7 +173,7 @@ type Page = Readonly<{
 export type ProjectOperationMemoryReadCommands = Readonly<{
   prepare_snapshot: Prepare | Resume
   history_page: Page & Readonly<{ snapshotId: ProjectOperationMemoryId }>
-  delta_page: Page
+  delta_page: Page & Readonly<{ skipThroughSequence?: ProjectOperationMemorySequence }>
   search: Readonly<{
     query: string
     queryDigest: ProjectOperationMemoryDigest

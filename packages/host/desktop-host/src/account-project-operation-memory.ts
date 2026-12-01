@@ -362,6 +362,22 @@ export async function operateAccountProjectOperationMemory(
             BigInt(previousCheckpoint.sequence) > BigInt(result.scannedThroughSequence))))
     )
       throw new HostAuthorityError('unavailable')
+    if (d.operation === 'delta_page') {
+      const skip = (request.commandBody as HostProjectMemoryCommands['delta_page']).skipThroughSequence
+      if (skip !== undefined) {
+        if (!previousCheckpoint || !('events' in result) ||
+          result.events.some(event => BigInt(event.sourceSequence) <= BigInt(skip)))
+          throw new HostAuthorityError('unavailable')
+        if (BigInt(previousCheckpoint.sequence) < BigInt(skip)) {
+          const gaps = result.coverage.gaps
+          if (result.events.length !== 0 || result.scannedThroughSequence !== skip ||
+            result.coverage.fromSequence !== previousCheckpoint.sequence || gaps.length !== 1 ||
+            gaps[0]?.reason !== 'history_not_selected' || gaps[0].toSequence !== skip ||
+            BigInt(gaps[0].fromSequence) !== BigInt(previousCheckpoint.sequence) + 1n)
+            throw new HostAuthorityError('unavailable')
+        }
+      }
+    }
     const issuedAt = options.now()
     const proof = parseHostProjectMemorySourceProof({
       schemaVersion: 1,

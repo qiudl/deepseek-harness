@@ -76,6 +76,18 @@ const fixture = JSON.parse(
 ) as Fixture
 
 describe('frozen v3 owner-private memory bytes', () => {
+  it('shares Slark’s signed delta floor digest and excludes the option from history', () => {
+    const page = { journalEpoch: 'epoch-1', afterCursor: null, throughSequence: '7', pageSize: 5, maxBytes: 2048 }
+    const skipped = { ...page, skipThroughSequence: '4' }
+    expect(commands.parseHostProjectMemoryCommand('delta_page', skipped)).toEqual(skipped)
+    expect(commands.hostProjectMemoryCommandDigest('delta_page', skipped))
+      .toBe('30c87dc4a3b55b3bd83c7677e22c95adb25907b2aa44a7f6a8907d5d9f63e79e')
+    expect(commands.hostProjectMemoryCommandDigest('delta_page', page))
+      .not.toBe(commands.hostProjectMemoryCommandDigest('delta_page', skipped))
+    expect(() => commands.parseHostProjectMemoryCommand('delta_page', { ...page, skipThroughSequence: '8' })).toThrow()
+    expect(() => commands.parseHostProjectMemoryCommand('history_page', { ...skipped, snapshotId: 'snapshot-1' })).toThrow()
+  })
+
   it('keeps all signed purposes and all seven command arrays literal', () => {
     const codecs = [
       [

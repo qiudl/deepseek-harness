@@ -64,7 +64,14 @@ const pageSchema = {
   maxBytes: (v: unknown) => integer(v, 1024, 32768),
 }
 const history = (v: unknown) => object(v, { snapshotId: reference, ...pageSchema })
-const delta = (v: unknown) => object(v, pageSchema)
+const deltaPage = (value: unknown) => object(value, pageSchema)
+function delta(value: unknown): ReturnType<typeof deltaPage> & Readonly<{ skipThroughSequence?: string }> {
+  const hasSkip = value !== null && typeof value === 'object' && Object.hasOwn(value, 'skipThroughSequence')
+  if (!hasSkip) return deltaPage(value)
+  const parsed = object(value, { ...pageSchema, skipThroughSequence: sequence })
+  if (BigInt(parsed.skipThroughSequence) > BigInt(parsed.throughSequence)) return invalid()
+  return parsed
+}
 function search(value: unknown) {
   const r = object(value, {
     query: (v: unknown) => utf8(v, 1, 2048),
@@ -211,7 +218,8 @@ function commandFields(operation: HostProjectMemoryOperation, value: HostProject
     }
     case 'delta_page': {
       const c = value as HostProjectMemoryCommands['delta_page']
-      return [c.journalEpoch, c.afterCursor, c.throughSequence, c.pageSize, c.maxBytes]
+      return [c.journalEpoch, c.afterCursor, c.throughSequence, c.pageSize, c.maxBytes,
+        ...(c.skipThroughSequence === undefined ? [] : [c.skipThroughSequence])]
     }
     case 'search': {
       const c = value as HostProjectMemoryCommands['search']

@@ -243,14 +243,16 @@ function command<O extends keyof Commands>(operation: O, value: HostProjectMemor
     ) as Commands[O]
   }
   if (operation === 'history_page' || operation === 'delta_page') {
-    const p = c as HostProjectMemoryCommands['history_page']
+    const p = c as HostProjectMemoryCommands['delta_page'] & { snapshotId?: string }
     return {
-      ...(operation === 'history_page' ? { snapshotId: id(p.snapshotId) } : {}),
+      ...(operation === 'history_page' ? { snapshotId: id(p.snapshotId as string) } : {}),
       journalEpoch: id(p.journalEpoch),
       afterCursor: p.afterCursor === null ? null : id(p.afterCursor),
       throughSequence: sequence(p.throughSequence),
       pageSize: p.pageSize,
       maxBytes: p.maxBytes,
+      ...(operation === 'delta_page' && p.skipThroughSequence !== undefined
+        ? { skipThroughSequence: sequence(p.skipThroughSequence) } : {}),
     } as Commands[O]
   }
   if (operation === 'search') {
