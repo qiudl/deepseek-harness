@@ -1388,6 +1388,7 @@ describe('registry-global session archive', () => {
     const ordinary = header('ordinary-archive')
     const deleted = header('explicit-source-delete')
     const first = await harness({ sessions:[ordinary,deleted] })
+    expect(first.registry.sourceDeletedSessionIds).toEqual([])
     await first.registry.archiveSession(ordinary.id)
     await first.registry.archiveSession(deleted.id,{ sourceDeleted:true })
     await first.registry.archiveSession(deleted.id,{ sourceDeleted:true })

@@ -9,6 +9,7 @@ import { DesktopCollaborationAnalysis, handleDesktopCollaborationAnalysisRequest
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   parseHostProjectMemoryEnvironment,
+  createHostProjectOperationEvent,
   parseHostProjectMemoryDirective,
   parseHostProjectMemoryRequest,
   encodeHostProjectMemoryDirective,
@@ -1313,9 +1314,24 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
 
     const body = { journalEpoch: 'journal_1', afterCursor: null, throughSequence: '1',
       pageSize: 10, maxBytes: 8192, skipThroughSequence: '1' }
-    const empty = { ...(structuredClone(data.readResults[2]!.value) as object), events: [] }
-    f.state.prepareResult = empty
+    const page = structuredClone(data.readResults[2]!.value) as { events: Record<string, unknown>[] }
+    const original = page.events[0]!
+    const { payloadDigest, ...fields } = original
+    const request = f.signed('delta_page', body)
+    const { scope } = request.directive
+    const fromPausedInterval = createHostProjectOperationEvent({
+      ...fields, sourcePolicy: 'live_reference_v1', content: null,
+      originActorRef: scope.sourceRef.actorRef, projectId: scope.projectId,
+      sourceLocator: { providerId: scope.sourceRef.providerId, sourceEventId: fields.sourceEventId,
+        sourceRevision: fields.sourceRevision, sourceDigest: payloadDigest },
+    })
     const before = f.counts().signatures
+    f.state.prepareResult = { ...page, events: [fromPausedInterval] }
+    expect(await f.call(request)).toMatchObject({ status: 'error', code: 'capability_unavailable' })
+    expect(f.counts().signatures).toBe(before)
+
+    const empty = { ...page, events: [] }
+    f.state.prepareResult = empty
     expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'error', code: 'capability_unavailable' })
     expect(f.counts().signatures).toBe(before)
 
@@ -1336,8 +1352,14 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     expect(await f.call(f.signed('evidence',command))).toMatchObject({ status:'ok',operation:'evidence',
       result:f.state.prepareResult,sourceProof:{ snapshotId:null } })
     expect(f.views.at(-1)).toMatchObject({ command })
+    const continuation = { ...command, journalEpoch: 'journal_1', afterSequence: '2' }
+    const next = { status: 'source_controls', journalEpoch: 'journal_1', fromSequence: '2',
+      scannedThroughSequence: '2', controls: [] }
+    f.state.prepareResult = next
+    expect(await f.call(f.signed('evidence', continuation))).toMatchObject({ status: 'ok', result: next })
+    expect(f.views.at(-1)).toMatchObject({ command: continuation })
     const before = f.counts().signatures
-    f.state.prepareResult = { ...(f.state.prepareResult as object), fromSequence:'1' }
+    f.state.prepareResult = { ...next, fromSequence: '1' }
     expect(await f.call(f.signed('evidence',command))).toMatchObject({ status:'error',code:'capability_unavailable' })
     expect(f.counts().signatures).toBe(before)
   })

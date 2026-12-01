@@ -111,6 +111,33 @@ describe('frozen v3 owner-private memory bytes', () => {
     expect(() => commands.parseHostProjectMemoryCommand('prepare_snapshot',{ ...prepare,mode:'delta' })).toThrow()
   })
 
+  it('rejects zero selected history and source-control continuations without a journal', () => {
+    const page = { snapshotId: 'snapshot-1', journalEpoch: 'epoch-1', afterCursor: null,
+      throughSequence: '0', pageSize: 1, maxBytes: 2048, selectedSequence: '0' }
+    expect(() => commands.parseHostProjectMemoryCommand('history_page', page)).toThrow()
+    expect(() => commands.parseHostProjectMemoryCommand('prepare_snapshot', {
+      requestId: '11111111-1111-4111-8111-111111111111', expectedScopeVersion: '1', mode: 'history', selectedSequence: '0',
+    })).toThrow()
+    const continuation = { mode: 'source_controls', journalEpoch: 'epoch-1', afterSequence: '1' }
+    expect(commands.parseHostProjectMemoryCommand('evidence', continuation)).toEqual(continuation)
+    expect(() => commands.parseHostProjectMemoryCommand('evidence', { ...continuation, journalEpoch: null })).toThrow()
+  })
+
+  it('rejects source controls outside the scanned range and malformed corrections', () => {
+    const sourceControl = { sequence: '3', sourceEventId: 'ref-1', revision: '2', kind: 'corrected' }
+    const sourceResult = { status: 'source_controls', journalEpoch: 'epoch-1', fromSequence: '1',
+      scannedThroughSequence: '3', controls: [sourceControl] }
+    for (const invalidResult of [
+      { ...sourceResult, fromSequence: '4', controls: [] },
+      { ...sourceResult, controls: [{ ...sourceControl, sequence: '1' }] },
+      { ...sourceResult, controls: [{ ...sourceControl, sequence: '4' }] },
+      { ...sourceResult, controls: [{ ...sourceControl, revision: '1' }] },
+      { ...sourceResult, controls: [sourceControl, { ...sourceControl, sourceEventId: 'ref-2' }] },
+    ]) {
+      expect(() => results.hostProjectMemoryReadResultDigest('evidence', invalidResult)).toThrow()
+    }
+  })
+
   it('keeps all signed purposes and all seven command arrays literal', () => {
     const codecs = [
       [
@@ -1038,6 +1065,26 @@ it('requires exact previous page progress, source coordinates and requested outp
       previousCheckpoint: { ...prev, journalEpoch: 'other' },
     }),
   ).toThrow()
+})
+
+it('binds a selected history page to its immediately preceding checkpoint', () => {
+  const previous = fixture.commands[1].body.checkpoint
+  const selected = envelope('history_page', result(1), 'source', { ...command(2), selectedSequence: '1' })
+  expect(results.parseHostProjectMemoryReadEnvelope(selected.req, selected.value, { previousCheckpoint: previous }))
+    .toEqual(selected.value)
+  expect(() => results.parseHostProjectMemoryReadEnvelope(selected.req, selected.value,
+    { previousCheckpoint: { ...previous, sequence: '1' } })).toThrow()
+})
+
+it('accepts source-control results only for the matching evidence command and journal', () => {
+  const journalEpoch = source().journalEpoch
+  const controls = { status: 'source_controls', journalEpoch, fromSequence: '2', scannedThroughSequence: '2', controls: [] }
+  const continuation = { mode: 'source_controls', journalEpoch, afterSequence: '2' }
+  assertEnvelope('evidence', controls, 'source', continuation)
+  for (const requestBody of [command(5), { ...continuation, journalEpoch: 'other-epoch' }]) {
+    const mismatch = envelope('evidence', controls, 'source', requestBody)
+    expect(() => results.parseHostProjectMemoryReadEnvelope(mismatch.req, mismatch.value)).toThrow()
+  }
 })
 
 it('binds retained search and evidence to exact material versions and requested byte offsets', () => {
