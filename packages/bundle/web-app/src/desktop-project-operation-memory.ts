@@ -274,6 +274,8 @@ function command<O extends keyof Commands>(operation: O, value: HostProjectMemor
     } as Commands[O]
   }
   const p = c as HostProjectMemoryCommands['evidence']
+  if ('mode' in p) return { mode: p.mode, journalEpoch: p.journalEpoch === null ? null : id(p.journalEpoch),
+    afterSequence: sequence(p.afterSequence) } as Commands[O]
   return {
     sourceEventId: id(p.sourceEventId),
     sourceRevision: version(p.sourceRevision),
@@ -747,7 +749,8 @@ export class DesktopProjectOperationMemory {
             )) ||
           ('items' in result &&
             result.items.some(i => i.snippet !== '' || i.rightId !== null || i.rightGeneration !== null)) ||
-          (d.operation === 'evidence' && (!('status' in result) || result.status !== 'missing'))
+          (d.operation === 'evidence' && (!('status' in result) ||
+            result.status !== ('mode' in req.commandBody ? 'source_controls' : 'missing')))
         )
           return unavailable()
         const sourceAuthorityVersion = decimal(out.sourceAuthorityVersion, true),

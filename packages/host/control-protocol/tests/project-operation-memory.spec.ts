@@ -88,6 +88,18 @@ describe('frozen v3 owner-private memory bytes', () => {
     expect(() => commands.parseHostProjectMemoryCommand('history_page', { ...skipped, snapshotId: 'snapshot-1' })).toThrow()
   })
 
+  it('matches Slark’s source control command and result bytes', () => {
+    const command = { mode:'source_controls',journalEpoch:null,afterSequence:'0' }
+    expect(commands.hostProjectMemoryCommandDigest('evidence',command))
+      .toBe('ef3bf83536719c4227ecd471d6ab10db06e02e96351ad8c363fd134ebd51aee6')
+    const result = { status:'source_controls',journalEpoch:'epoch-1',fromSequence:'0',scannedThroughSequence:'5',controls:[
+      { sequence:'2',sourceEventId:'ref-1',revision:'2',kind:'corrected' },
+      { sequence:'5',sourceEventId:'ref-2',revision:'1',kind:'deleted' },
+    ] }
+    expect(results.hostProjectMemoryReadResultDigest('evidence',result))
+      .toBe('33631e46f1c220943b6e59853a1ce84fc8661fbd99fd9e4e0c949601efca7768')
+  })
+
   it('matches the signed selected history bytes and rejects a changed page boundary', () => {
     const prepare = { requestId: '11111111-1111-4111-8111-111111111111', expectedScopeVersion:'1', mode:'history', selectedSequence:'7' }
     const page = { snapshotId:'snapshot-1',journalEpoch:'epoch-1',afterCursor:null,throughSequence:'7',pageSize:5,maxBytes:2048,selectedSequence:'7' }

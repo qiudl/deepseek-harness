@@ -96,6 +96,12 @@ function search(value: unknown) {
   return r
 }
 function evidence(value: unknown) {
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'mode')) {
+    const command = object(value, { mode: (v: unknown) => choice(v, ['source_controls']),
+      journalEpoch: (v: unknown) => nullable(v, reference), afterSequence: sequence })
+    if (command.journalEpoch === null && command.afterSequence !== '0') return invalid()
+    return command
+  }
   const r = object(value, {
     sourceEventId: reference,
     sourceRevision: revision,
@@ -240,6 +246,7 @@ function commandFields(operation: HostProjectMemoryOperation, value: HostProject
     }
     case 'evidence': {
       const c = value as HostProjectMemoryCommands['evidence']
+      if ('mode' in c) return [c.mode, c.journalEpoch, c.afterSequence]
       return [c.sourceEventId, c.sourceRevision, c.rightId, c.rightGeneration, c.offset, c.maxBytes]
     }
     case 'receipt': {

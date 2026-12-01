@@ -161,7 +161,7 @@ async function fixture(confirm = true, journalEpoch = 'journal_1', nativeEffectR
       state.mutation?.(view)
       await state.block?.()
       if (state.deadline) state.now = view.deadline
-      const result = view.operation === 'evidence' ? { status: 'missing' } : state.prepareResult
+      const result = view.operation === 'evidence' && !('mode' in view.command) ? { status: 'missing' } : state.prepareResult
       const output = {
         operation: view.operation,
         sourceAuthorityVersion: state.version,
@@ -1326,6 +1326,20 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'ok', operation: 'delta_page' })
     expect(f.counts().signatures).toBe(before + 1)
     expect(f.views.at(-1)).toMatchObject({ command: { skipThroughSequence: '1' } })
+  })
+
+  it('signs metadata-only controls after binding them to the requested journal epoch and cursor', async () => {
+    const f = await fixture()
+    const command = { mode:'source_controls',journalEpoch:null,afterSequence:'0' }
+    f.state.prepareResult = { status:'source_controls',journalEpoch:'journal_1',fromSequence:'0',scannedThroughSequence:'2',
+      controls:[{ sequence:'2',sourceEventId:'source-event',revision:'1',kind:'deleted' }] }
+    expect(await f.call(f.signed('evidence',command))).toMatchObject({ status:'ok',operation:'evidence',
+      result:f.state.prepareResult,sourceProof:{ snapshotId:null } })
+    expect(f.views.at(-1)).toMatchObject({ command })
+    const before = f.counts().signatures
+    f.state.prepareResult = { ...(f.state.prepareResult as object), fromSequence:'1' }
+    expect(await f.call(f.signed('evidence',command))).toMatchObject({ status:'error',code:'capability_unavailable' })
+    expect(f.counts().signatures).toBe(before)
   })
 
   it('signs a selected history page only for the boundary persisted by the signed prepare', async () => {

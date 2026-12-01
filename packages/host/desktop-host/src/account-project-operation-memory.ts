@@ -313,7 +313,8 @@ export async function operateAccountProjectOperationMemory(
               i.originActorRef !== d.scope.sourceRef.actorRef ||
               !d.scope.materialKinds.includes(i.kind),
           ))) ||
-      (d.operation === 'evidence' && (!('status' in result) || result.status !== 'missing'))
+      (d.operation === 'evidence' && (!('status' in result) ||
+        result.status !== ('mode' in request.commandBody ? 'source_controls' : 'missing')))
     )
       throw new HostAuthorityError('unavailable')
     const nativeFacts: NativePolicyPin[] = []

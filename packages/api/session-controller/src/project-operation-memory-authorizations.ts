@@ -183,6 +183,10 @@ export type ProjectOperationMemoryReadCommands = Readonly<{
     cursor: ProjectOperationMemoryId | null
   }>
   evidence: Readonly<{
+    mode: 'source_controls'
+    journalEpoch: ProjectOperationMemoryId | null
+    afterSequence: ProjectOperationMemorySequence
+  }> | Readonly<{
     sourceEventId: ProjectOperationMemoryId
     sourceRevision: ProjectOperationMemoryVersion
     rightId: ProjectOperationMemoryId | null
@@ -388,13 +392,24 @@ type Searched = Readonly<{
   coverage: ProjectOperationMemoryCoverage
   materialVersions: readonly []
 }>
-/** Reference-only source results: search matches exact event IDs and has empty snippets; evidence honestly reports missing. */
+/** Source reads expose search references and signed invalidation metadata. Only approved delivery lanes can return facts. */
 export type ProjectOperationMemorySourceResults = Readonly<{
   prepare_snapshot: Prepared
   history_page: Paged
   delta_page: Paged
   search: Searched
-  evidence: Readonly<{ status: 'missing' }>
+  evidence: Readonly<{ status: 'missing' }> | Readonly<{
+    status: 'source_controls'
+    journalEpoch: ProjectOperationMemoryId
+    fromSequence: ProjectOperationMemorySequence
+    scannedThroughSequence: ProjectOperationMemorySequence
+    controls: readonly Readonly<{
+      sequence: ProjectOperationMemorySequence
+      sourceEventId: ProjectOperationMemoryId
+      revision: ProjectOperationMemoryVersion
+      kind: 'corrected' | 'deleted'
+    }>[]
+  }>
 }>
 /** Captured actual producer metadata plus bounded results, signed only by the Host after independent validation and publication fencing. */
 export type ProjectOperationMemorySourceReply = Readonly<{
