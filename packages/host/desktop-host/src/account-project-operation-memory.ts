@@ -352,7 +352,7 @@ export async function operateAccountProjectOperationMemory(
       throw new HostAuthorityError('unavailable')
     if (d.operation === 'prepare_snapshot' && selectedSequence !== undefined) {
       const selected = BigInt(selectedSequence)
-      if (d.direction !== 'dsh_to_slark' || !('activationSequence' in result) || !result.snapshotId ||
+      if (!('activationSequence' in result) || !result.snapshotId ||
         selected <= BigInt(result.activationSequence) ||
         result.throughSequence !== selected.toString() ||
         result.checkpoint.sequence !== (selected - 1n).toString())

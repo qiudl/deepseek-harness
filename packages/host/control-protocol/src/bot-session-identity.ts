@@ -26,7 +26,7 @@ export interface HostAccountBotSessionIdentity extends HostBotSessionCoordinates
  */
 export function parseHostAccountBotSessionIdentity(value: unknown): HostAccountBotSessionIdentity | null {
   if (value === null) return null
-  const privateChat = value !== null && typeof value === 'object' && Object.hasOwn(value, 'private_chat')
+  const privateChat = typeof value === 'object' && Object.hasOwn(value, 'private_chat')
   const item = record(value, ['bot_id', 'session_id', 'host_profile_id', ...(privateChat ? ['private_chat'] : [])])
   if (typeof item.host_profile_id !== 'string'
     || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.exec(item.host_profile_id)?.[0]
