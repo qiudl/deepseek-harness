@@ -32,7 +32,8 @@ export async function resolveAccountBotSessionIdentity(
   }
   const result = await receiver.read(selected, signal)
   assertCurrent()
-  if (result !== null && (result.bot_id !== selected.bot_id || result.session_id !== selected.session_id))
+  if (result !== null && (result.bot_id !== selected.bot_id || result.session_id !== selected.session_id ||
+    result.private_chat !== selected.private_chat))
     throw new HostAuthorityError('profile_mismatch')
   return { identity: result === null ? null : parseHostAccountBotSessionIdentity({ ...result, host_profile_id: profileId }), assertCurrent }
 }
