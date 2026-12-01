@@ -34,12 +34,6 @@ export interface Config {
   ownerSettingsPath?: string
 }
 
-type ConfigChange = (
-  current: Record<string, unknown>,
-  inherited: Record<string, unknown>,
-  resolveCurrent: () => unknown,
-) => Record<string, unknown> | undefined
-
 function flatten(rows: EntryOptions[]): EntryOptions[] {
   return rows.flatMap(row => [row, ...row.group && Array.isArray(row.config) ? flatten(row.config as EntryOptions[]) : []])
 }
@@ -149,7 +143,11 @@ export class ConfigEditor extends Service {
    */
   async edit(
     entry: Entry,
-    change: ConfigChange,
+    change: (
+      current: Record<string, unknown>,
+      inherited: Record<string, unknown>,
+      resolveCurrent: () => unknown,
+    ) => Record<string, unknown> | undefined,
   ): Promise<void> {
     const run = async (): Promise<void> => {
       const path = this.documentPath
@@ -222,7 +220,7 @@ export class ConfigEditor extends Service {
 
   private async editOwnerSettings(
     entry: Entry,
-    change: ConfigChange,
+    change: Parameters<ConfigEditor['edit']>[1],
     beforePatches: PatchOptions[],
     path: string,
     fiber: NonNullable<Entry['fiber']>,
