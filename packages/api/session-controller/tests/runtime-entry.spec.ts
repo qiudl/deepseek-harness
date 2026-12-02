@@ -114,7 +114,7 @@ describe('private runtime entry journal', () => {
       journal.close()
       expect(() => journal.read(original.receipt.entryId)).toThrow('closed')
       expect(reopened.byAttempt(original.receipt.binding.consumerAttemptId)).toEqual(original)
-      expect(() => new RuntimeEntryJournal(path).close()).toThrow(expect.objectContaining({ code: 'EEXIST' }))
+      expect(() => { new RuntimeEntryJournal(path).close() }).toThrow(expect.objectContaining({ code: 'EEXIST' }))
     } finally { reopened.close() }
   })
 

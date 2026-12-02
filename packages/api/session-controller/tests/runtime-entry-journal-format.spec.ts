@@ -73,7 +73,7 @@ describe('runtime-entry zero-write format rejection', () => {
     const before = snapshot(dir)
     expect(before.map(file => file.name)).toEqual(['entry.sqlite'])
     expect(() => readRuntimeEntryWitness(path, entryId)).toThrow('runtime_entry_unsupported_journal_mode')
-    expect(() => new RuntimeEntryJournal(path).close()).toThrow('runtime_entry_unsupported_journal_mode')
+    expect(() => { new RuntimeEntryJournal(path).close() }).toThrow('runtime_entry_unsupported_journal_mode')
     expect(snapshot(dir)).toEqual(before)
   })
   it('reopens the actual DELETE journal and reads an absent entry without changing its files', () => {
