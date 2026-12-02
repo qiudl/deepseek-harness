@@ -58,15 +58,18 @@ import { HostControlAuthority, UnixHostClient } from '../../../host/desktop-host
 import { installSessionReadTestServices } from '../../../api/session-controller/tests/test-remote.ts'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as WebApp from '../src/index.ts'
+import { joinedCoverageEnvironment } from './fixtures/joined-coverage-environment.ts'
 
+const fixtureEnv = joinedCoverageEnvironment('native')
 const memoryComposition = true
 const memoryConsumer = true
-const cloudPath = process.env.DSH_TEST_OPERATION_ORIGIN_CLOUD_BRIDGE
-const cloudNode = process.env.DSH_TEST_OPERATION_ORIGIN_CLOUD_NODE
-const cloudRoot = process.env.DSH_TEST_OPERATION_ORIGIN_CLOUD_ROOT
-const dsBotRoot = process.env.DSH_TEST_OPERATION_ORIGIN_DSBOT_ROOT
-const nativeConfigurationPath = process.env.DSH_TEST_RUNTIME_ENTRY_ARTIFACT_PINS
-const exerciseNativeConsumer = process.env.DSH_TEST_RUNTIME_ENTRY_NATIVE_CONSUMER === '1'
+const cloudPath = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_CLOUD_BRIDGE
+const cloudNode = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_CLOUD_NODE
+const cloudRoot = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_CLOUD_ROOT
+const dsBotRoot = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_DSBOT_ROOT
+const dsBotCommit = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_DSBOT_COMMIT
+const nativeConfigurationPath = fixtureEnv.DSH_TEST_RUNTIME_ENTRY_ARTIFACT_PINS
+const exerciseNativeConsumer = fixtureEnv.DSH_TEST_RUNTIME_ENTRY_NATIVE_CONSUMER === '1'
 
 async function processIdentities() {
   const output = await new Promise<string>((resolve, reject) => {
@@ -179,7 +182,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
     (memoryComposition ? ' with source memory delivery' : ''),
   async () => {
     if (!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot) throw Error('joined_fixture_paths_required')
-    const appUrl = process.env.PROJECT_OPERATION_ORIGIN_APP_URL
+    const appUrl = fixtureEnv.PROJECT_OPERATION_ORIGIN_APP_URL
     if (exerciseNativeConsumer && !appUrl) throw Error('joined_application_fixture_url_required')
     const nativeConfiguration = JSON.parse(
       await readFile(nativeConfigurationPath ?? '', 'utf8'),
@@ -201,7 +204,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       execPath: cloudNode,
       cwd: cloudRoot,
       execArgv: ['--import', join(cloudRoot, 'node_modules/tsx/dist/loader.mjs')],
-      env: exerciseNativeConsumer ? { ...process.env, SLARK_PG_URL: appUrl, SLARK_HOME: cloudHome } : process.env,
+      env: exerciseNativeConsumer ? { ...fixtureEnv, SLARK_PG_URL: appUrl, SLARK_HOME: cloudHome } : fixtureEnv,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     const childExited = new Promise<void>((resolve, reject) => {
@@ -602,9 +605,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       botId,
       sessionId: agent.id,
       dsBotRoot,
-      ...(process.env.DSH_TEST_OPERATION_ORIGIN_DSBOT_COMMIT
-        ? { dsBotCommit: process.env.DSH_TEST_OPERATION_ORIGIN_DSBOT_COMMIT }
-        : {}),
+      ...(dsBotCommit ? { dsBotCommit } : {}),
     })
     acquired.observer = observer
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
