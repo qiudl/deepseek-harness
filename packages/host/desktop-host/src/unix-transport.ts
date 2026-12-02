@@ -521,6 +521,7 @@ export interface UnixHostServerOptions {
   readonly rootContinuationSupported?: boolean
   readonly projectOperationOriginSupported?: boolean
   readonly runtimeEntryOrigins?: HostRuntimeEntryOriginsConfiguration
+    | ((profileId: string) => Promise<HostRuntimeEntryOriginsConfiguration | undefined>)
   readonly runtimeEntryKeyrings?: readonly HostBotGroupPublicKeyring[]
   readonly runtimeEntryReceiver?: (profileId: string) => import('./account-task-coordination.ts').TaskCoordinationReceiver
   readonly runtimeEntryProfileRoot?: (profileId: string) => string
@@ -1217,6 +1218,11 @@ class FrameChannel implements HostClientFrameTransport {
 
 /** Shared post-attestation authority used identically by Unix and Windows carriers. */
 export class HostControlAuthority {
+  private runtimeEntryOrigins(profileId: string) {
+    const configured = this.options.runtimeEntryOrigins
+    return typeof configured === 'function' ? configured(profileId) : configured
+  }
+
   private readonly taskCoordinationNonces = new Map<string, { referenceDigest: string; expiresAt: number }>()
   private readonly bootNonce = randomBytes(32).toString('base64url') as HostControlNonce
   private readonly deliveryUploads = new CollaborationDeliveryUploads()
@@ -2437,7 +2443,9 @@ export class HostControlAuthority {
           const nativeAnalysis = 'purpose' in command
           const nativeOrigin = command.action === 'root_operation_origin' && command.operation !== null
             && typeof command.operation === 'object' && 'purpose' in command.operation
-          if ((nativeAnalysis || nativeOrigin) && (!this.options.runtimeEntryOrigins || !this.options.runtimeEntryReceiver
+          const origins = nativeAnalysis || nativeOrigin || command.action === 'project_operation_memory'
+            ? await this.runtimeEntryOrigins(profileId) : undefined
+          if ((nativeAnalysis || nativeOrigin) && (!origins || !this.options.runtimeEntryReceiver
             || !this.options.runtimeEntryProfileRoot || !this.options.runtimeEntryKeyrings?.length)) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'root_operation_origin' && !nativeOrigin && !this.options.projectOperationOriginSupported) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'root_feedback' && command.operation && typeof command.operation === 'object'
@@ -2471,9 +2479,9 @@ export class HostControlAuthority {
             accountBindingVersion: account.authorityBindingVersion, hostProfileId: profileId }
           const actualPeer = { installationId: identity.installationId, publicKey: identity.installationPublicKey,
             hostInstanceId: identity.hostInstanceId, processNonce: identity.processNonce }
-          const nativeOptions = this.options.runtimeEntryOrigins && this.options.runtimeEntryReceiver
+          const nativeOptions = origins && this.options.runtimeEntryReceiver
             && this.options.runtimeEntryProfileRoot
-            ? { host: this.options.host, configuration: this.options.runtimeEntryOrigins, keyrings: this.options.runtimeEntryKeyrings ?? [],
+            ? { host: this.options.host, configuration: origins, keyrings: this.options.runtimeEntryKeyrings ?? [],
               receiver: this.options.runtimeEntryReceiver, profileRoot: this.options.runtimeEntryProfileRoot, peer: actualPeer,
               sign: (bytes: Uint8Array) => sign(null, bytes, privateKeyObject(identity.installationPrivateKey)).toString('base64url'), now: clock } : undefined
           if (command.action === 'task_coordination') {
@@ -2987,7 +2995,7 @@ export class HostControlAuthority {
                     actualPeer: { installationId: identity.installationId, publicKey: identity.installationPublicKey,
                       hostInstanceId: identity.hostInstanceId, processNonce: identity.processNonce } }), signal)
                   if (captured !== null && this.options.createProjectOperationMemoryNativeSource
-                    && this.options.runtimeEntryOrigins && this.options.runtimeEntryKeyrings?.length
+                    && await this.runtimeEntryOrigins(profile) && this.options.runtimeEntryKeyrings?.length
                     && this.options.runtimeEntryReceiver && this.options.runtimeEntryProfileRoot) {
                     const receiver = this.options.runtimeEntryReceiver(profile),
                       profileRoot = this.options.runtimeEntryProfileRoot(profile)
