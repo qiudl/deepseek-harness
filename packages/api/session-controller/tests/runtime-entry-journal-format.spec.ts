@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { RuntimeEntryJournal, readRuntimeEntryWitness } from '../src/runtime-entry-journal.ts'
 
@@ -59,6 +60,22 @@ describe('runtime-entry zero-write format rejection', () => {
       }).toThrow()
       expect(snapshot(f.dir)).toEqual(before)
     })
+  it('rejects a WAL-mode journal after SQLite removes its sidecars', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-runtime-entry-closed-wal-'))
+    onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
+    const path = join(dir, 'entry.sqlite')
+    new RuntimeEntryJournal(path).close()
+    const db = new DatabaseSync(path)
+    try {
+      expect(db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode).toBe('wal')
+    } finally { db.close() }
+
+    const before = snapshot(dir)
+    expect(before.map(file => file.name)).toEqual(['entry.sqlite'])
+    expect(() => readRuntimeEntryWitness(path, entryId)).toThrow('runtime_entry_unsupported_journal_mode')
+    expect(() => new RuntimeEntryJournal(path).close()).toThrow('runtime_entry_unsupported_journal_mode')
+    expect(snapshot(dir)).toEqual(before)
+  })
   it('reopens the actual DELETE journal and reads an absent entry without changing its files', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-runtime-entry-format-positive-'))
     onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })

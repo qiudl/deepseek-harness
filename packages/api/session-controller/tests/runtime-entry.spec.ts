@@ -1,5 +1,6 @@
 /** Actual driver + private SQLite effects. Origin-reader inputs here are controlled metadata, not a whole-chain positive. */
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -102,14 +103,19 @@ describe('private runtime entry journal', () => {
     } finally { sql.close() }
   })
 
-  it('fresh independent readback after writer close retains original IDs/time even after the original grant expires', () => {
+  it('retains the original witness across writer close, grant expiry, and reopening', () => {
     const { journal, path } = storage()
     const original = journal.commitOriginalInvocationEntry(write(), () => true)
     journal.close()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(original.receipt.binding.grantExpiresAt + 1)
     try { expect(readRuntimeEntryWitness(path, original.receipt.entryId)).toEqual(original) } finally { clock.mockRestore() }
     const reopened = new RuntimeEntryJournal(path)
-    try { expect(reopened.byAttempt(original.receipt.binding.consumerAttemptId)).toEqual(original) } finally { reopened.close() }
+    try {
+      journal.close()
+      expect(() => journal.read(original.receipt.entryId)).toThrow('closed')
+      expect(reopened.byAttempt(original.receipt.binding.consumerAttemptId)).toEqual(original)
+      expect(() => new RuntimeEntryJournal(path).close()).toThrow(expect.objectContaining({ code: 'EEXIST' }))
+    } finally { reopened.close() }
   })
 
   it('final fence rollback leaves no event, manifest or head hole; retries never synthesize a historical entry', () => {
@@ -120,6 +126,25 @@ describe('private runtime entry journal', () => {
     const receipt = journal.commitOriginalInvocationEntry(write(), () => true).receipt
     expect(receipt.entryEffectSeq).toBe('1')
     expect(journal.byAttempt(receipt.binding.consumerAttemptId)?.receipt).toEqual(receipt)
+  })
+
+  it('retries a contended SQLite commit without losing an original entry or its next sequence', () => {
+    const { journal, path } = storage()
+    const first = journal.commitOriginalInvocationEntry(write(), () => true)
+    const second = write(parseRuntimeEntryBinding({ ...binding(), consumerAttemptId: randomUUID() }))
+    const reader = new DatabaseSync(path, { readOnly: true })
+    try {
+      reader.exec('BEGIN')
+      expect(reader.prepare('SELECT sequence FROM runtime_entry_head').get()?.sequence).toBe('1')
+      expect(() => journal.commitOriginalInvocationEntry(second, () => true)).toThrow(/database is locked/)
+      expect(journal.count()).toBe(1)
+      expect(journal.byAttempt(second.binding.consumerAttemptId)).toBeUndefined()
+    } finally { reader.close() }
+
+    const committed = journal.commitOriginalInvocationEntry(second, () => true)
+    expect(committed.receipt.journalCommitSequence).toBe('2')
+    expect(readRuntimeEntryWitness(path, first.receipt.entryId)).toEqual(first)
+    expect(readRuntimeEntryWitness(path, committed.receipt.entryId)).toEqual(committed)
   })
 
   it('rejects expired grants, duplicate writers, wrong database purpose and unknown catalog without rewriting them', () => {

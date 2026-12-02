@@ -108,12 +108,13 @@ async function harness(grantDuration = 60000, actualDriver = false) {
       cloudCalls++
       const observation = parseRuntimeEntryObservation(raw), mapping = observation.sourceEventMapping
       if (!mapping) throw Error('actual mapping missing')
+      const issuedAt = Date.now()
       const claim = parseRuntimeEntryAttribution({ schemaVersion: 1, purpose: 'project_operation_runtime_entry_attribution',
         issuer: 'https://cloud.fixture.test', keyId: 'fixture-cloud', authorityEnvironmentId: binding.authorityEnvironmentId,
         accountIssuer: observation.accountIssuer, accountSubject: observation.accountSubject,
         accountBindingId: observation.accountBindingId, accountBindingVersion: observation.accountBindingVersion,
         hostProfileId: binding.hostProfileId, botId: binding.botId, installationId: observation.peer.installationId,
-        publicKey: observation.peer.publicKey, requestId: observation.requestId, issuedAt: Date.now(), expiresAt: Date.now() + 120000,
+        publicKey: observation.peer.publicKey, requestId: observation.requestId, issuedAt, expiresAt: issuedAt + 120000,
         observationDigest: runtimeEntryObservationDigest(observation), entryReceiptDigest: candidate.entryReceiptDigest,
         manifestDigest: candidate.manifestDigest, binding, entryId: candidate.entryId, projectId: candidate.projectId,
         sourceEventId: mapping.sourceEventId, sourceRevision: mapping.sourceRevision, payloadDigest: mapping.payloadDigest,
@@ -158,7 +159,17 @@ describe('Main runtime entry publication', () => {
 })
 describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controlled Cloud signer)', () => {
   it('reads the real mixed allocator mapping independently, then permits historical observation only after source publication', async () => {
-    const h = await harness(), main = new AccountRuntimeEntryOrigin(h.options)
+    const h = await harness()
+    const main = new AccountRuntimeEntryOrigin({
+      ...h.options,
+      async registerObservation(value, signal) {
+        let instant = Date.now()
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => instant++)
+        try {
+          return await h.options.registerObservation(value, signal)
+        } finally { clock.mockRestore() }
+      },
+    })
     await expect(main.observe(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
     const publication = await main.bind(h.request, h.signal)
     expect(Object.keys(publication)).toHaveLength(10)
