@@ -64,12 +64,12 @@ export function parseHostNativeRoomSource(value: unknown): HostNativeRoomSource 
 }
 
 /**
- * Validate the exact signed room assertion without trusting its signature.
- * @param value - Untrusted Host result.
+ * Validate Account and installation fields without trusting the signature.
+ * @param value - Detached Host authority fields.
  * @returns Bounded assertion fields.
  */
-export function parseHostNativeRoomAssertion(value: unknown): HostNativeRoomAssertion {
-  const keys = ['schema_version', 'binding', 'authority_environment_id', 'account_binding_handle',
+export function parseHostNativeRoomAuthority(value: unknown): Omit<HostNativeRoomAssertion, 'binding'> {
+  const keys = ['schema_version', 'authority_environment_id', 'account_binding_handle',
     'authority_binding_version', 'account_issuer', 'account_subject', 'installation_id',
     'installation_public_key', 'host_instance_id', 'process_nonce', 'issued_at', 'signature']
   if (!record(value) || Object.keys(value).sort().join(',') !== keys.sort().join(',') ||
@@ -86,7 +86,7 @@ export function parseHostNativeRoomAssertion(value: unknown): HostNativeRoomAsse
     !Number.isSafeInteger(value.issued_at) || Number(value.issued_at) < 1 ||
     typeof value.signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/u.test(value.signature))
     throw Error('native_room_assertion_invalid')
-  return { schema_version: 1, binding: parseHostNativeRoomSource(value.binding),
+  return { schema_version: 1,
     authority_environment_id: value.authority_environment_id,
     account_binding_handle: value.account_binding_handle,
     authority_binding_version: value.authority_binding_version as number,
@@ -94,6 +94,19 @@ export function parseHostNativeRoomAssertion(value: unknown): HostNativeRoomAsse
     installation_id: value.installation_id, installation_public_key: value.installation_public_key,
     host_instance_id: value.host_instance_id, process_nonce: value.process_nonce,
     issued_at: value.issued_at as number, signature: value.signature }
+}
+
+
+/**
+ * Validate the exact signed room assertion without trusting its signature.
+ * @param value - Untrusted Host result.
+ * @returns Bounded assertion fields.
+ */
+export function parseHostNativeRoomAssertion(value: unknown): HostNativeRoomAssertion {
+  if (!record(value) || !Object.hasOwn(value, 'binding')) throw Error('native_room_assertion_invalid')
+  const { binding, ...fields } = value
+  const { schema_version, ...authority } = parseHostNativeRoomAuthority(fields)
+  return { schema_version, binding: parseHostNativeRoomSource(binding), ...authority }
 }
 
 /**

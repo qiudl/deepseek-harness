@@ -1,4 +1,6 @@
 /** Private Profile worker commands for a Slark Agent in a DS Bot native room. */
+import { parseHostMirrorMembershipAssertion, parseHostMirrorMembershipCommand, parseHostMirrorMembershipRoster,
+  type HostMirrorMembershipAssertion, type HostMirrorMembershipCommand, type HostMirrorMembershipRoster } from './native-room-mirror-membership.ts'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 const ROOM = /^[!-~]{1,256}$/u
 const DIGEST = /^[0-9a-f]{64}$/u
@@ -47,6 +49,7 @@ export type HostNativeRoomCommand = Readonly<{
   member_id: string
   cycle: number
   turn_ids: readonly string[]
+  stop_reason?: 'budget_limit' | 'parent_unverified' | 'already_admitted' | 'mirror_authority_denied'
 } | {
   operation: 'agent-result-chunk'
   room_id: string
@@ -70,6 +73,11 @@ export type HostNativeRoomCommand = Readonly<{
   room_id: string
   member_id: string
   cycle: number
+}> | HostMirrorMembershipCommand | Readonly<{
+  operation: 'mirror-membership-submit'
+  actor_id: string
+  computer_id: string
+  assertion: HostMirrorMembershipAssertion
 }>
 
 type NativeAgentResultChunkFields = {
@@ -133,7 +141,7 @@ export type HostNativeRoomReply = Readonly<{
   member_id: string
   cycle: number
   next_seq: number
-  turns: readonly Readonly<{ turn_id: string; trigger_room_seq: number; turn_order: number }>[]
+  turns: readonly Readonly<{ turn_id: string; trigger_room_seq: number; turn_order: number; parent_turn_id?: string }>[]
 } | {
   state: 'acknowledged' | 'already_acknowledged'
   through_seq: number
@@ -152,8 +160,10 @@ export type HostNativeRoomReply = Readonly<{
   state: 'unverifiable_message'
   seq: number
 } | {
+  state: 'verified'
+} | {
   state: 'invalid' | 'unavailable' | 'conflict' | 'history_forbidden' | 'history_gap'
-}>
+}> | HostMirrorMembershipRoster
 
 /** Reject unknown fields before a command crosses the worker token boundary.
  * @param value Untrusted command.
@@ -161,6 +171,16 @@ export type HostNativeRoomReply = Readonly<{
  */
 export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomCommand {
   if (!record(value)) throw Error('native_room_operation_invalid')
+  if (value.operation === 'mirror-membership') return parseHostMirrorMembershipCommand(value)
+  if (value.operation === 'mirror-membership-submit') {
+    const row = exact(value, ['operation', 'actor_id', 'computer_id', 'assertion'])
+    const id = /^[A-Za-z0-9_-]{1,256}$/u
+    if (typeof row.actor_id !== 'string' || !id.test(row.actor_id) ||
+      typeof row.computer_id !== 'string' || !id.test(row.computer_id))
+      throw Error('native_room_operation_invalid')
+    return { operation: value.operation, actor_id: row.actor_id, computer_id: row.computer_id,
+      assertion: parseHostMirrorMembershipAssertion(row.assertion) }
+  }
   const keys = value.operation === 'join'
     ? ['operation', 'room_id', 'group_id', 'member_id', 'cycle', 'project_id', 'agent_id', 'name']
     : value.operation === 'messages' || value.operation === 'turns'
@@ -173,7 +193,7 @@ export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomComman
         : value.operation === 'ack'
           ? ['operation', 'room_id', 'member_id', 'cycle', 'through_seq']
           : value.operation === 'turn-ack'
-            ? ['operation', 'room_id', 'member_id', 'cycle', 'turn_ids']
+            ? ['operation', 'room_id', 'member_id', 'cycle', 'turn_ids', ...(Object.hasOwn(value, 'stop_reason') ? ['stop_reason'] : [])]
             : ['operation', 'room_id', 'member_id', 'cycle']
   const row = exact(value, keys)
   if (!['join', 'messages', 'turns', 'ack', 'turn-ack', 'agent-result-chunk', 'leave'].includes(String(row.operation)) ||
@@ -193,7 +213,9 @@ export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomComman
   if (row.operation === 'turn-ack' && (!Array.isArray(row.turn_ids) ||
       row.turn_ids.length < 1 || row.turn_ids.length > 3 ||
       row.turn_ids.some((id: unknown) => typeof id !== 'string' || !UUID.test(id)) ||
-      new Set(row.turn_ids).size !== row.turn_ids.length))
+      new Set(row.turn_ids).size !== row.turn_ids.length ||
+      (Object.hasOwn(row, 'stop_reason') && (row.turn_ids.length !== 1 ||
+        !['budget_limit', 'parent_unverified', 'already_admitted', 'mirror_authority_denied'].includes(String(row.stop_reason))))))
     throw Error('native_room_operation_invalid')
   if (row.operation === 'agent-result-chunk' &&
     (typeof row.group_id !== 'string' || !UUID.test(row.group_id) ||
@@ -218,7 +240,8 @@ export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomComman
 export function parseHostNativeRoomReply(value: unknown): HostNativeRoomReply {
   if (!record(value)) throw Error('native_room_operation_invalid')
   const state = value.state
-  if (['invalid', 'unavailable', 'conflict', 'history_forbidden', 'history_gap'].includes(String(state))) {
+  if (state === 'mirror_membership') return parseHostMirrorMembershipRoster(value)
+  if (['verified', 'invalid', 'unavailable', 'conflict', 'history_forbidden', 'history_gap'].includes(String(state))) {
     exact(value, ['state'])
     return value as HostNativeRoomReply
   }
@@ -255,8 +278,11 @@ export function parseHostNativeRoomReply(value: unknown): HostNativeRoomReply {
     let prior = 0
     let priorOrder = 0
     for (const turn of row.turns) {
-      const item = exact(turn, ['turn_id', 'trigger_room_seq', 'turn_order'])
-      if (typeof item.turn_id !== 'string' || !UUID.test(item.turn_id) ||
+      const hasParent = record(turn) && Object.hasOwn(turn, 'parent_turn_id')
+      const item = exact(turn, ['turn_id', 'trigger_room_seq', 'turn_order', ...(hasParent ? ['parent_turn_id'] : [])])
+      if ((hasParent && (typeof item.parent_turn_id !== 'string' ||
+          !UUID.test(item.parent_turn_id) || item.parent_turn_id === item.turn_id)) ||
+        typeof item.turn_id !== 'string' || !UUID.test(item.turn_id) ||
         !cycle(item.trigger_room_seq) || item.trigger_room_seq <= prior ||
         item.trigger_room_seq > row.next_seq || !cycle(item.turn_order) ||
         item.turn_order <= priorOrder) throw Error('native_room_operation_invalid')
@@ -297,6 +323,10 @@ export function matchesHostNativeRoomReply(reply: HostNativeRoomReply,
   if (['invalid', 'unavailable', 'conflict'].includes(reply.state)) return true
   if (['history_forbidden', 'history_gap', 'unverifiable_message'].includes(reply.state))
     return command.operation === 'messages'
+  if (command.operation === 'mirror-membership-submit') return reply.state === 'verified'
+  if (command.operation === 'mirror-membership') return reply.state === 'mirror_membership' &&
+    reply.room_id === command.room_id && reply.binding_id === command.binding_id &&
+    (command.include_group_tail === true) === (reply.group_tail_seq !== undefined)
   if (command.operation === 'turns') return reply.state === 'turns' &&
     reply.room_id === command.room_id && reply.member_id === command.member_id &&
     reply.cycle === command.cycle && reply.next_seq >= command.after_seq &&

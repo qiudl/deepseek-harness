@@ -45,6 +45,16 @@ describe('native room private operations', () => {
     ]) expect(() => parseHostNativeRoomReply(reply)).toThrow('native_room_operation_invalid')
   })
 
+  it('allows a bounded stop reason for exactly one original turn', () => {
+    expect(parseHostNativeRoomCommand({ ...turnAck, stop_reason: 'budget_limit' }))
+      .toEqual({ ...turnAck, stop_reason: 'budget_limit' })
+    expect(() => parseHostNativeRoomCommand({ ...turnAck, stop_reason: '@everyone' }))
+      .toThrow('native_room_operation_invalid')
+    expect(() => parseHostNativeRoomCommand({ ...turnAck,
+      turn_ids: [turnAck.turn_ids[0], member], stop_reason: 'budget_limit' }))
+      .toThrow('native_room_operation_invalid')
+  })
+
   it('matches control replies to the exact operation', () => {
     expect(matchesHostNativeRoomReply(parseHostNativeRoomReply({ state: 'invalid' }), join)).toBe(true)
     expect(matchesHostNativeRoomReply(parseHostNativeRoomReply({ state: 'unverifiable_message',

@@ -1,10 +1,11 @@
+import { encodeHostMirrorMembershipAssertion, type HostMirrorMembershipCommand } from '@deepseek-ai/dsh-host-control-protocol'
 import { ProfileWorkerSupervisor } from '../src/worker-supervisor.ts'
 import type { NativeRoomPreparationReceiver } from '../src/types.ts'
 import { readFileSync } from 'node:fs'
 import { parseHostNativeRoomPreparationTarget, parseHostNativeRoomPreparationProof, parseHostCollaborationSourceSnapshot, encodeHostNativeRoomPreparationProofPayload, type HostNativeRoomPreparationTarget, type HostNativeRoomPreparationWorkerRead } from '@deepseek-ai/dsh-host-control-protocol'
 import { verifyNativeRoomPreparationSignatures } from '../src/native-room-preparation-signing.ts'
 import { parseHostNativeRoomRetirementTarget, encodeHostNativeRoomRetirementProofPayload, type HostNativeRoomRetirementReply } from '@deepseek-ai/dsh-host-control-protocol'
-import { generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -428,4 +429,55 @@ it.skipIf(process.platform === 'win32')('refuses the original worker after dispo
     await expect(f.client.prepareNativeRoomPhase({ ...f.input, target: f.preparation })).rejects.toMatchObject({ code: 'stale' })
     expect(abort).toHaveBeenCalledOnce()
   } finally { await disposing }
+})
+
+
+it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the review challenge and rejects a replay', async () => {
+  const f = await fixture()
+  const command: HostMirrorMembershipCommand = { operation: 'mirror-membership',
+    binding_id: randomUUID(), room_id: 'room-1', review_revision: '7',
+    slark_audience: 'https://slark.example.test', challenge_id: randomUUID(), expires_at: 2000, include_group_tail: true, group_after_seq: 50 }
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(f.operate).not.toHaveBeenCalled()
+  await f.grant()
+  const workspace_id = f.page.workspace_id
+  const members = ['bot:operator', 'user:' + workspace_id]
+  const roster = { state: 'mirror_membership' as const, room_id: command.room_id, binding_id: command.binding_id,
+    workspace_id, members, members_digest: createHash('sha256').update(JSON.stringify(members)).digest('hex'),
+    group_tail_seq: 52, group_backlog: [
+      { seq: 51, event_id: randomUUID(), kind: 'local_skip' as const },
+      { seq: 52, event_id: randomUUID(), kind: 'same_binding_echo' as const, origin_channel_seq: 7 },
+    ] }
+  f.operate.mockResolvedValue(roster)
+  const result = await f.client.operateNativeRoom({ ...f.input, command })
+  if (result.state !== 'mirror_membership') throw Error('expected signed roster')
+  expect(result.assertion.target).toEqual(command)
+  expect(result.assertion.roster).toEqual(roster)
+  expect(verify(null, encodeHostMirrorMembershipAssertion(result.assertion), f.keys.publicKey,
+    Buffer.from(result.assertion.signature, 'base64url'))).toBe(true)
+
+  f.alter((frame) => {
+    if (frame.type !== 'result' || frame.method !== 'profile.native_room_operation' ||
+      !('membership_assertion' in frame.result)) return frame
+    return { ...frame, result: { ...frame.result, membership_assertion: result.assertion } }
+  })
+  await expect(f.client.operateNativeRoom({ ...f.input, command: { ...command, challenge_id: randomUUID() } }))
+    .rejects.toMatchObject({ code: 'profile_mismatch' })
+  f.alter(undefined)
+  f.operate.mockResolvedValue({ ...roster, group_backlog: roster.group_backlog.slice(1) })
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'unavailable' })
+  f.operate.mockResolvedValue({ ...roster, binding_id: randomUUID() })
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'profile_mismatch' })
+  const submit = { operation: 'mirror-membership-submit' as const, actor_id: 'actor',
+    computer_id: 'computer', assertion: result.assertion }
+  f.operate.mockResolvedValue({ state: 'verified' })
+  await expect(f.client.operateNativeRoom({ ...f.input, command: submit })).resolves.toEqual({ state: 'verified' })
+  const calls = f.operate.mock.calls.length
+  await expect(f.client.operateNativeRoom({ ...f.input,
+    command: { ...submit, assertion: { ...result.assertion, signature: 'A'.repeat(86) } },
+  })).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(f.operate.mock.calls).toHaveLength(calls)
+  f.operate.mockResolvedValue(roster)
+  f.time.value = command.expires_at
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
 })

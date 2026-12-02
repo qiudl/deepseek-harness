@@ -696,7 +696,8 @@ export class DshWebProfileWorkerFactory {
   ): Promise<HostNativeRoomReply> {
     const target = parseHostNativeRoomCommand(command)
     return this.postNativeProfileResource(viewOrigin, token, '/internal/desktop-native-room-operations',
-      target, 35_000, target.operation === 'messages' ? 1024 * 1024 : 2048, signal, stopped, exited, (bytes) => {
+      target, 35_000, target.operation === 'messages' ? 1024 * 1024 :
+        target.operation === 'mirror-membership' ? 32_768 : 2048, signal, stopped, exited, (bytes) => {
         const reply = parseHostNativeRoomReply(JSON.parse(bytes.toString('utf8')))
         if (!matchesHostNativeRoomReply(reply, target)) throw new HostAuthorityError('profile_mismatch')
         return reply

@@ -392,11 +392,40 @@ export function apply(ctx: Context, config: Config): void {
             roomMessages(input: Record<string, unknown>): Promise<unknown>
             roomTurns(input: Record<string, unknown>): Promise<unknown>
             acknowledgeTurns(input: Record<string, unknown>): Promise<unknown>
+            mirrorMembership?(input: {
+              roomId: string
+              bindingId: string
+              slarkAudience: string
+              includeGroupTail?: true
+              groupAfterSeq?: number
+            }): Promise<unknown>
+            submitMirrorMembership?(input: {
+              actorId: string
+              computerId: string
+              assertion: unknown
+              signal: AbortSignal
+            }): Promise<unknown>
             acknowledgeMessages(input: Record<string, unknown>): Promise<unknown>
             appendAgentResultChunk(input: Record<string, unknown>): Promise<unknown>
             leaveAgent(input: Record<string, unknown>): Promise<unknown>
           }
           if (!service) throw Error('native_room_unavailable')
+          if (command.operation === 'mirror-membership') {
+            if (!service.mirrorMembership) return { state: 'unavailable' }
+            const roster = await service.mirrorMembership({ roomId: command.room_id,
+              bindingId: command.binding_id, slarkAudience: command.slark_audience,
+              ...(command.include_group_tail ? { includeGroupTail: true } : {}),
+              ...(command.group_after_seq === undefined ? {} : { groupAfterSeq: command.group_after_seq }) })
+            signal.throwIfAborted()
+            return roster
+          }
+          if (command.operation === 'mirror-membership-submit') {
+            if (!service.submitMirrorMembership) return { state: 'unavailable' }
+            const result = await service.submitMirrorMembership({ actorId: command.actor_id,
+              computerId: command.computer_id, assertion: command.assertion, signal })
+            signal.throwIfAborted()
+            return result
+          }
           const base = { roomId: command.room_id, memberId: command.member_id,
             cycle: command.cycle }
           const result = command.operation === 'join'
@@ -409,7 +438,7 @@ export function apply(ctx: Context, config: Config): void {
                 ? await service.roomTurns({ ...base, afterSeq: command.after_seq,
                   limit: command.limit })
                 : command.operation === 'turn-ack'
-                  ? await service.acknowledgeTurns({ ...base, turnIds: command.turn_ids })
+                  ? await service.acknowledgeTurns({ ...base, turnIds: command.turn_ids, stopReason: command.stop_reason })
                   : command.operation === 'agent-result-chunk'
                     ? await service.appendAgentResultChunk({ ...base,
                       ...nativeAgentResultChunkFields(command) })
