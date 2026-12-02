@@ -42,13 +42,16 @@ import { HostControlAuthority, UnixHostClient } from '../../../host/desktop-host
 import { installSessionReadTestServices } from '../../../api/session-controller/tests/test-remote.ts'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as WebApp from '../src/index.ts'
+import { joinedCoverageEnvironment } from './fixtures/joined-coverage-environment.ts'
 
-const memoryComposition = process.env.DSH_TEST_OPERATION_MEMORY_JOINED === '1'
-const memoryConsumer = memoryComposition && process.env.DSH_TEST_OPERATION_MEMORY_CONSUMER_JOINED === '1'
-const cloudPath = process.env.DSH_TEST_OPERATION_ORIGIN_CLOUD_BRIDGE
-const cloudNode = process.env.DSH_TEST_OPERATION_ORIGIN_CLOUD_NODE
-const cloudRoot = process.env.DSH_TEST_OPERATION_ORIGIN_CLOUD_ROOT
-const dsBotRoot = process.env.DSH_TEST_OPERATION_ORIGIN_DSBOT_ROOT
+const fixtureEnv = joinedCoverageEnvironment('legacy')
+const memoryComposition = fixtureEnv.DSH_TEST_OPERATION_MEMORY_JOINED === '1'
+const memoryConsumer = memoryComposition && fixtureEnv.DSH_TEST_OPERATION_MEMORY_CONSUMER_JOINED === '1'
+const cloudPath = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_CLOUD_BRIDGE
+const cloudNode = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_CLOUD_NODE
+const cloudRoot = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_CLOUD_ROOT
+const dsBotRoot = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_DSBOT_ROOT
+const dsBotCommit = fixtureEnv.DSH_TEST_OPERATION_ORIGIN_DSBOT_COMMIT
 
 type ActualAccount = {
   authorityEnvironmentId: string
@@ -139,7 +142,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
     if (!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot) throw Error('joined_fixture_paths_required')
     const root = await mkdtemp(join(tmpdir(), 'req0006-origin-joined-')), cwd = await realpath(root), ctx = new Context()
     const child = fork(cloudPath, [], { execPath: cloudNode, cwd: cloudRoot, execArgv: ['--import', 'tsx'],
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+      env: fixtureEnv, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
     let diagnostics = '', counter = 0
     const acquired: {
       observer?: Observer
@@ -299,7 +302,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
     }
     const observer = await dsBot.attachDsBotOperationObserver({ ctx, root, profileId: profile.profileId,
       botId, sessionId: agent.id, dsBotRoot,
-      ...process.env.DSH_TEST_OPERATION_ORIGIN_DSBOT_COMMIT ? { dsBotCommit: process.env.DSH_TEST_OPERATION_ORIGIN_DSBOT_COMMIT } : {} })
+      ...(dsBotCommit ? { dsBotCommit } : {}) })
     acquired.observer = observer
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address(); if (!address || typeof address === 'string') throw Error('joined_server_unavailable')
