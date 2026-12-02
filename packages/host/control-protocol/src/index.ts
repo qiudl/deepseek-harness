@@ -468,3 +468,8 @@ export { parseHostBotDuplicateRequest, parseHostBotDuplicateReceipt } from './bo
 export type { HostBotDuplicateRequest, HostBotDuplicateReceipt } from './bot-duplicate.ts'
 export { parseHostBotCreateRequest, parseHostBotCreateReceipt } from './bot-create.ts'
 export type { HostBotCreateRequest, HostBotCreateReceipt } from './bot-create.ts'
+
+export { parseHostMirrorMembershipCommand, parseHostMirrorMembershipRoster, parseHostMirrorMembershipAssertion,
+  encodeHostMirrorMembershipAssertion } from './native-room-mirror-membership.js'
+export type { HostMirrorMembershipCommand, HostMirrorMembershipRoster,
+  HostMirrorMembershipAssertion } from './native-room-mirror-membership.js'

@@ -76,6 +76,8 @@ import { parseHostNativeRoomTarget, parseHostNativeRoomAssertion,
 import { parseHostNativeRoomCommand, parseHostNativeRoomReply,
   matchesHostNativeRoomReply } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostNativeAgentResultInput, type ProfileNativeAgentResultRequest } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostMirrorMembershipAssertion, encodeHostMirrorMembershipAssertion,
+  type HostMirrorMembershipAssertion } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostNativeRoomTurnAssertion,
   encodeHostNativeRoomTurnAssertionPayload } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostBotIdentity, HostBotIdentityV2, HostBotRosterPage,
@@ -3074,10 +3076,36 @@ export class HostControlAuthority {
             throw new HostAuthorityError('unauthorized')
           const operate = this.options.operateNativeRoom
           if (!operate) throw new HostAuthorityError('upgrade_required')
+          const command = frame.params.command
           const account = commandReadAccount(frame.params, ownerId)
+          if (command.operation === 'mirror-membership' &&
+            (command.expires_at <= clock() || command.expires_at - clock() > 60_000))
+            throw new HostAuthorityError('stale')
+          if (command.operation === 'mirror-membership-submit') {
+            const assertion = command.assertion
+            if (assertion.target.expires_at <= clock() || assertion.issued_at > clock())
+              throw new HostAuthorityError('stale')
+            const fields = nativeRoomAccountAssertionFields(frame.params, this.options.identity, assertion.issued_at)
+            if (Object.entries(fields).some(([key, value]) => Reflect.get(assertion, key) !== value) ||
+              !verify(null, encodeHostMirrorMembershipAssertion(assertion),
+                publicKeyObject(this.options.identity.installationPublicKey),
+                Buffer.from(assertion.signature, 'base64url'))) throw new HostAuthorityError('unauthorized')
+          }
           const reply = await operateAccountNativeRoom(this.options.host,
-            { operateNativeRoom: operate }, account, frame.params.command, context.signal)
+            { operateNativeRoom: operate }, account, command, context.signal)
           const identity = this.options.identity
+          if (command.operation === 'mirror-membership' && reply.state === 'mirror_membership') {
+            const issuedAt = clock()
+            if (issuedAt >= command.expires_at) throw new HostAuthorityError('stale')
+            const unsigned = parseHostMirrorMembershipAssertion({ schema_version: 1,
+              purpose: 'channel_mirror_membership', target: command, roster: reply,
+              ...nativeRoomAccountAssertionFields(frame.params, identity, issuedAt), signature: 'A'.repeat(86) })
+            const membership_assertion = parseHostMirrorMembershipAssertion({ ...unsigned,
+              signature: signAuthorityPayload(identity, encodeHostMirrorMembershipAssertion(unsigned)) })
+            channel.send({ version: 1, type: 'result', request_id: frame.request_id,
+              method: frame.method, result: { reply, membership_assertion } })
+            return
+          }
           const unsigned: HostNativeRoomTurnAssertion | null = reply.state === 'turns' &&
             frame.params.command.operation === 'turns' ? {
               schema_version: 1, after_seq: frame.params.command.after_seq, selection: reply,
@@ -5789,9 +5817,11 @@ export class UnixHostClient {
     readonly subject: string
     readonly command: HostNativeRoomCommand
     readonly signal?: AbortSignal
-  }): Promise<Exclude<HostNativeRoomReply, { state: 'turns' }> |
+  }): Promise<Exclude<HostNativeRoomReply, { state: 'turns' | 'mirror_membership' }> |
     (Extract<HostNativeRoomReply, { state: 'turns' }> &
-      { readonly assertion: HostNativeRoomTurnAssertion })> {
+      { readonly assertion: HostNativeRoomTurnAssertion }) |
+    (Extract<HostNativeRoomReply, { state: 'mirror_membership' }> &
+      { readonly assertion: HostMirrorMembershipAssertion })> {
     input.signal?.throwIfAborted()
     if (!this.inspection.capabilities.includes('profile.native_room_operation' as HostControlCapability))
       throw new HostAuthorityError('upgrade_required')
@@ -5807,6 +5837,17 @@ export class UnixHostClient {
       throw new HostAuthorityError('unavailable')
     const reply = parseHostNativeRoomReply(frame.result.reply)
     if (!matchesHostNativeRoomReply(reply, command)) throw new HostAuthorityError('profile_mismatch')
+    if (reply.state === 'mirror_membership') {
+      const assertion = parseHostMirrorMembershipAssertion(Reflect.get(frame.result, 'membership_assertion'))
+      if (command.operation !== 'mirror-membership' ||
+        JSON.stringify(assertion.target) !== JSON.stringify(command) ||
+        JSON.stringify(assertion.roster) !== JSON.stringify(reply) ||
+        !this.matchesNativeRoomAssertionAuthority(assertion, input) ||
+        !verify(null, encodeHostMirrorMembershipAssertion(assertion),
+          publicKeyObject(this.inspection.installation_public_key),
+          Buffer.from(assertion.signature, 'base64url'))) throw new HostAuthorityError('profile_mismatch')
+      return { ...reply, assertion }
+    }
     if (reply.state === 'turns') {
       const assertion = parseHostNativeRoomTurnAssertion(
         Reflect.get(frame.result, 'turn_assertion'))

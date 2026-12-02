@@ -1115,7 +1115,9 @@ export interface ProfileNativeRoomOperationResult {
   readonly result: { readonly reply: import('./native-room-operations.ts').HostNativeRoomReply } |
     { readonly reply: Extract<import('./native-room-operations.ts').HostNativeRoomReply,
       { state: 'turns' }>
-    readonly turn_assertion: import('./native-room-turn-assertion.ts').HostNativeRoomTurnAssertion }
+    readonly turn_assertion: import('./native-room-turn-assertion.ts').HostNativeRoomTurnAssertion } |
+    { readonly reply: import('./native-room-mirror-membership.ts').HostMirrorMembershipRoster
+      readonly membership_assertion: import('./native-room-mirror-membership.ts').HostMirrorMembershipAssertion }
 }
 
 /** Result chunks are separate from ordinary room operations and require Slark authority. */

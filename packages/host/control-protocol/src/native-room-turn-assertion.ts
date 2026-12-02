@@ -82,7 +82,7 @@ export function encodeHostNativeRoomTurnAssertionPayload(value: HostNativeRoomTu
   return Buffer.from(`dsh-native-room-turns/v1\0${JSON.stringify([
     a.schema_version, a.after_seq, s.room_id, s.group_id, s.member_id,
     s.cycle, s.next_seq, s.turns.map(turn => [turn.turn_id,
-      turn.trigger_room_seq, turn.turn_order]), a.authority_environment_id,
+      turn.trigger_room_seq, turn.turn_order, ...(turn.parent_turn_id ? [turn.parent_turn_id] : [])]), a.authority_environment_id,
     a.account_binding_handle, a.authority_binding_version, a.account_issuer,
     a.account_subject, a.installation_id, a.installation_public_key,
     a.host_instance_id, a.process_nonce, a.issued_at,

@@ -59,6 +59,7 @@ import { parseHostBotIdentity, parseHostBotIdentityV2, parseHostBotIdentityTarge
 import { parseHostNativeRoomAssertion, parseHostNativeRoomTarget } from './native-room.ts'
 import { parseHostNativeRoomCommand, parseHostNativeRoomReply } from './native-room-operations.ts'
 import { parseHostNativeAgentResultInput } from './native-agent-result.ts'
+import { parseHostMirrorMembershipAssertion } from './native-room-mirror-membership.ts'
 import { parseHostNativeRoomTurnAssertion } from './native-room-turn-assertion.ts'
 import { parseHostBotGroupDeliveryInput, parseHostBotGroupStopInput,
   parseHostBotGroupResponse } from './bot-group.ts'
@@ -3503,6 +3504,13 @@ function decodeProfileResult(frame: Record<string, unknown>):
   }
   if (frame.method === 'profile.native_room_operation') {
     const reply = parseHostNativeRoomReply(result.reply)
+    if (reply.state === 'mirror_membership') {
+      exactKeys(result, ['reply', 'membership_assertion'])
+      const assertion = parseHostMirrorMembershipAssertion(result.membership_assertion)
+      if (JSON.stringify(assertion.roster) !== JSON.stringify(reply)) throw Error('mirror_membership_invalid')
+      return { version: 1, type: 'result', request_id, method: frame.method,
+        result: { reply, membership_assertion: assertion } } satisfies ProfileNativeRoomOperationResult
+    }
     if (reply.state === 'turns') {
       exactKeys(result, ['reply', 'turn_assertion'])
       const turnAssertion = parseHostNativeRoomTurnAssertion(result.turn_assertion)
