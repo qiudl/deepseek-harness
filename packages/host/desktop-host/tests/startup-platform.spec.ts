@@ -141,7 +141,7 @@ describe('Desktop Host platform startup', () => {
       taskCoordinationEnvironmentsJson: '[{"environmentId":"task-coordination"}]',
       projectOperationMemoryEnvironmentsJson: '[{"environmentId":"project-memory"}]',
     } satisfies Partial<Config>
-    expect(windowsDesktopHostConfig({ ...config(), ...authority })).toMatchObject(authority)
+    expect(windowsDesktopHostConfig(Object.assign({}, config(), authority))).toMatchObject(authority)
     const minimal = windowsDesktopHostConfig(config())
     for (const key of Object.keys(authority)) expect(minimal).not.toHaveProperty(key)
   })
