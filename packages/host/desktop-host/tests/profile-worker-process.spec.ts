@@ -81,7 +81,7 @@ describe('profile worker child process', () => {
         if (value.operation === 'execution-release') execution = { released: true }
         const result = execution ?? (value.operation === 'claim' ? { request: { operation: 'read', ticket: ${JSON.stringify(ticket)},
           botId: 'bot', sessionId: 'part', sourceMessageId: 'user', callId: 'call', rootCallId: 'call', receipt: ${JSON.stringify(ticket)} } }
-          : value.operation === 'check' ? { current: value.ticket === ${JSON.stringify(ticket)} }
+          : value.operation === 'check' || value.operation === 'execution-check' ? { current: value.ticket === ${JSON.stringify(ticket)} }
           : { completed: value.result.answer.length === 131072 })
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result))
       })
@@ -127,6 +127,7 @@ describe('profile worker child process', () => {
     await expect(call({ operation: 'execution-claim', receipt }, signal)).resolves.toEqual({
       request: { ticket, name: 'slark_private_twin_workspace_create', arguments: { name: 'sample.txt', content: 'w'.repeat(12_000) } },
     })
+    await expect(call({ operation: 'execution-check', receipt, ticket }, signal)).resolves.toEqual({ current: true })
     await expect(call({ operation: 'execution-finish', receipt, ticket, result: { outcome: 'created' } }, signal))
       .resolves.toEqual({ completed: true })
     await expect(call({ operation: 'execution-release', receipt }, signal)).resolves.toEqual({ released: true })

@@ -127,6 +127,21 @@ const knowledge = 'slark_personal_knowledge_read' as const
 const toolCall = { ticket, name: knowledge, arguments: { search: 'authorized query' } } as const
 const bound = { bound: true, tools: [knowledge] } as const
 
+it('refuses a fragment when the active Worker has revoked that receipt and ticket', async () => {
+  const { transfer, owner, operate } = fixture()
+  operate.mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  operate.mockResolvedValueOnce({ request: toolCall })
+  await transfer.execute(executionClaim, owner)
+  operate.mockRejectedValueOnce(new Error('Worker revoked the receipt'))
+  const fragment = { operation: 'execution-read', ticket, offset: 0 } as const
+  await expect(transfer.execute(fragment, owner)).rejects.toThrow('Worker revoked the receipt')
+  expect(operate).toHaveBeenCalledWith({ operation: 'execution-check', receipt: executionReceipt, ticket },
+    expect.any(AbortSignal))
+  await expect(transfer.execute(fragment, owner)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate).toHaveBeenCalledWith(executionRelease, expect.any(AbortSignal))
+})
+
 it('isolates native tool authority from other accounts, claimed transfers, and stale capabilities', async () => {
   const { transfer, owner, authorize, operate } = fixture()
   await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
