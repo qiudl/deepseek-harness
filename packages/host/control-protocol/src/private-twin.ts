@@ -7,7 +7,9 @@ export const PRIVATE_TWIN_CONTROL_RESULT_BYTES = 6 * 128 * 1024 + 8192
 
 /** Maximum serialized result consumed by a receipt-bound native tool. */
 export const PRIVATE_TWIN_EXECUTION_RESULT_BYTES = 65_536
+/** Maximum serialized size of one private Workbench session snapshot. */
 export const PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES = 1_048_576
+/** Preset for the dedicated native Workbench session associated with one receipt. */
 export const PRIVATE_TWIN_WORKBENCH_PRESET = 'private-workbench-turn'
 
 interface PrivateTwinTransfer {
