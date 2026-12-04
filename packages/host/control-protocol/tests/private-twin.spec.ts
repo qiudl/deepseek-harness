@@ -57,3 +57,23 @@ it('only accepts bounded main Bot coordinates in a known Profile', () => {
     { ...result, bot: { ...bot, actor: 'untrusted' } },
   ]) expect(() => parseHostPrivateTwinResult(value)).toThrow('invalid_host_private_twin_frame')
 })
+
+it('accepts only an exact Bot project role in the scoped Profile', () => {
+  const command = { operation: 'project-role', botId: 'worker' }
+  const role = { botId: 'worker', isHome: false, lastHomeAssignmentId: '875b290c-dcea-4dc0-8009-d38d8c3eec3d' }
+  const result = { state: 'project-role', profile_id, role }
+  expect(parseHostPrivateTwinCommand(command)).toEqual(command)
+  expect(parseHostPrivateTwinResult(result)).toEqual(result)
+  expect(parseHostPrivateTwinResult({ ...result, role: { ...role, lastHomeAssignmentId: null } }))
+    .toMatchObject({ role: { lastHomeAssignmentId: null } })
+  for (const value of [
+    { ...command, botId: '../worker' }, { ...command, extra: null },
+  ]) expect(() => parseHostPrivateTwinCommand(value)).toThrow('invalid_host_private_twin_frame')
+  for (const value of [
+    { ...result, profile_id: null }, { ...result, profile_id: 'wrong' },
+    { ...result, role: { ...role, sessionId: 'private' } },
+    { ...result, role: { ...role, isHome: 'false' } },
+    { ...result, role: { ...role, lastHomeAssignmentId: 'inferred' } },
+    { ...result, role: { ...role, lastHomeAssignmentId: 0 } },
+  ]) expect(() => parseHostPrivateTwinResult(value)).toThrow('invalid_host_private_twin_frame')
+})
