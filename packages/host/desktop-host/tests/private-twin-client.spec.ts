@@ -17,7 +17,7 @@ const chunk = { state: 'chunk', ticket, offset: 0, bytes: encoded.toString('base
 function fixture(patch: Partial<Record<HostPrivateTwinCommand['operation'], unknown>> = {}) {
   const signal = new AbortController().signal
   const assertCurrent = vi.fn()
-  const replies = { claim: claimed, read: chunk, check: { state: 'current', ticket },
+  const replies = { 'main-bot': undefined, claim: claimed, read: chunk, check: { state: 'current', ticket },
     finish: { state: 'completed', ticket }, ...patch }
   const call = vi.fn(async (command: HostPrivateTwinCommand) => replies[command.operation])
   const channel = createPrivateTwinControlChannel({ profileId, assertCurrent, call })
@@ -75,4 +75,15 @@ it('rejects a mismatched ticket or progress reply before advancing the upload', 
       .rejects.toMatchObject({ code: 'stale' })
     expect(call.mock.calls.filter(([command]) => command.operation === 'finish')).toHaveLength(1)
   }
+})
+
+it('reads the committed role only from the current Profile', async () => {
+  const bot = { revision: 3, botId: 'chief', sessionId: 'current-chat' }
+  const f = fixture({ 'main-bot': { state: 'main-bot', profile_id: profileId, bot } })
+  await expect(f.channel.readMainBot(f.signal)).resolves.toEqual(bot)
+  expect(f.call).toHaveBeenCalledWith({ operation: 'main-bot' }, f.signal)
+  const swapped = fixture({ 'main-bot': { state: 'main-bot', profile_id: otherProfile, bot } })
+  await expect(swapped.channel.readMainBot(swapped.signal)).rejects.toMatchObject({ code: 'stale' })
+  const legacy = fixture({ 'main-bot': { state: 'idle' } })
+  await expect(legacy.channel.readMainBot(legacy.signal)).rejects.toMatchObject({ code: 'stale' })
 })

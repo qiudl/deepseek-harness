@@ -92,3 +92,17 @@ it('expires a live transfer without invalidating the replacement when an old dea
     third.abort()
   } finally { timeout.mockRestore() }
 })
+
+it('preserves the invocation lease and rechecks account ownership for a main Bot read', async () => {
+  const { transfer, owner, operate, authorize } = fixture()
+  const bot = { revision: 2, botId: 'chief', sessionId: 'private-chat' }
+  await transfer.execute(claim, owner)
+  operate.mockResolvedValueOnce(bot)
+  await expect(transfer.execute({ operation: 'main-bot' }, owner))
+    .resolves.toEqual({ state: 'main-bot', profile_id: originalProfile, bot })
+  await expect(transfer.execute(check, owner)).resolves.toEqual({ state: 'current', ticket })
+  operate.mockResolvedValueOnce(bot)
+  authorize.mockReturnValueOnce(originalProfile).mockReturnValueOnce(otherProfile)
+  await expect(transfer.execute({ operation: 'main-bot' }, owner))
+    .rejects.toMatchObject({ code: 'stale' })
+})

@@ -14,13 +14,22 @@ interface PrivateTwinTransfer {
 /** Main requests one claim, ticket check, request chunk, or result upload. */
 export type HostPrivateTwinCommand =
   | { readonly operation: 'claim' }
+  | { readonly operation: 'main-bot' }
   | { readonly operation: 'check'; readonly ticket: string }
   | { readonly operation: 'read'; readonly ticket: string; readonly offset: number }
   | ({ readonly operation: 'finish'; readonly offset: number; readonly bytes: string } & PrivateTwinTransfer)
 
+/** Committed home Bot and its current private Session for one Profile. */
+export type HostPrivateTwinMainBot = Readonly<{
+  revision: number
+  botId: string
+  sessionId: string
+}>
+
 /** Host returns a ticket state, claim metadata, or one request fragment. */
 export type HostPrivateTwinResult =
   | { readonly state: 'idle' }
+  | { readonly state: 'main-bot'; readonly profile_id: string; readonly bot: HostPrivateTwinMainBot }
   | ({ readonly state: 'claimed'; readonly profile_id: string } & PrivateTwinTransfer)
   | { readonly state: 'current'; readonly ticket: string }
   | { readonly state: 'chunk'; readonly ticket: string; readonly offset: number; readonly bytes: string }
@@ -73,7 +82,7 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
   const row = record(value)
   const { operation } = row
   switch (operation) {
-    case 'claim':
+    case 'claim': case 'main-bot':
       record(row, ['operation'])
       return { operation }
     case 'check':
@@ -94,6 +103,20 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
 }
 
 /**
+ * Validate the committed Bot chat snapshot returned by a Profile worker.
+ * @param value - Untrusted worker or Host response.
+ * @returns Its roster revision, Bot ID, and current private Session ID.
+ */
+export function parseHostPrivateTwinMainBot(value: unknown): HostPrivateTwinMainBot {
+  const row = record(value, ['revision', 'botId', 'sessionId'])
+  const { botId, sessionId } = row
+  if (typeof botId !== 'string' || /^[A-Za-z0-9_-]{1,200}$/u.exec(botId)?.[0] !== botId ||
+      typeof sessionId !== 'string' || /^[!-~]{1,256}$/u.exec(sessionId)?.[0] !== sessionId ||
+      /[/\\]/u.test(sessionId) || sessionId === '.' || sessionId === '..') return invalid()
+  return { revision: bounded(row.revision, 1, Number.MAX_SAFE_INTEGER), botId, sessionId }
+}
+
+/**
  * Validate a bounded transfer response received over the control connection.
  * @param value - Untrusted response payload.
  * @returns A detached response with an exact shape.
@@ -105,6 +128,13 @@ export function parseHostPrivateTwinResult(value: unknown): HostPrivateTwinResul
     case 'idle':
       record(row, ['state'])
       return { state }
+    case 'main-bot': {
+      record(row, ['state', 'profile_id', 'bot'])
+      const { profile_id } = row
+      if (typeof profile_id !== 'string' || profileIdPattern.exec(profile_id)?.[0] !== profile_id)
+        return invalid()
+      return { state, profile_id, bot: parseHostPrivateTwinMainBot(row.bot) }
+    }
     case 'claimed': {
       record(row, ['state', 'ticket', 'total_bytes', 'digest', 'profile_id'])
       const { profile_id } = row
