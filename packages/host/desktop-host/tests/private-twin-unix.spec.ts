@@ -47,7 +47,7 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
       first = false
       return { request: { ...source, operation: 'send', content } }
     }
-    if (command.operation === 'check') return { current: true }
+    if (command.operation === 'check' || command.operation === 'execution-check') return { current: true }
     return { completed: true }
   })
   const workers = new ProfileWorkerSupervisor(async () => ({ operatePrivateTwin: operate,
@@ -94,12 +94,16 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   await expect(client.openPrivateTwinChannel({ ...account, profileId: randomUUID() }).readMainBot(signal))
     .rejects.toMatchObject({ code: 'stale' })
   await expect(channel.claim(signal)).resolves.toEqual({ request: { ...source, operation: 'send', content } })
+  await expect(client.openPrivateTwinChannel({ ...account, profileId: randomUUID(), signal }).bindExecution(bind, signal))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.some(([command]) => command.operation === 'execution-bind')).toBe(false)
   await expect(channel.bindExecution(bind, signal)).resolves.toBeUndefined()
   await expect(channel.claimExecution(workbenchReceipt, signal)).resolves.toEqual(tool)
   await expect(channel.finishExecution(randomUUID(), tool.ticket, toolResult, signal)).rejects.toMatchObject({ code: 'stale' })
   await expect(channel.finishExecution(workbenchReceipt, tool.ticket, toolResult, signal)).resolves.toBeUndefined()
   expect(operate).toHaveBeenCalledWith({ operation: 'execution-finish', receipt: workbenchReceipt,
     ticket: tool.ticket, result: toolResult }, expect.any(AbortSignal))
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-check').length).toBeGreaterThan(1)
   await expect(channel.releaseExecution(workbenchReceipt, signal)).resolves.toBeUndefined()
   await expect(channel.claimExecution(workbenchReceipt, signal)).rejects.toMatchObject({ code: 'stale' })
   await expect(channel.check(ticket, signal)).resolves.toEqual({ current: true })

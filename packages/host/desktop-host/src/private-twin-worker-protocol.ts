@@ -50,6 +50,7 @@ export type PrivateTwinWorkerCommand =
   | PrivateTwinExecutionBinding
   | { readonly operation: 'execution-claim'; readonly receipt: string }
   | { readonly operation: 'execution-release'; readonly receipt: string }
+  | { readonly operation: 'execution-check'; readonly receipt: string; readonly ticket: string }
   | PrivateTwinExecutionFinish
   | { readonly operation: 'claim' }
   | { readonly operation: 'main-bot' }
@@ -152,10 +153,14 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
       return { operation: input.operation }
     case 'execution-bind': case 'execution-claim': case 'execution-release':
       return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: typeof input.operation }>
-    case 'execution-finish': {
-      record(input, ['operation', 'receipt', 'ticket', 'result'])
+    case 'execution-check': case 'execution-finish': {
+      const { operation } = input
+      record(input, operation === 'execution-check'
+        ? ['operation', 'receipt', 'ticket'] : ['operation', 'receipt', 'ticket', 'result'])
       const { receipt } = parseHostPrivateTwinCommand({ operation: 'execution-release', receipt: input.receipt }) as { receipt: string }
-      return { operation: 'execution-finish', receipt, ticket: opaque(input.ticket), result: parsePrivateTwinExecutionResult(input.result) }
+      const ticket = opaque(input.ticket)
+      return operation === 'execution-check' ? { operation, receipt, ticket }
+        : { operation, receipt, ticket, result: parsePrivateTwinExecutionResult(input.result) }
     }
     case 'project-role': {
       return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: 'project-role' }>
@@ -202,7 +207,7 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
     const role = parseHostPrivateTwinProjectRole(value)
     return role.botId === command.botId ? role : invalid()
   }
-  if (command.operation === 'check') {
+  if (command.operation === 'check' || command.operation === 'execution-check') {
     if (record(value, ['current']).current !== true) return invalid()
     return { current: true }
   }

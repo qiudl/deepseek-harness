@@ -107,11 +107,11 @@ export class PrivateTwinTransfer {
       }
       try {
         guard()
-        if (!execution) {
-          const check = { operation: 'check', ticket: lease.ticket } as const
-          parsePrivateTwinWorkerReply(check, await lease.receiver.operate(check, signal))
-          guard()
-        }
+        const check = execution
+          ? { operation: 'execution-check', receipt: execution.binding.receipt, ticket: lease.ticket } as const
+          : { operation: 'check', ticket: lease.ticket } as const
+        parsePrivateTwinWorkerReply(check, await lease.receiver.operate(check, signal))
+        guard()
         if (command.operation === 'check') return { state: 'current', ticket: lease.ticket }
         if (command.operation === 'read' || command.operation === 'execution-read') {
           if (command.offset >= lease.request.length) return stale()
