@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinResult,
+  PRIVATE_TWIN_WORKBENCH_PRESET,
   type HostPrivateTwinCommand, type HostPrivateTwinResult, type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
 import { parsePrivateTwinExecutionRequest, parsePrivateTwinExecutionResult, parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult,
   privateTwinFile, type PrivateTwinExecutionRequest,
@@ -13,6 +14,9 @@ export interface PrivateTwinControlChannel {
   readMainBot(signal: AbortSignal): Promise<HostPrivateTwinMainBot>
   /** Read the current project's binding fence without exposing the Bot's chat. */
   readProjectRole(botId: string, signal: AbortSignal): Promise<HostPrivateTwinProjectRole>
+  prepareExecutionSession(receipt: string, signal: AbortSignal): Promise<Readonly<{ sessionId: string; presetId: string }>>
+  promptExecutionSession(receipt: string, content: string, signal: AbortSignal): Promise<Readonly<{ accepted: true }>>
+  readExecutionSnapshot(receipt: string, signal: AbortSignal): Promise<Record<string, unknown> | null>
   bindExecution(input: Readonly<{ receipt: string; presetId: string; allowFile: boolean }>, signal: AbortSignal): Promise<void>
   claimExecution(receipt: string, signal: AbortSignal): Promise<PrivateTwinExecutionRequest | null>
   finishExecution(receipt: string, ticket: string, result: Record<string, unknown>, signal: AbortSignal): Promise<void>
@@ -41,8 +45,8 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     input.assertCurrent(); signal.throwIfAborted()
     return result
   }
-  async function read(header: Extract<HostPrivateTwinResult, { state: 'claimed' }>,
-    operation: 'read' | 'execution-read', signal: AbortSignal): Promise<unknown> {
+  async function read(header: Extract<HostPrivateTwinResult, { state: 'claimed' | 'execution-session-snapshot' }>,
+    operation: 'read' | 'execution-read' | 'execution-session-read', signal: AbortSignal): Promise<unknown> {
     const { ticket } = header
     const bytes = Buffer.alloc(header.total_bytes)
     let offset = 0
@@ -88,6 +92,27 @@ export function createPrivateTwinControlChannel(input: Readonly<{
       const reply = await send({ operation: 'project-role', botId }, signal)
       if (reply.state !== 'project-role' || reply.profile_id !== profileId || reply.role.botId !== botId) return stale()
       return reply.role
+    },
+    async prepareExecutionSession(receipt: string, signal: AbortSignal) {
+      const reply = await send({ operation: 'execution-session-prepare', receipt }, signal)
+      if (reply.state !== 'execution-session-prepared' || reply.profile_id !== profileId || reply.receipt !== receipt) return stale()
+      return { sessionId: receipt, presetId: PRIVATE_TWIN_WORKBENCH_PRESET }
+    },
+    async promptExecutionSession(receipt: string, content: string, signal: AbortSignal) {
+      if (!bindings.has(receipt)) return stale()
+      const bytes = Buffer.from(content, 'utf8')
+      if (bytes.toString('utf8') !== content) return stale()
+      const reply = await send({ operation: 'execution-session-prompt', receipt, encoded_content: bytes.toString('base64url') }, signal)
+      if (reply.state !== 'execution-session-accepted' || reply.profile_id !== profileId || reply.receipt !== receipt) return stale()
+      return { accepted: true as const }
+    },
+    async readExecutionSnapshot(receipt: string, signal: AbortSignal) {
+      const command = { operation: 'execution-session-snapshot', receipt } as const
+      const reply = await send(command, signal)
+      if ((reply.state !== 'execution-session-snapshot' && reply.state !== 'execution-session-absent') ||
+          reply.profile_id !== profileId || reply.receipt !== receipt) return stale()
+      if (reply.state !== 'execution-session-snapshot') return null
+      return parsePrivateTwinWorkerReply(command, { snapshot: await read(reply, 'execution-session-read', signal) }).snapshot
     },
     async claim(signal: AbortSignal) {
       if (claimed !== undefined) return stale()

@@ -7,6 +7,8 @@ export const PRIVATE_TWIN_CONTROL_RESULT_BYTES = 6 * 128 * 1024 + 8192
 
 /** Maximum serialized result consumed by a receipt-bound native tool. */
 export const PRIVATE_TWIN_EXECUTION_RESULT_BYTES = 65_536
+export const PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES = 1_048_576
+export const PRIVATE_TWIN_WORKBENCH_PRESET = 'private-workbench-turn'
 
 interface PrivateTwinTransfer {
   readonly ticket: string
@@ -20,6 +22,10 @@ export type HostPrivateTwinCommand =
   | { readonly operation: 'execution-bind'; readonly receipt: string; readonly presetId: string; readonly allowFile: boolean }
   | { readonly operation: 'execution-claim'; readonly receipt: string }
   | { readonly operation: 'execution-release'; readonly receipt: string }
+  | { readonly operation: 'execution-session-prepare'; readonly receipt: string }
+  | { readonly operation: 'execution-session-prompt'; readonly receipt: string; readonly encoded_content: string }
+  | { readonly operation: 'execution-session-snapshot'; readonly receipt: string }
+  | { readonly operation: 'execution-session-read'; readonly ticket: string; readonly offset: number }
   | { readonly operation: 'execution-read'; readonly ticket: string; readonly offset: number }
   | ({ readonly operation: 'execution-finish'; readonly offset: number; readonly bytes: string } & PrivateTwinTransfer)
   | { readonly operation: 'main-bot' }
@@ -47,6 +53,12 @@ export type HostPrivateTwinResult =
   | { readonly state: 'idle' }
   | { readonly state: 'execution-bound'; readonly profile_id: string; readonly receipt: string; readonly allowFile: boolean }
   | { readonly state: 'execution-released'; readonly profile_id: string; readonly receipt: string }
+  | {
+    readonly state: 'execution-session-prepared' | 'execution-session-accepted' | 'execution-session-absent'
+    readonly profile_id: string
+    readonly receipt: string
+  }
+  | ({ readonly state: 'execution-session-snapshot'; readonly profile_id: string; readonly receipt: string } & PrivateTwinTransfer)
   | { readonly state: 'main-bot'; readonly profile_id: string; readonly bot: HostPrivateTwinMainBot }
   | { readonly state: 'project-role'; readonly profile_id: string; readonly role: HostPrivateTwinProjectRole }
   | ({ readonly state: 'claimed'; readonly profile_id: string } & PrivateTwinTransfer)
@@ -128,9 +140,17 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
           typeof allowFile !== 'boolean') return invalid()
       return { operation, receipt: executionReceipt(row.receipt), presetId, allowFile }
     }
-    case 'execution-claim': case 'execution-release':
+    case 'execution-claim': case 'execution-release': case 'execution-session-prepare': case 'execution-session-snapshot':
       record(row, ['operation', 'receipt'])
       return { operation, receipt: executionReceipt(row.receipt) }
+    case 'execution-session-prompt': {
+      record(row, ['operation', 'receipt', 'encoded_content'])
+      const encoded_content = base64(row.encoded_content, 32000)
+      const bytes = Buffer.from(encoded_content, 'base64url')
+      const content = bytes.toString('utf8')
+      if (!content.trim() || content.includes('\0') || !Buffer.from(content, 'utf8').equals(bytes)) return invalid()
+      return { operation, receipt: executionReceipt(row.receipt), encoded_content }
+    }
     case 'project-role':
       record(row, ['operation', 'botId'])
       return { operation, botId: parseBotId(row.botId) }
@@ -140,6 +160,9 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
     case 'read': case 'execution-read':
       record(row, ['operation', 'ticket', 'offset'])
       return { operation, ticket: ticket(row.ticket), offset: bounded(row.offset, 0, PRIVATE_TWIN_CONTROL_REQUEST_BYTES - 1) }
+    case 'execution-session-read':
+      record(row, ['operation', 'ticket', 'offset'])
+      return { operation, ticket: ticket(row.ticket), offset: bounded(row.offset, 0, PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES - 1) }
     case 'finish': case 'execution-finish': {
       record(row, ['operation', 'ticket', 'offset', 'total_bytes', 'digest', 'bytes'])
       const header = transfer(row, operation === 'finish' ? PRIVATE_TWIN_CONTROL_RESULT_BYTES : PRIVATE_TWIN_EXECUTION_RESULT_BYTES)
@@ -194,9 +217,14 @@ export function parseHostPrivateTwinResult(value: unknown): HostPrivateTwinResul
       record(row, ['state', 'profile_id', 'receipt', 'allowFile'])
       if (typeof row.allowFile !== 'boolean') return invalid()
       return { state, profile_id: profileId(row.profile_id), receipt: executionReceipt(row.receipt), allowFile: row.allowFile }
-    case 'execution-released':
+    case 'execution-released': case 'execution-session-prepared':
+    case 'execution-session-accepted': case 'execution-session-absent':
       record(row, ['state', 'profile_id', 'receipt'])
       return { state, profile_id: profileId(row.profile_id), receipt: executionReceipt(row.receipt) }
+    case 'execution-session-snapshot':
+      record(row, ['state', 'profile_id', 'receipt', 'ticket', 'total_bytes', 'digest'])
+      return { state, profile_id: profileId(row.profile_id), receipt: executionReceipt(row.receipt),
+        ...transfer(row, PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES) }
     case 'main-bot': {
       record(row, ['state', 'profile_id', 'bot'])
       const { profile_id } = row
@@ -220,7 +248,7 @@ export function parseHostPrivateTwinResult(value: unknown): HostPrivateTwinResul
     }
     case 'chunk':
       record(row, ['state', 'ticket', 'offset', 'bytes'])
-      return { state, ticket: ticket(row.ticket), offset: bounded(row.offset, 0, PRIVATE_TWIN_CONTROL_REQUEST_BYTES - 1),
+      return { state, ticket: ticket(row.ticket), offset: bounded(row.offset, 0, PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES - 1),
         bytes: base64(row.bytes, PRIVATE_TWIN_CONTROL_CHUNK_BYTES) }
     case 'staged':
       record(row, ['state', 'ticket', 'next_offset'])

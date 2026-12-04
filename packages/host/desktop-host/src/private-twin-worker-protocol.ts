@@ -1,5 +1,6 @@
 /** Private wire contract between the Native parent and its attested Profile worker. */
 import { PRIVATE_TWIN_EXECUTION_RESULT_BYTES, parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole,
+  PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES, PRIVATE_TWIN_WORKBENCH_PRESET,
   type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
 
 export const PRIVATE_TWIN_WORKER_PATH = '/internal/slark-private-twin'
@@ -51,6 +52,9 @@ export type PrivateTwinWorkerCommand =
   | { readonly operation: 'execution-claim'; readonly receipt: string }
   | { readonly operation: 'execution-release'; readonly receipt: string }
   | { readonly operation: 'execution-check'; readonly receipt: string; readonly ticket: string }
+  | { readonly operation: 'execution-session-prepare'; readonly receipt: string }
+  | { readonly operation: 'execution-session-prompt'; readonly receipt: string; readonly content: string }
+  | { readonly operation: 'execution-session-snapshot'; readonly receipt: string }
   | PrivateTwinExecutionFinish
   | { readonly operation: 'claim' }
   | { readonly operation: 'main-bot' }
@@ -59,6 +63,9 @@ export type PrivateTwinWorkerCommand =
   | { readonly operation: 'finish'; readonly ticket: string; readonly result: PrivateTwinWorkerResult }
 
 export type PrivateTwinWorkerReply =
+  | { readonly sessionId: string; readonly presetId: typeof PRIVATE_TWIN_WORKBENCH_PRESET }
+  | { readonly accepted: true }
+  | { readonly snapshot: Record<string, unknown> | null }
   | { readonly bound: true; readonly tools: readonly string[] }
   | { readonly request: PrivateTwinExecutionRequest | null }
   | { readonly released: true }
@@ -152,7 +159,16 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
       record(input, ['operation'])
       return { operation: input.operation }
     case 'execution-bind': case 'execution-claim': case 'execution-release':
+    case 'execution-session-prepare': case 'execution-session-snapshot':
       return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: typeof input.operation }>
+    case 'execution-session-prompt': {
+      record(input, ['operation', 'receipt', 'content'])
+      const content = text(input.content, 32000)
+      const parsed = parseHostPrivateTwinCommand({ operation: input.operation, receipt: input.receipt,
+        encoded_content: Buffer.from(content, 'utf8').toString('base64url') })
+      if (parsed.operation !== input.operation) return invalid()
+      return { operation: input.operation, receipt: parsed.receipt, content }
+    }
     case 'execution-check': case 'execution-finish': {
       const { operation } = input
       record(input, operation === 'execution-check'
@@ -185,8 +201,29 @@ export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCo
   value: unknown): HostPrivateTwinProjectRole
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'execution-claim' }>,
   value: unknown): { readonly request: PrivateTwinExecutionRequest | null }
+export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'execution-session-snapshot' }>,
+  value: unknown): { readonly snapshot: Record<string, unknown> | null }
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply {
+  if (command.operation === 'execution-session-prepare') {
+    const { sessionId, presetId } = record(value, ['sessionId', 'presetId'])
+    if (sessionId !== command.receipt || presetId !== PRIVATE_TWIN_WORKBENCH_PRESET) return invalid()
+    return { sessionId, presetId }
+  }
+  if (command.operation === 'execution-session-prompt') {
+    if (record(value, ['accepted']).accepted !== true) return invalid()
+    return { accepted: true }
+  }
+  if (command.operation === 'execution-session-snapshot') {
+    const { snapshot } = record(value, ['snapshot'])
+    if (snapshot === null) return { snapshot }
+    const frame = record(snapshot, ['type', 'header', 'hasMore', 'records'])
+    const header = record(frame.header, ['id', 'agentPreset', 'isSeeded'])
+    if (frame.type !== 'snapshot' || frame.hasMore !== false || !Array.isArray(frame.records) || frame.records.length > 4096 ||
+        header.id !== command.receipt || header.agentPreset !== PRIVATE_TWIN_WORKBENCH_PRESET || header.isSeeded !== false ||
+        Buffer.byteLength(JSON.stringify(snapshot)) > PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES) return invalid()
+    return { snapshot: frame }
+  }
   if (command.operation === 'execution-bind') {
     const { bound, tools } = record(value, ['bound', 'tools'])
     const expected = command.allowFile ? [privateTwinKnowledge, privateTwinFile] : [privateTwinKnowledge]
