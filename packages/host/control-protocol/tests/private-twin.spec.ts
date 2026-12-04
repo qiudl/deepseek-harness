@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   parseHostPrivateTwinCommand, parseHostPrivateTwinResult, PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
-  PRIVATE_TWIN_CONTROL_REQUEST_BYTES,
+  PRIVATE_TWIN_CONTROL_REQUEST_BYTES, PRIVATE_TWIN_EXECUTION_RESULT_BYTES,
 } from '../src/index.ts'
 
 const ticket = Buffer.alloc(32, 47).toString('base64url')
@@ -76,4 +76,31 @@ it('accepts only an exact Bot project role in the scoped Profile', () => {
     { ...result, role: { ...role, lastHomeAssignmentId: 'inferred' } },
     { ...result, role: { ...role, lastHomeAssignmentId: 0 } },
   ]) expect(() => parseHostPrivateTwinResult(value)).toThrow('invalid_host_private_twin_frame')
+})
+
+it('validates the receipt, tool mode and bounded execution frames', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const bind = { operation: 'execution-bind', receipt, presetId: 'private-workbench-turn', allowFile: true }
+  const finish = { operation: 'execution-finish', ticket, offset: 0, total_bytes: 1, digest, bytes: 'YQ' }
+  for (const frame of [bind, finish, { operation: 'execution-claim', receipt }, { operation: 'execution-release', receipt },
+    { operation: 'execution-read', ticket, offset: 0 }]) expect(parseHostPrivateTwinCommand(frame)).toEqual(frame)
+  for (const frame of [
+    { ...bind, receipt: 'arbitrary-session' }, { ...bind, presetId: '../anything' }, { ...bind, allowFile: 'yes' },
+    { ...finish, total_bytes: PRIVATE_TWIN_EXECUTION_RESULT_BYTES + 1 },
+  ]) expect(() => parseHostPrivateTwinCommand(frame)).toThrow('invalid_host_private_twin_frame')
+  const bound = { state: 'execution-bound', profile_id, receipt, allowFile: true }
+  const released = { state: 'execution-released', profile_id, receipt }
+  expect(parseHostPrivateTwinResult(bound)).toEqual(bound)
+  expect(parseHostPrivateTwinResult(released)).toEqual(released)
+  for (const frame of [{ ...bound, allowFile: null }, { ...released, profile_id: 'unknown' }])
+    expect(() => parseHostPrivateTwinResult(frame)).toThrow('invalid_host_private_twin_frame')
+})
+
+it('requires visible UTF-8 text in a Workbench prompt', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  for (const content of [Buffer.from('  '), Buffer.from('note\0'), Buffer.from([0xff])]) {
+    expect(() => parseHostPrivateTwinCommand({
+      operation: 'execution-session-prompt', receipt, encoded_content: content.toString('base64url'),
+    })).toThrow('invalid_host_private_twin_frame')
+  }
 })

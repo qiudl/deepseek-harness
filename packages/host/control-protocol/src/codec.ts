@@ -2875,10 +2875,13 @@ function decodeProfileRequest(frame: Record<string, unknown>):
     } } satisfies ProfileBotSessionIdentityRequest
   }
   if (frame.method === 'profile.private_twin') {
+    const command = parseHostPrivateTwinCommand(params.command)
+    const execution = command.operation.startsWith('execution-')
     exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
-      'authority_binding_version', 'account_issuer', 'account_subject', 'command'])
+      'authority_binding_version', 'account_issuer', 'account_subject', 'command', ...(execution ? ['expected_profile_id'] : [])])
     return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
-      ...collaborationAccountParams(params), command: parseHostPrivateTwinCommand(params.command),
+      ...collaborationAccountParams(params), command,
+      ...(execution ? { expected_profile_id: uuid(params.expected_profile_id) } : {}),
     } } satisfies ProfilePrivateTwinRequest
   }
   if (frame.method === 'profile.twin_binding') {

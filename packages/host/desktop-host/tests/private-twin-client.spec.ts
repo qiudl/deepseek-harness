@@ -100,3 +100,68 @@ it('requires the project role to match both the requested Bot and the Profile', 
     await expect(other.channel.readProjectRole('worker', other.signal)).rejects.toMatchObject({ code: 'stale' })
   }
 })
+
+it('pins the native tool grant, claimant, and release to the same receipt and Profile', async () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const binding = { receipt, presetId: 'private-workbench-turn', allowFile: false }
+  const bound = { state: 'execution-bound', profile_id: profileId, receipt, allowFile: false }
+  const released = { state: 'execution-released', profile_id: profileId, receipt }
+  for (const reply of [{ state: 'idle' }, { ...bound, profile_id: otherProfile }, { ...bound, allowFile: true }]) {
+    const { channel, signal } = fixture({ 'execution-bind': reply })
+    await expect(channel.bindExecution(binding, signal)).rejects.toMatchObject({ code: 'stale' })
+    await expect(channel.releaseExecution(receipt, signal)).resolves.toBeUndefined()
+  }
+  const idle = fixture({ 'execution-bind': bound, 'execution-claim': { state: 'idle' } })
+  await idle.channel.bindExecution(binding, idle.signal)
+  await expect(idle.channel.claimExecution(receipt, idle.signal)).resolves.toBeNull()
+  const stale = fixture({ 'execution-bind': bound, 'execution-claim': { ...claimed, profile_id: otherProfile } })
+  await stale.channel.bindExecution(binding, stale.signal)
+  await expect(stale.channel.claimExecution(receipt, stale.signal)).rejects.toMatchObject({ code: 'stale' })
+  const makeRequest = (name: string, callTicket = ticket) => {
+    const payload = Buffer.from(JSON.stringify({ ticket: callTicket, name, arguments: {} }))
+    return { 'execution-bind': bound, 'execution-claim': { ...claimed, total_bytes: payload.length,
+      digest: createHash('sha256').update(payload).digest('hex') },
+    'execution-read': { ...chunk, bytes: payload.toString('base64url') } }
+  }
+  for (const frames of [makeRequest('slark_private_twin_workspace_create'), makeRequest('slark_personal_knowledge_read', otherTicket)]) {
+    const { channel, signal } = fixture(frames)
+    await channel.bindExecution(binding, signal)
+    await expect(channel.claimExecution(receipt, signal)).rejects.toMatchObject({ code: 'stale' })
+  }
+  for (const reply of [released, { ...released, profile_id: otherProfile }]) {
+    const { channel, signal } = fixture({ ...makeRequest('slark_personal_knowledge_read'), 'execution-release': reply })
+    await channel.bindExecution(binding, signal)
+    await channel.claimExecution(receipt, signal)
+    await expect(channel.claimExecution(receipt, signal)).rejects.toMatchObject({ code: 'stale' })
+    await expect(channel.finishExecution(receipt, otherTicket, {}, signal)).rejects.toMatchObject({ code: 'stale' })
+    const result = expect(channel.releaseExecution(receipt, signal))
+    if (reply === released) await result.resolves.toBeUndefined()
+    else await result.rejects.toMatchObject({ code: 'stale' })
+  }
+})
+
+it('rejects a Workbench session response outside the original receipt and Profile', async () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const otherReceipt = '5d106e39-89dc-4a59-9112-8a6573f798fe'
+  const coordinates = { profile_id: profileId, receipt }
+  const bound = { state: 'execution-bound', ...coordinates, allowFile: false }
+  const prepare = { state: 'execution-session-prepared', ...coordinates }
+  const prompt = { state: 'execution-session-accepted', ...coordinates }
+  const snapshot = { state: 'execution-session-absent', ...coordinates }
+  for (const wrong of [null, { profile_id: otherProfile }, { receipt: otherReceipt }]) {
+    const { channel, signal } = fixture({
+      'execution-bind': bound,
+      'execution-session-prepare': wrong ? { ...prepare, ...wrong } : { state: 'idle' },
+      'execution-session-prompt': wrong ? { ...prompt, ...wrong } : { state: 'idle' },
+      'execution-session-snapshot': wrong ? { ...snapshot, ...wrong } : { state: 'idle' },
+    })
+    await expect(channel.prepareExecutionSession(receipt, signal)).rejects.toMatchObject({ code: 'stale' })
+    await channel.bindExecution({ receipt, presetId: 'private-workbench-turn', allowFile: false }, signal)
+    await expect(channel.promptExecutionSession(receipt, 'read my note', signal)).rejects.toMatchObject({ code: 'stale' })
+    await expect(channel.readExecutionSnapshot(receipt, signal)).rejects.toMatchObject({ code: 'stale' })
+  }
+  const { channel, signal, call } = fixture({ 'execution-bind': bound })
+  await channel.bindExecution({ receipt, presetId: 'private-workbench-turn', allowFile: false }, signal)
+  await expect(channel.promptExecutionSession(receipt, '\ud800', signal)).rejects.toMatchObject({ code: 'stale' })
+  expect(call.mock.calls.map(([command]) => command.operation)).toEqual(['execution-bind'])
+})

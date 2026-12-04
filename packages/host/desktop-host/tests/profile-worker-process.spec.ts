@@ -71,10 +71,29 @@ describe('profile worker child process', () => {
         const bytes = []
         for await (const chunk of req) bytes.push(chunk)
         const value = JSON.parse(Buffer.concat(bytes).toString())
-        const result = value.operation === 'claim' ? { request: { operation: 'read', ticket: ${JSON.stringify(ticket)},
+        if (value.operation === 'execution-session-prepare')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            sessionId: value.receipt, presetId: 'private-workbench-turn' }))
+        if (value.operation === 'execution-session-prompt')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            accepted: value.content === 'private workbench' }))
+        if (value.operation === 'execution-session-snapshot')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ snapshot: {
+            type: 'snapshot', header: { id: value.receipt, isSeeded: false, agentPreset: 'private-workbench-turn' },
+            hasMore: false, records: [{ type: 'event', event: { type: 'assistant/message', seq: 4,
+              data: { turn: 1, message: { content: [{ type: 'text', text: 'c'.repeat(90000) }] } } } }] } }))
+        let execution
+        if (value.operation === 'execution-bind')
+          execution = { bound: true, tools: ['slark_personal_knowledge_read', 'slark_private_twin_workspace_create'] }
+        if (value.operation === 'execution-claim')
+          execution = { request: { ticket: ${JSON.stringify(ticket)}, name: 'slark_private_twin_workspace_create',
+            arguments: { name: 'sample.txt', content: 'w'.repeat(12_000) } } }
+        if (value.operation === 'execution-finish') execution = { completed: value.result.outcome === 'created' }
+        if (value.operation === 'execution-release') execution = { released: true }
+        const result = execution ?? (value.operation === 'claim' ? { request: { operation: 'read', ticket: ${JSON.stringify(ticket)},
           botId: 'bot', sessionId: 'part', sourceMessageId: 'user', callId: 'call', rootCallId: 'call', receipt: ${JSON.stringify(ticket)} } }
-          : value.operation === 'check' ? { current: value.ticket === ${JSON.stringify(ticket)} }
-          : { completed: value.result.answer.length === 131072 }
+          : value.operation === 'check' || value.operation === 'execution-check' ? { current: value.ticket === ${JSON.stringify(ticket)} }
+          : { completed: value.result.answer.length === 131072 })
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result))
       })
       server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture'))
@@ -113,6 +132,22 @@ describe('profile worker child process', () => {
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: '"'.repeat(131072) } }, signal))
       .resolves.toEqual({ completed: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: 'x'.repeat(131073) } }, signal)).rejects.toThrow()
+    const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+    await expect(call({ operation: 'execution-session-prepare', receipt }, signal))
+      .resolves.toEqual({ sessionId: receipt, presetId: 'private-workbench-turn' })
+    await expect(call({ operation: 'execution-session-prompt', receipt, content: 'private workbench' }, signal))
+      .resolves.toEqual({ accepted: true })
+    await expect(call({ operation: 'execution-session-snapshot', receipt }, signal))
+      .resolves.toMatchObject({ snapshot: { type: 'snapshot', header: { id: receipt } } })
+    await expect(call({ operation: 'execution-bind', receipt, presetId: 'private-workbench-turn', allowFile: true }, signal))
+      .resolves.toMatchObject({ bound: true })
+    await expect(call({ operation: 'execution-claim', receipt }, signal)).resolves.toEqual({
+      request: { ticket, name: 'slark_private_twin_workspace_create', arguments: { name: 'sample.txt', content: 'w'.repeat(12_000) } },
+    })
+    await expect(call({ operation: 'execution-check', receipt, ticket }, signal)).resolves.toEqual({ current: true })
+    await expect(call({ operation: 'execution-finish', receipt, ticket, result: { outcome: 'created' } }, signal))
+      .resolves.toEqual({ completed: true })
+    await expect(call({ operation: 'execution-release', receipt }, signal)).resolves.toEqual({ released: true })
     worker.abort()
     await expect(call({ operation: 'claim' }, signal)).rejects.toMatchObject({ code: 'stale' })
     await worker.done
