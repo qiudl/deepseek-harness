@@ -926,7 +926,7 @@ export class DshWebProfileWorkerFactory {
       body: JSON.stringify(command), signal: active,
     })
     return this.readPrivateResponse(response, active, signal, stopped,
-      command.operation === 'claim' ? PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES : 1024,
+      command.operation === 'claim' || command.operation === 'execution-claim' ? PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES : 1024,
       bytes => parsePrivateTwinWorkerReply(command, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))), 'detach')
   }
 

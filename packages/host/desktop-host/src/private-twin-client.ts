@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinResult,
-  type HostPrivateTwinCommand, type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
-import { parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult,
+  type HostPrivateTwinCommand, type HostPrivateTwinResult, type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
+import { parsePrivateTwinExecutionRequest, parsePrivateTwinExecutionResult, parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult,
+  privateTwinFile, type PrivateTwinExecutionRequest,
   type PrivateTwinWorkerRequest, type PrivateTwinWorkerResult } from './private-twin-worker-protocol.ts'
 import { HostAuthorityError } from './types.ts'
 
@@ -12,6 +13,10 @@ export interface PrivateTwinControlChannel {
   readMainBot(signal: AbortSignal): Promise<HostPrivateTwinMainBot>
   /** Read the current project's binding fence without exposing the Bot's chat. */
   readProjectRole(botId: string, signal: AbortSignal): Promise<HostPrivateTwinProjectRole>
+  bindExecution(input: Readonly<{ receipt: string; presetId: string; allowFile: boolean }>, signal: AbortSignal): Promise<void>
+  claimExecution(receipt: string, signal: AbortSignal): Promise<PrivateTwinExecutionRequest | null>
+  finishExecution(receipt: string, ticket: string, result: Record<string, unknown>, signal: AbortSignal): Promise<void>
+  releaseExecution(receipt: string, signal: AbortSignal): Promise<void>
   claim(signal: AbortSignal): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
   check(ticket: string, signal: AbortSignal): Promise<{ readonly current: true }>
   finish(ticket: string, result: PrivateTwinWorkerResult, signal: AbortSignal): Promise<{ readonly completed: true }>
@@ -28,12 +33,49 @@ export function createPrivateTwinControlChannel(input: Readonly<{
 }>): PrivateTwinControlChannel {
   const profileId = input.profileId
   let claimed: string | undefined
+  let execution: Readonly<{ receipt: string; ticket: string }> | undefined
+  const bindings = new Map<string, boolean>()
   const send = async (command: HostPrivateTwinCommand, signal: AbortSignal) => {
     input.assertCurrent(); signal.throwIfAborted()
     const result = parseHostPrivateTwinResult(await input.call(command, signal))
     input.assertCurrent(); signal.throwIfAborted()
     return result
   }
+  async function read(header: Extract<HostPrivateTwinResult, { state: 'claimed' }>,
+    operation: 'read' | 'execution-read', signal: AbortSignal): Promise<unknown> {
+    const { ticket } = header
+    const bytes = Buffer.alloc(header.total_bytes)
+    let offset = 0
+    while (offset < bytes.length) {
+      const result = await send({ operation, ticket, offset }, signal)
+      if (result.state !== 'chunk' || result.ticket !== ticket || result.offset !== offset) return stale()
+      const part = Buffer.from(result.bytes, 'base64url')
+      if (part.length !== Math.min(PRIVATE_TWIN_CONTROL_CHUNK_BYTES, bytes.length - offset)) return stale()
+      part.copy(bytes, offset)
+      offset += part.length
+    }
+    if (digest(bytes) !== header.digest) return stale()
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  }
+
+  async function upload(operation: 'finish' | 'execution-finish', ticket: string,
+    value: object, signal: AbortSignal): Promise<void> {
+    const bytes = Buffer.from(JSON.stringify(value), 'utf8')
+    const header = { ticket, total_bytes: bytes.length, digest: digest(bytes) }
+    let offset = 0
+    while (true) {
+      const part = bytes.subarray(offset, offset + PRIVATE_TWIN_CONTROL_CHUNK_BYTES)
+      const reply = await send({ operation, ...header, offset, bytes: part.toString('base64url') }, signal)
+      const nextOffset = offset + part.length
+      if (nextOffset === bytes.length) {
+        if (reply.state !== 'completed' || reply.ticket !== ticket) return stale()
+        return
+      }
+      if (reply.state !== 'staged' || reply.ticket !== ticket || reply.next_offset !== nextOffset) return stale()
+      offset = nextOffset
+    }
+  }
+
   return Object.freeze({
     profileId,
     assertCurrent: () => { input.assertCurrent() },
@@ -53,18 +95,7 @@ export function createPrivateTwinControlChannel(input: Readonly<{
       if (header.state === 'idle') return { request: null }
       if (header.state !== 'claimed' || header.profile_id !== profileId) return stale()
       const { ticket } = header
-      const bytes = Buffer.alloc(header.total_bytes)
-      let offset = 0
-      while (offset < bytes.length) {
-        const result = await send({ operation: 'read', ticket, offset }, signal)
-        if (result.state !== 'chunk' || result.ticket !== ticket || result.offset !== offset) return stale()
-        const part = Buffer.from(result.bytes, 'base64url')
-        if (part.length !== Math.min(PRIVATE_TWIN_CONTROL_CHUNK_BYTES, bytes.length - offset)) return stale()
-        part.copy(bytes, offset)
-        offset += part.length
-      }
-      if (digest(bytes) !== header.digest) return stale()
-      const request: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      const request = await read(header, 'read', signal)
       const worker = parsePrivateTwinWorkerReply({ operation: 'claim' }, { request })
       if (worker.request?.ticket !== ticket) return stale()
       claimed = ticket
@@ -78,22 +109,38 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     },
     async finish(ticket: string, result: PrivateTwinWorkerResult, signal: AbortSignal) {
       if (claimed !== ticket) return stale()
-      const bytes = Buffer.from(JSON.stringify(parsePrivateTwinWorkerResult(result)), 'utf8')
-      // The validated result is a nonempty JSON object within the wire limit.
-      const header = { ticket, total_bytes: bytes.length, digest: digest(bytes) }
-      let offset = 0
-      while (true) {
-        const part = bytes.subarray(offset, offset + PRIVATE_TWIN_CONTROL_CHUNK_BYTES)
-        const reply = await send({ operation: 'finish', ...header, offset, bytes: part.toString('base64url') }, signal)
-        const nextOffset = offset + part.length
-        if (nextOffset === bytes.length) {
-          if (reply.state !== 'completed' || reply.ticket !== ticket) return stale()
-          claimed = undefined
-          return { completed: true as const }
-        }
-        if (reply.state !== 'staged' || reply.ticket !== ticket || reply.next_offset !== nextOffset) return stale()
-        offset = nextOffset
-      }
+      await upload('finish', ticket, parsePrivateTwinWorkerResult(result), signal)
+      claimed = undefined
+      return { completed: true as const }
+    },
+    async bindExecution(binding: Readonly<{ receipt: string; presetId: string; allowFile: boolean }>, signal: AbortSignal) {
+      const { receipt, presetId, allowFile } = binding
+      const reply = await send({ operation: 'execution-bind', receipt, presetId, allowFile }, signal)
+      if (reply.state !== 'execution-bound' || reply.profile_id !== profileId ||
+          reply.receipt !== receipt || reply.allowFile !== allowFile) return stale()
+      bindings.set(receipt, allowFile)
+    },
+    async claimExecution(receipt: string, signal: AbortSignal) {
+      const allowFile = bindings.get(receipt)
+      if (allowFile === undefined || execution) return stale()
+      const header = await send({ operation: 'execution-claim', receipt }, signal)
+      if (header.state === 'idle') return null
+      if (header.state !== 'claimed' || header.profile_id !== profileId) return stale()
+      const request = parsePrivateTwinExecutionRequest(await read(header, 'execution-read', signal))
+      if (request.ticket !== header.ticket || (!allowFile && request.name === privateTwinFile)) return stale()
+      execution = { receipt, ticket: header.ticket }
+      return request
+    },
+    async finishExecution(receipt: string, ticket: string, result: Record<string, unknown>, signal: AbortSignal) {
+      if (execution?.receipt !== receipt || execution.ticket !== ticket) return stale()
+      await upload('execution-finish', ticket, parsePrivateTwinExecutionResult(result), signal)
+      execution = undefined
+    },
+    async releaseExecution(receipt: string, signal: AbortSignal) {
+      if (!bindings.delete(receipt)) return
+      if (execution?.receipt === receipt) execution = undefined
+      const reply = await send({ operation: 'execution-release', receipt }, signal)
+      if (reply.state !== 'execution-released' || reply.profile_id !== profileId || reply.receipt !== receipt) return stale()
     },
   })
 }

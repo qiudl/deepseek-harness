@@ -52,3 +52,23 @@ it('keeps the worker role response bound to the requested Bot', () => {
   expect(() => parsePrivateTwinWorkerReply(command, { ...role, botId: 'chief' }))
     .toThrow('invalid_private_twin_worker_frame')
 })
+
+it('validates receipt-scoped Worker calls and the exact exposed tool catalog', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const bind = { operation: 'execution-bind', receipt, presetId: 'private-workbench-turn', allowFile: false } as const
+  const claim = { operation: 'execution-claim', receipt } as const
+  const release = { operation: 'execution-release', receipt } as const
+  const ticket = Buffer.alloc(32, 47).toString('base64url')
+  const finish = { operation: 'execution-finish', receipt, ticket, result: { outcome: 'created' } } as const
+  for (const command of [bind, claim, release, finish]) expect(parsePrivateTwinWorkerCommand(command)).toEqual(command)
+  const knowledge = { bound: true, tools: ['slark_personal_knowledge_read'] }
+  expect(parsePrivateTwinWorkerReply(bind, knowledge)).toEqual(knowledge)
+  expect(parsePrivateTwinWorkerReply(claim, { request: null })).toEqual({ request: null })
+  for (const result of [{ ...knowledge, tools: ['different-tool'] }, { bound: true, tools: [] }, { ...knowledge, bound: false }])
+    expect(() => parsePrivateTwinWorkerReply(bind, result)).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(release, { released: false })).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(claim, { request: { ticket, name: 'outside-catalog', arguments: {} } }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerCommand({ ...finish, result: { answer: 'a'.repeat(65_536) } }))
+    .toThrow('invalid_private_twin_worker_frame')
+})

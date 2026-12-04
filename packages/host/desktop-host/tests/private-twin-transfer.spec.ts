@@ -118,3 +118,92 @@ it('keeps a claimed invocation while reading a project role and rejects a swappe
   await expect(transfer.execute(command, owner)).rejects.toThrow('invalid_private_twin_worker_frame')
   await expect(transfer.execute(check, owner)).resolves.toEqual({ state: 'current', ticket })
 })
+
+const executionReceipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+const executionBind = { operation: 'execution-bind', receipt: executionReceipt, presetId: 'private-workbench-turn', allowFile: false } as const
+const executionClaim = { operation: 'execution-claim', receipt: executionReceipt } as const
+const executionRelease = { operation: 'execution-release', receipt: executionReceipt } as const
+const knowledge = 'slark_personal_knowledge_read' as const
+const toolCall = { ticket, name: knowledge, arguments: { search: 'authorized query' } } as const
+const bound = { bound: true, tools: [knowledge] } as const
+
+it('isolates native tool authority from other accounts, claimed transfers, and stale capabilities', async () => {
+  const { transfer, owner, authorize, operate } = fixture()
+  await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
+  operate.mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  await expect(transfer.execute(executionBind, owner)).rejects.toMatchObject({ code: 'busy' })
+  await expect(transfer.execute(executionClaim, { ...owner, key: 'replacement-account' })).rejects.toMatchObject({ code: 'stale' })
+  operate.mockResolvedValueOnce({ request: null })
+  await expect(transfer.execute(executionClaim, owner)).resolves.toEqual({ state: 'idle' })
+  operate.mockResolvedValueOnce({ request: toolCall })
+  await expect(transfer.execute(executionClaim, owner)).resolves.toMatchObject({ state: 'claimed', ticket })
+  await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'busy' })
+  operate.mockResolvedValueOnce({ released: true })
+  await expect(transfer.execute(executionRelease, owner)).resolves.toMatchObject({ state: 'execution-released' })
+  operate.mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  authorize.mockReturnValueOnce(otherProfile)
+  await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-release')).toHaveLength(2)
+})
+
+it('revokes only capabilities this connection successfully bound', async () => {
+  const { transfer, owner, authorize, operate } = fixture()
+  operate.mockRejectedValueOnce(new Error('another connection already bound the Session'))
+  await expect(transfer.execute(executionBind, owner)).rejects.toThrow('another connection')
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-release')).toHaveLength(0)
+  operate.mockResolvedValueOnce(bound)
+  authorize.mockReturnValueOnce(originalProfile).mockReturnValueOnce(otherProfile)
+  await expect(transfer.execute(executionBind, owner)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-release')).toHaveLength(1)
+  operate.mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  operate.mockResolvedValueOnce({ request: { ...toolCall, name: 'slark_private_twin_workspace_create' } })
+  await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
+  await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-release')).toHaveLength(2)
+})
+
+it('expires or clears native tool authority before any subsequent fragment', async () => {
+  const { transfer, owner, operate } = fixture()
+  const lifetime = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(lifetime.signal)
+  try {
+    operate.mockResolvedValueOnce(bound)
+    await transfer.execute(executionBind, owner)
+    operate.mockResolvedValueOnce({ request: toolCall })
+    await transfer.execute(executionClaim, owner)
+    lifetime.abort()
+    await expect(transfer.execute({ operation: 'execution-read', ticket, offset: 0 }, owner))
+      .rejects.toMatchObject({ code: 'stale' })
+    const other = { ...executionBind, receipt: otherProfile }
+    operate.mockResolvedValueOnce(bound)
+    await transfer.execute(other, owner)
+    transfer.clear()
+    await expect(transfer.execute({ ...executionClaim, receipt: otherProfile }, owner)).rejects.toMatchObject({ code: 'stale' })
+  } finally { timeout.mockRestore() }
+})
+
+it('an old binding timer preserves its replacement and in-flight authority changes revoke it', async () => {
+  const { transfer, owner, authorize, operate } = fixture()
+  const lifetime = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(lifetime.signal)
+  try {
+    operate.mockResolvedValueOnce(bound)
+    await transfer.execute(executionBind, owner)
+    operate.mockResolvedValueOnce({ released: true })
+    await transfer.execute(executionRelease, owner)
+    operate.mockResolvedValueOnce(bound)
+    await transfer.execute(executionBind, owner)
+    lifetime.abort()
+    operate.mockResolvedValueOnce({ request: null })
+    await expect(transfer.execute(executionClaim, owner)).resolves.toEqual({ state: 'idle' })
+    operate.mockImplementationOnce(async () => {
+      authorize.mockReturnValueOnce(otherProfile)
+      return { request: toolCall }
+    })
+    await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
+    await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
+  } finally { timeout.mockRestore() }
+})
