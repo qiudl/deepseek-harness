@@ -34,3 +34,26 @@ it('validates idle, claim and exact progress states without trusting result coor
     { state: 'chunk', ticket, offset: 0, bytes: 'YQ==' }, { state: 'staged', ticket, next_offset: 0 },
   ]) expect(() => parseHostPrivateTwinResult(value)).toThrow('invalid_host_private_twin_frame')
 })
+
+it('only accepts bounded main Bot coordinates in a known Profile', () => {
+  const command = { operation: 'main-bot' }
+  const bot = { revision: 7, botId: 'chief', sessionId: 'private-chat' }
+  const result = { state: 'main-bot', profile_id, bot }
+  expect(parseHostPrivateTwinCommand(command)).toEqual(command)
+  expect(parseHostPrivateTwinResult(result)).toEqual(result)
+  expect(() => parseHostPrivateTwinCommand({ ...command, botId: 'other' }))
+    .toThrow('invalid_host_private_twin_frame')
+  for (const value of [
+    { ...result, profile_id: 'wrong' },
+    { ...result, profile_id: null },
+    { ...result, bot: { ...bot, revision: -1 } },
+    { ...result, bot: { ...bot, botId: '../chief' } },
+    { ...result, bot: { ...bot, botId: null } },
+    { ...result, bot: { ...bot, sessionId: 3 } },
+    { ...result, bot: { ...bot, sessionId: 'bad\nchat' } },
+    { ...result, bot: { ...bot, sessionId: 'a/b' } },
+    { ...result, bot: { ...bot, sessionId: '.' } },
+    { ...result, bot: { ...bot, sessionId: '..' } },
+    { ...result, bot: { ...bot, actor: 'untrusted' } },
+  ]) expect(() => parseHostPrivateTwinResult(value)).toThrow('invalid_host_private_twin_frame')
+})

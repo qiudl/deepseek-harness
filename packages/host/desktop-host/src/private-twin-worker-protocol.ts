@@ -1,4 +1,6 @@
 /** Private wire contract between the Native parent and its attested Profile worker. */
+import { parseHostPrivateTwinMainBot, type HostPrivateTwinMainBot } from '@deepseek-ai/dsh-host-control-protocol'
+
 export const PRIVATE_TWIN_WORKER_PATH = '/internal/slark-private-twin'
 export const PRIVATE_TWIN_MAX_ANSWER_BYTES = 128 * 1024
 const maxQuestionBytes = 32_000
@@ -26,11 +28,13 @@ export type PrivateTwinWorkerResult =
 
 export type PrivateTwinWorkerCommand =
   | { readonly operation: 'claim' }
+  | { readonly operation: 'main-bot' }
   | { readonly operation: 'check'; readonly ticket: string }
   | { readonly operation: 'finish'; readonly ticket: string; readonly result: PrivateTwinWorkerResult }
 
 export type PrivateTwinWorkerReply =
   | { readonly request: PrivateTwinWorkerRequest | null }
+  | HostPrivateTwinMainBot
   | { readonly current: true }
   | { readonly completed: true }
 
@@ -93,7 +97,7 @@ export function parsePrivateTwinWorkerResult(value: unknown): PrivateTwinWorkerR
 export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorkerCommand {
   const input = record(value)
   switch (input.operation) {
-    case 'claim':
+    case 'claim': case 'main-bot':
       record(input, ['operation'])
       return { operation: input.operation }
     case 'check':
@@ -110,8 +114,11 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
 /** Accept only the Worker response matching the original private operation. */
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'claim' }>,
   value: unknown): Extract<PrivateTwinWorkerReply, { request: unknown }>
+export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'main-bot' }>,
+  value: unknown): HostPrivateTwinMainBot
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply {
+  if (command.operation === 'main-bot') return parseHostPrivateTwinMainBot(value)
   if (command.operation === 'check') {
     if (record(value, ['current']).current !== true) return invalid()
     return { current: true }

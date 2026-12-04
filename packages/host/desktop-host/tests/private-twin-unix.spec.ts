@@ -27,8 +27,10 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   const ticket = Buffer.alloc(32, 41).toString('base64url'), receipt = Buffer.alloc(32, 42).toString('base64url')
   const source = { ticket, botId: 'bot', sessionId: 'active-part', rootCallId: 'call', callId: 'call', sourceMessageId: 'human' }
   const content = '"'.repeat(32_000), answer = '"'.repeat(128 * 1024)
+  const mainBot = { revision: 2, botId: 'chief', sessionId: 'chief-private' }
   let first = true
   const operate = vi.fn(async (command: PrivateTwinWorkerCommand): Promise<PrivateTwinWorkerReply> => {
+    if (command.operation === 'main-bot') return mainBot
     if (command.operation === 'claim') {
       if (!first) return { request: { ...source, operation: 'read', receipt } }
       first = false
@@ -75,6 +77,9 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   expect(operate).not.toHaveBeenCalled()
   const { profileId } = await client.ensureAccountProfile(account)
   const channel = client.openPrivateTwinChannel({ ...account, profileId, signal })
+  await expect(channel.readMainBot(signal)).resolves.toEqual(mainBot)
+  await expect(client.openPrivateTwinChannel({ ...account, profileId: randomUUID() }).readMainBot(signal))
+    .rejects.toMatchObject({ code: 'stale' })
   await expect(channel.claim(signal)).resolves.toEqual({ request: { ...source, operation: 'send', content } })
   await expect(channel.check(ticket, signal)).resolves.toEqual({ current: true })
   await expect(channel.finish(ticket, { state: 'accepted', receipt }, signal)).resolves.toEqual({ completed: true })
