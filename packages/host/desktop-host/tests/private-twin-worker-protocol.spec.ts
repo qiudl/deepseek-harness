@@ -43,3 +43,12 @@ it('preserves terminal result status and rejects non-text or oversized reply bod
     expect(() => parsePrivateTwinWorkerResult(value)).toThrow('invalid_private_twin_worker_frame')
   }
 })
+
+it('keeps the worker role response bound to the requested Bot', () => {
+  const command = { operation: 'project-role', botId: 'bot' } as const
+  const role = { botId: 'bot', isHome: false, lastHomeAssignmentId: null }
+  expect(parsePrivateTwinWorkerCommand(command)).toEqual(command)
+  expect(parsePrivateTwinWorkerReply(command, role)).toEqual(role)
+  expect(() => parsePrivateTwinWorkerReply(command, { ...role, botId: 'chief' }))
+    .toThrow('invalid_private_twin_worker_frame')
+})

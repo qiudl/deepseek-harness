@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinResult,
-  type HostPrivateTwinCommand, type HostPrivateTwinMainBot } from '@deepseek-ai/dsh-host-control-protocol'
+  type HostPrivateTwinCommand, type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
 import { parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult,
   type PrivateTwinWorkerRequest, type PrivateTwinWorkerResult } from './private-twin-worker-protocol.ts'
 import { HostAuthorityError } from './types.ts'
@@ -10,6 +10,8 @@ export interface PrivateTwinControlChannel {
   readonly profileId: string
   assertCurrent(): void
   readMainBot(signal: AbortSignal): Promise<HostPrivateTwinMainBot>
+  /** Read the current project's binding fence without exposing the Bot's chat. */
+  readProjectRole(botId: string, signal: AbortSignal): Promise<HostPrivateTwinProjectRole>
   claim(signal: AbortSignal): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
   check(ticket: string, signal: AbortSignal): Promise<{ readonly current: true }>
   finish(ticket: string, result: PrivateTwinWorkerResult, signal: AbortSignal): Promise<{ readonly completed: true }>
@@ -39,6 +41,11 @@ export function createPrivateTwinControlChannel(input: Readonly<{
       const reply = await send({ operation: 'main-bot' }, signal)
       if (reply.state !== 'main-bot' || reply.profile_id !== profileId) return stale()
       return reply.bot
+    },
+    async readProjectRole(botId: string, signal: AbortSignal) {
+      const reply = await send({ operation: 'project-role', botId }, signal)
+      if (reply.state !== 'project-role' || reply.profile_id !== profileId || reply.role.botId !== botId) return stale()
+      return reply.role
     },
     async claim(signal: AbortSignal) {
       if (claimed !== undefined) return stale()
