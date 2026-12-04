@@ -163,11 +163,9 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
       return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: typeof input.operation }>
     case 'execution-session-prompt': {
       record(input, ['operation', 'receipt', 'content'])
+      const { receipt } = parseHostPrivateTwinCommand({ operation: 'execution-release', receipt: input.receipt }) as { receipt: string }
       const content = text(input.content, 32000)
-      const parsed = parseHostPrivateTwinCommand({ operation: input.operation, receipt: input.receipt,
-        encoded_content: Buffer.from(content, 'utf8').toString('base64url') })
-      if (parsed.operation !== input.operation) return invalid()
-      return { operation: input.operation, receipt: parsed.receipt, content }
+      return { operation: input.operation, receipt, content }
     }
     case 'execution-check': case 'execution-finish': {
       const { operation } = input

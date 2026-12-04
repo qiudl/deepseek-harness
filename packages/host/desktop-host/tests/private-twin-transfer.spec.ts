@@ -222,3 +222,53 @@ it('an old binding timer preserves its replacement and in-flight authority chang
     await expect(transfer.execute(executionClaim, owner)).rejects.toMatchObject({ code: 'stale' })
   } finally { timeout.mockRestore() }
 })
+
+it('discards native replies when the Account switches while the Worker is responding', async () => {
+  const { transfer, owner, operate, authorize } = fixture()
+  const prepare = { operation: 'execution-session-prepare', receipt: executionReceipt } as const
+  const prompt = { operation: 'execution-session-prompt', receipt: executionReceipt,
+    encoded_content: Buffer.from('read my notes').toString('base64url') } as const
+  await expect(transfer.execute(prompt, owner)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate).not.toHaveBeenCalled()
+  authorize.mockReturnValueOnce(originalProfile).mockReturnValueOnce(otherProfile)
+  operate.mockResolvedValueOnce({ sessionId: executionReceipt, presetId: 'private-workbench-turn' })
+  await expect(transfer.execute(prepare, owner)).rejects.toMatchObject({ code: 'stale' })
+  operate.mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  operate.mockResolvedValueOnce({ accepted: true })
+  authorize.mockReturnValueOnce(originalProfile).mockReturnValueOnce(otherProfile)
+  await expect(transfer.execute(prompt, owner)).rejects.toMatchObject({ code: 'stale' })
+})
+
+it('keeps a replacement Workbench snapshot readable until its own transfer deadline', async () => {
+  const { transfer, owner, operate } = fixture()
+  const snapshot = { type: 'snapshot', header: { id: executionReceipt,
+    agentPreset: 'private-workbench-turn', isSeeded: false }, hasMore: false, records: [] }
+  const open = { operation: 'execution-session-snapshot', receipt: executionReceipt } as const
+  const deadlines = [new AbortController(), new AbortController(), new AbortController()]
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+  let next = 0
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
+    ms === 12_000 ? deadlines[next++]!.signal : realTimeout(ms))
+  async function begin() {
+    operate.mockResolvedValueOnce({ snapshot })
+    const result = await transfer.execute(open, owner)
+    if (result.state !== 'execution-session-snapshot') throw Error('expected snapshot transfer')
+    return { operation: 'execution-session-read', ticket: result.ticket, offset: 0 } as const
+  }
+  try {
+    const previous = await begin()
+    const current = await begin()
+    deadlines[0]!.abort()
+    await expect(transfer.execute(previous, owner)).rejects.toMatchObject({ code: 'stale' })
+    await expect(transfer.execute(current, { ...owner, key: 'another-account' })).rejects.toMatchObject({ code: 'stale' })
+    await expect(transfer.execute({ ...current, offset: 1024 }, owner)).rejects.toMatchObject({ code: 'stale' })
+    await expect(transfer.execute(current, owner)).resolves.toMatchObject({ state: 'chunk', ticket: current.ticket })
+    const expired = await begin()
+    deadlines[2]!.abort()
+    await expect(transfer.execute(expired, owner)).rejects.toMatchObject({ code: 'stale' })
+  } finally {
+    timeout.mockRestore()
+    for (const deadline of deadlines) deadline.abort()
+  }
+})
