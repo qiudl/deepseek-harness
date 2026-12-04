@@ -72,3 +72,26 @@ it('validates receipt-scoped Worker calls and the exact exposed tool catalog', (
   expect(() => parsePrivateTwinWorkerCommand({ ...finish, result: { answer: 'a'.repeat(65_536) } }))
     .toThrow('invalid_private_twin_worker_frame')
 })
+
+it('checks that a Workbench Worker acknowledges the same Session, preset and complete bounded snapshot', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const prepare = { operation: 'execution-session-prepare', receipt } as const
+  const prompt = { operation: 'execution-session-prompt', receipt, content: 'read my notes' } as const
+  const read = { operation: 'execution-session-snapshot', receipt } as const
+  const header = { id: receipt, agentPreset: 'private-workbench-turn', isSeeded: false }
+  const snapshot = { type: 'snapshot', header, hasMore: false, records: [] }
+  expect(parsePrivateTwinWorkerCommand(prompt)).toEqual(prompt)
+  expect(() => parsePrivateTwinWorkerCommand({ ...prompt, receipt: 'wrong-session' })).toThrow()
+  expect(() => parsePrivateTwinWorkerCommand({ ...prompt, content: ' ' })).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(prepare, { sessionId: receipt, presetId: 'another-preset' }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(prepare, { sessionId: 'other-session', presetId: header.agentPreset }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(prompt, { accepted: false })).toThrow('invalid_private_twin_worker_frame')
+  expect(parsePrivateTwinWorkerReply(read, { snapshot })).toEqual({ snapshot })
+  for (const frame of [{ ...snapshot, hasMore: true },
+    { ...snapshot, header: { ...header, id: 'other-session' } },
+    { ...snapshot, records: ['a'.repeat(1_048_576)] }]) {
+    expect(() => parsePrivateTwinWorkerReply(read, { snapshot: frame })).toThrow('invalid_private_twin_worker_frame')
+  }
+})

@@ -95,3 +95,12 @@ it('validates the receipt, tool mode and bounded execution frames', () => {
   for (const frame of [{ ...bound, allowFile: null }, { ...released, profile_id: 'unknown' }])
     expect(() => parseHostPrivateTwinResult(frame)).toThrow('invalid_host_private_twin_frame')
 })
+
+it('requires visible UTF-8 text in a Workbench prompt', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  for (const content of [Buffer.from('  '), Buffer.from('note\0'), Buffer.from([0xff])]) {
+    expect(() => parseHostPrivateTwinCommand({
+      operation: 'execution-session-prompt', receipt, encoded_content: content.toString('base64url'),
+    })).toThrow('invalid_host_private_twin_frame')
+  }
+})
