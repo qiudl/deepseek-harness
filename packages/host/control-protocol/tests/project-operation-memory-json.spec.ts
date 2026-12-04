@@ -2,15 +2,22 @@ import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
 import { twinBindingFixture } from './twin-binding-fixture.ts'
 import {
+  HostControlProtocolError,
   parseHostProjectMemoryJson,
   parseHostRemoteSessionJson,
   parseHostCollaborationAnalysisCommand,
+  parseHostCollaborationAnalysisResult,
   createHostProjectOperationEvent,
   parseHostProjectMemoryRequest,
+  parseHostProjectMemoryResponse,
   hostProjectMemoryBatchDigest,
   hostProjectMemoryCommandDigest,
 } from '../src/index.ts'
-import type { HostProjectMemoryDirective, HostProjectMemoryStage } from '../src/index.ts'
+import type {
+  HostProjectMemoryCommands, HostProjectMemoryDirective, HostProjectMemoryReceiptResult, HostProjectMemoryStage,
+} from '../src/index.ts'
+
+const goldenMemoryFixture = new URL('./fixtures/project-operation-memory-v3-owner-private.json', import.meta.url)
 
 it('admits the actual nested confirmation envelope and fifty bounded reference events without relaxing Session JSON', () => {
   const f = twinBindingFixture(),
@@ -21,7 +28,7 @@ it('admits the actual nested confirmation envelope and fifty bounded reference e
   expect(parseHostProjectMemoryJson(anchor)).toEqual(anchor)
   expect(() => parseHostRemoteSessionJson(anchor)).toThrow()
   const data = JSON.parse(
-    readFileSync(new URL('./fixtures/project-operation-memory-v3-owner-private.json', import.meta.url), 'utf8'),
+    readFileSync(goldenMemoryFixture, 'utf8'),
   ) as {
     wire: { value: HostProjectMemoryDirective }[]
     commands: { body: HostProjectMemoryStage }[]
@@ -74,6 +81,55 @@ it('admits the actual nested confirmation envelope and fifty bounded reference e
     request,
   })
   expect(() => parseHostRemoteSessionJson(request)).toThrow()
+})
+
+it.each([
+  { bytes: 49_152, accepted: true },
+  { bytes: 49_153, accepted: false },
+])('enforces the Host memory request and response budget at $bytes encoded bytes', ({ bytes, accepted }) => {
+  const data = JSON.parse(readFileSync(goldenMemoryFixture, 'utf8')) as {
+    wire: [{ value: HostProjectMemoryDirective }]
+    commands: { body: Extract<HostProjectMemoryCommands['apply'], { phase: 'finalize' }> }[]
+    receiptResult: Extract<HostProjectMemoryReceiptResult, { status: 'found' }>
+  }
+  const original = data.commands[7]!.body
+  const receipt = (paddingBytes: number) => ({
+    ...original.cloudMaterialReceipt,
+    dispositions: Array.from({ length: 47 }, (_, index) => {
+      // Replacing an ASCII character with a quote adds one byte of JSON escaping.
+      const quotes = Math.max(0, Math.min(256, paddingBytes - index * 256))
+      return {
+        ...original.cloudMaterialReceipt.dispositions[0]!,
+        sourceEventId: `event${'"'.repeat(248)}${String(index).padStart(2, '0')}`,
+        reason: '"'.repeat(quotes) + 'x'.repeat(256 - quotes),
+      }
+    }),
+  })
+  const requestWithPadding = (padding: number) => {
+    const commandBody = { ...original, cloudMaterialReceipt: receipt(padding) }
+    return { directive: { ...data.wire[0].value, operation: 'apply',
+      commandDigest: hostProjectMemoryCommandDigest('apply', commandBody) }, commandBody }
+  }
+  const resultWithPadding = (padding: number) => ({ ...data.receiptResult, cloudMaterialReceipt: receipt(padding) })
+  const utf8Bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+  // Request and response add different wrapper sizes to the shared receipt.
+  const request = requestWithPadding(bytes - utf8Bytes(requestWithPadding(0)))
+  const record = resultWithPadding(bytes - utf8Bytes(resultWithPadding(0)))
+  expect(utf8Bytes(request)).toBe(bytes)
+  expect(utf8Bytes(record)).toBe(bytes)
+  expect(parseHostProjectMemoryRequest(parseHostProjectMemoryJson(request))).toEqual(request)
+  expect(parseHostProjectMemoryResponse(parseHostProjectMemoryJson(record))).toEqual(record)
+
+  const commandEnvelope = { action: 'project_operation_memory', request }
+  const resultEnvelope = { kind: 'project_operation_memory', record }
+  if (accepted) {
+    expect(parseHostCollaborationAnalysisCommand(commandEnvelope)).toEqual(commandEnvelope)
+    expect(parseHostCollaborationAnalysisResult(resultEnvelope)).toEqual(resultEnvelope)
+  } else {
+    const error = new HostControlProtocolError('invalid_frame')
+    expect(() => parseHostCollaborationAnalysisCommand(commandEnvelope)).toThrow(error)
+    expect(() => parseHostCollaborationAnalysisResult(resultEnvelope)).toThrow(error)
+  }
 })
 
 it('rejects unsafe values and property access without executing getters', () => {

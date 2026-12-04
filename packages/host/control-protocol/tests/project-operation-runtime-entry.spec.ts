@@ -119,6 +119,29 @@ test('scope/time/version/key bounds cannot be widened or truncated', () => {
     c.parseRuntimeEntryAttribution({ ...fixture.values.attribution, sourceEventId: 'forged' }),
   )
 })
+test('wire scalars reject path identifiers, noncanonical base64url and coerced numbers or booleans', () => {
+  const { binding, manifest, observation, receipt } = fixture.values
+  for (const ownerUserId of ['.', '..', 'folder/item', 'folder\\item']) {
+    assert.throws(() => c.parseRuntimeEntryBinding({ ...binding, ownerUserId }))
+  }
+  assert.throws(() => c.parseRuntimeEntryBinding({
+    ...binding,
+    originalExecutorRef: { ...binding.originalExecutorRef, workspace: 1 },
+  }))
+  for (const nonce of [0, observation.nonce + '=']) {
+    assert.throws(() => c.parseRuntimeEntryObservation({ ...observation, nonce }))
+  }
+  for (const entryEffectAt of [-1, receipt.entryEffectAt + 0.5, String(receipt.entryEffectAt)]) {
+    assert.throws(() => c.parseRuntimeEntryReceipt({ ...receipt, entryEffectAt }))
+  }
+  for (const accountBindingVersion of [0, 1.5, Number.MAX_SAFE_INTEGER + 1, '1']) {
+    assert.throws(() => c.parseRuntimeEntryObservation({ ...observation, accountBindingVersion }))
+  }
+  for (const value of [1, 'true', null]) {
+    const decisions = manifest.decisions.map((decision, i) => i === 0 ? { ...decision, value } : decision)
+    assert.throws(() => c.parseRuntimeEntryManifest({ ...manifest, decisions }))
+  }
+})
 test('manifest has complete field grammar, unique sources/decisions and no dangling or accessor edges', () => {
   const m = fixture.values.manifest
   for (const value of [
@@ -138,6 +161,48 @@ test('manifest has complete field grammar, unique sources/decisions and no dangl
   const sources = [...m.sources]
   Object.defineProperty(sources, 'hidden', { value: true })
   assert.throws(() => c.parseRuntimeEntryManifest({ ...m, sources }))
+
+  let reads = 0
+  const accessorSources = [...m.sources]
+  Object.defineProperty(accessorSources, '0', {
+    get() {
+      reads++
+      return m.sources[0]
+    },
+  })
+  assert.throws(() => c.parseRuntimeEntryManifest({ ...m, sources: accessorSources }))
+  assert.equal(reads, 0)
+
+  const missingSlot = new Array<c.RuntimeEntryManifest['sources'][number]>(1)
+  Object.defineProperty(missingSlot, 'extra', { value: m.sources[0] })
+  assert.throws(() => c.parseRuntimeEntryManifest({ ...m, sources: missingSlot }))
+})
+test('manifest accepts exactly 16 KiB of canonical JSON and rejects one byte more', () => {
+  const m = fixture.values.manifest
+  const source = m.sources[0]
+  assert(source)
+  const extras = Array.from({ length: 48 }, (_, index) => ({ ...source, id: `unused-${index}` }))
+  const byteLength = (value: object) => Buffer.byteLength(JSON.stringify(value))
+  const maxBytes = 16 * 1024
+  const padding = maxBytes - byteLength({ ...m, sources: [...m.sources, ...extras] })
+  const perSource = Math.floor(padding / extras.length)
+  const remainder = padding % extras.length
+  const atLimit = {
+    ...m,
+    sources: [...m.sources, ...extras.map((extra, index) => ({
+      ...extra,
+      id: extra.id + 'x'.repeat(perSource + (index < remainder ? 1 : 0)),
+    }))],
+  }
+  assert.equal(byteLength(atLimit), maxBytes)
+  assert.deepEqual(c.parseRuntimeEntryManifest(atLimit), atLimit)
+
+  const overLimit = {
+    ...atLimit,
+    sources: atLimit.sources.map((item, index) => index === atLimit.sources.length - 1 ? { ...item, id: item.id + 'x' } : item),
+  }
+  assert.equal(byteLength(overLimit), maxBytes + 1)
+  assert.throws(() => c.parseRuntimeEntryManifest(overLimit))
 })
 test('effect and independent readback digests are noncircular and bind actual receipt/manifest coordinates', () => {
   const r = fixture.values.receipt,
@@ -158,11 +223,28 @@ test('effect and independent readback digests are noncircular and bind actual re
   )
 })
 
+test('signed digests preserve the observation and attribution signatures from the wire vectors', () => {
+  const { observation, attribution } = fixture.values
+  const attributionBytes = 'slark.project-operation-runtime-entry-signed-attribution/v1\0' +
+    JSON.stringify([fixture.expected.attribution, attribution.signature])
+  const attributionDigest = createHash('sha256').update(attributionBytes).digest('hex')
+  assert.equal(c.runtimeEntryObservationDigest(observation), attribution.observationDigest)
+  assert.equal(c.runtimeEntryAttributionDigest(attribution), attributionDigest)
+
+  const signature = Buffer.alloc(64, 42).toString('base64url')
+  assert.notEqual(c.runtimeEntryObservationDigest({ ...observation, signature }), attribution.observationDigest)
+  assert.notEqual(c.runtimeEntryAttributionDigest({ ...attribution, signature }), attributionDigest)
+})
+
 test('signed actual source mapping is distinct from private receipt sequence/epoch and cannot be transplanted', () => {
   const o = fixture.values.observation,
     m = o.sourceEventMapping
   assert(m !== null)
   assert.equal(c.encodeRuntimeEntrySourceEventMapping(m), fixture.expected.sourceEventMapping)
+  assert.equal(
+    c.runtimeEntrySourceEventMappingDigest(m),
+    createHash('sha256').update(fixture.expected.sourceEventMapping).digest('hex'),
+  )
   assert.equal(m.sourceSequence, '341')
   assert.equal(o.receipt.journalCommitSequence, '1')
   assert.equal(o.receipt.journalEpoch, '1')
@@ -170,6 +252,13 @@ test('signed actual source mapping is distinct from private receipt sequence/epo
     c.parseRuntimeEntryObservation({ ...o, sourceEventMapping: null }).sourceEventMapping,
     null,
     'receipt-only observation confers no attribution capability',
+  )
+  const mappingTuple = fixture.expected.sourceEventMapping.split('\0')[1]
+  assert(mappingTuple)
+  assert(fixture.expected.observation.includes(mappingTuple))
+  assert.equal(
+    c.encodeRuntimeEntryObservation({ ...o, sourceEventMapping: null }),
+    fixture.expected.observation.replace(mappingTuple, 'null'),
   )
   for (const sourceEventMapping of [
     { ...m, entryId: fixture.values.binding.admissionId },

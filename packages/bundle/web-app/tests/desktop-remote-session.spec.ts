@@ -4,10 +4,16 @@ import type { AddressInfo } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import type { TypertGateway } from '@deepseek-ai/dsh-api-gateway'
 
-import { parseHostBotChatSubmission, parseHostBotAttachmentSubmission, parseHostBotRoomSubmission,
-  encodeHostControlFrame, HOST_CONTROL_MAX_FRAME_BYTES,
-  type HostRemoteSessionControlProof } from '@deepseek-ai/dsh-host-control-protocol'
-import { parseHostBotRoomUpdateRequest, parseHostBotSettingsUpdateRequest } from '@deepseek-ai/dsh-host-control-protocol'
+import {
+  encodeHostControlFrame, HOST_CONTROL_MAX_FRAME_BYTES, parseHostBotAttachmentSubmission,
+  parseHostBotCapabilitiesMutationRequest, parseHostBotChannelMirrorMutationRequest, parseHostBotChatSubmission,
+  parseHostBotConnectorsMutationRequest, parseHostBotCreateRequest, parseHostBotDeleteRequest, parseHostBotDuplicateRequest,
+  parseHostBotFeedbackClearRequest, parseHostBotGeneralSettingsUpdateRequest, parseHostBotMemoryMutationRequest,
+  parseHostBotProvidersMutationRequest, parseHostBotRoomCreateRequest, parseHostBotRoomDeleteRequest,
+  parseHostBotRoomSubmission, parseHostBotRoomUpdateRequest, parseHostBotScheduleMutationRequest,
+  parseHostBotSecretsMutationRequest, parseHostBotSettingsUpdateRequest, parseHostBotUpdateMutationRequest,
+  type HostControlRequestId, type HostRemoteSessionControlProof,
+} from '@deepseek-ai/dsh-host-control-protocol'
 import { DesktopRemoteSessionExecutor, handleDesktopRemoteSessionRequest } from '../src/desktop-remote-session.ts'
 import { DesktopRemoteTerminalStreams } from '../src/desktop-remote-terminal-stream.ts'
 import { DesktopRemoteApprovalEvents } from '../src/desktop-remote-ui-stream.ts'
@@ -25,6 +31,125 @@ function remoteProof(control: DesktopSessionControl, sessionId: string): HostRem
 }
 
 describe('Desktop remote Session bridge', () => {
+  const chat = { botId: 'main', sessionId: 'chat-1' }
+  const requestId = randomUUID()
+  const owner = { ownerBotId: chat.botId, sessionId: chat.sessionId, requestId }
+  const chatScope = { session_id: chat.sessionId }
+  const roomId = 'session-11111111-1111-4111-8111-111111111111'
+  const roomScope = { session_id: roomId }
+  const capabilityEdit = parseHostBotCapabilitiesMutationRequest({ ...chat, kind: 'delete',
+    name: 'research', expectedRevision: 7, item: null })
+  const secretsEdit = parseHostBotSecretsMutationRequest({ ...chat, kind: 'delete',
+    name: 'API_KEY', value: null, purpose: null, scope: null })
+  const feedbackClear = parseHostBotFeedbackClearRequest(chat)
+
+  it.each([
+    { command: { operation: 'bot.capability-library.mutate', ...chatScope, request: capabilityEdit },
+      error: 'desktop Bot capabilities: Session mismatch' },
+    { command: { operation: 'bot.secrets.mutate', ...chatScope, request: secretsEdit },
+      error: 'desktop Bot secrets: Session mismatch' },
+    { command: { operation: 'bot.feedback.clear', ...chatScope, request: feedbackClear },
+      error: 'desktop Bot feedback: Session mismatch' },
+    { command: { operation: 'bot.providers.mutate', ...chatScope,
+      request: parseHostBotProvidersMutationRequest({ ...chat, kind: 'key-set', provider: 'deepseek-official', value: 'fixture-key' }) },
+    error: 'desktop Bot providers: Session mismatch' },
+    { command: { operation: 'bot.connectors.mutate', ...chatScope,
+      request: parseHostBotConnectorsMutationRequest({ ...chat, kind: 'disconnect', id: 'github', token: null }) },
+    error: 'desktop Bot connectors: Session mismatch' },
+    { command: { operation: 'bot.general.update', ...chatScope,
+      request: parseHostBotGeneralSettingsUpdateRequest({ ...chat, expectedRevision: 7, change: { kind: 'motion', value: 'quiet' } }) },
+    error: 'desktop Bot general: Session mismatch' },
+    { command: { operation: 'bot.settings.update', ...chatScope,
+      request: parseHostBotSettingsUpdateRequest({ ...chat, expectedRevision: 7, change: { kind: 'pinned', value: true } }) },
+    error: 'desktop Bot settings: Session mismatch' },
+    { command: { operation: 'bot.delete', ...chatScope, request: parseHostBotDeleteRequest({ ...chat, expectedRevision: 7 }) },
+      error: 'desktop Bot delete: Session mismatch' },
+    { command: { operation: 'bot.duplicate', ...chatScope,
+      request: parseHostBotDuplicateRequest({ sourceBotId: chat.botId, sessionId: chat.sessionId,
+        copyRequestId: requestId, expectedRevision: 7, mode: 'status' }) }, error: 'desktop Bot duplicate: Session mismatch' },
+    { command: { operation: 'bot.create', ...chatScope,
+      request: parseHostBotCreateRequest({ ownerBotId: chat.botId, sessionId: chat.sessionId,
+        createRequestId: requestId, expectedRevision: 7, mode: 'create',
+        bot: { name: 'Research', color: null, avatarShape: null, avatarImage: null, model: null, effort: null, brief: '' } }) },
+    error: 'desktop Bot create: Session mismatch' },
+    { command: { operation: 'bot.schedule.mutate', ...chatScope,
+      request: parseHostBotScheduleMutationRequest({ ...owner, mode: 'status' }) }, error: 'desktop Bot schedule: Session mismatch' },
+    { command: { operation: 'bot.memory.mutate', ...chatScope,
+      request: parseHostBotMemoryMutationRequest({ ...owner, mode: 'status', targetKind: 'bot', targetId: chat.botId }) },
+    error: 'desktop Bot memory: Session mismatch' },
+    { command: { operation: 'bot.update.mutate', ...chatScope,
+      request: parseHostBotUpdateMutationRequest({ ...owner, mode: 'status', target: 'bot' }) },
+    error: 'desktop Bot update: Session mismatch' },
+    { command: { operation: 'bot.room.create', ...chatScope,
+      request: parseHostBotRoomCreateRequest({ ownerBotId: chat.botId, sessionId: chat.sessionId, expectedRevision: 7,
+        members: [chat.botId, 'design'], name: 'Planning', notice: '', replyMode: 'admin', adminBotId: chat.botId }) },
+    error: 'desktop Bot room: Session mismatch' },
+    { command: { operation: 'bot.room.delete', ...roomScope, request: parseHostBotRoomDeleteRequest({ roomId, expectedRevision: 7 }) },
+      error: 'desktop Bot room: Session mismatch' },
+    { command: { operation: 'bot.room.update', ...roomScope,
+      request: parseHostBotRoomUpdateRequest({ roomId, expectedRevision: 7, change: { kind: 'notice', value: 'Review' } }) },
+    error: 'desktop Bot room: Session mismatch' },
+    { command: { operation: 'bot.channel-mirror.mutate', ...roomScope,
+      request: parseHostBotChannelMirrorMutationRequest({ kind: 'finish', roomId, requestId }) },
+    error: 'desktop Channel mirror: Room mismatch' },
+    { command: { operation: 'bot.room.send', ...roomScope,
+      request: parseHostBotRoomSubmission({ roomId, submissionId: requestId, text: 'Plan' }) },
+    error: 'desktop Bot room: Session mismatch' },
+    { command: { operation: 'bot.attachment.send', ...chatScope,
+      request: parseHostBotAttachmentSubmission({ ...chat, submissionId: requestId, receiptId: randomUUID(),
+        kind: 'file', attachmentId: `sha256:${'a'.repeat(64)}` }) }, error: 'desktop Bot attachment: Session mismatch' },
+  ] as const)('keeps $command.operation in its claimed Session and dedicated service', async ({ command, error }) => {
+    const invoke = vi.fn()
+    const control = new DesktopSessionControl()
+    const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
+    const signal = new AbortController().signal
+    const wrongSession = 'other-session'
+    const wrongProof = remoteProof(control, wrongSession)
+    await expect(executor.execute({ ...command, command_id: randomUUID() as HostControlRequestId,
+      session_id: wrongSession, control: wrongProof }, signal)).rejects.toThrow(error)
+    expect(control.acquire(wrongSession, { kind: 'local', id: 'local' },
+      { takeover: true, expectedEpoch: wrongProof.epoch }).outcome).toBe('controlled')
+
+    const proof = remoteProof(control, command.session_id)
+    await expect(executor.execute({ ...command, command_id: randomUUID() as HostControlRequestId,
+      control: proof }, signal)).resolves.toBeNull()
+    expect(control.acquire(command.session_id, { kind: 'local', id: 'local' },
+      { takeover: true, expectedEpoch: proof.epoch }).outcome).toBe('controlled')
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('dispatches capability, secret and feedback edits only through their controlled services', async () => {
+    const invoke = vi.fn()
+    const control = new DesktopSessionControl()
+    const proof = remoteProof(control, chat.sessionId)
+    const feedback = { total: 0, entries: [], markdown: 'No errors', markdownTruncated: false,
+      issuesUrl: 'https://github.com/Fei2411/DeepSeek-Bot/issues/new' }
+    const secrets = { entries: [], nextCursor: null }
+    const library = { revision: 8, entries: [], nextCursor: null }
+    const clearFeedback = vi.fn(async (): Promise<unknown> => feedback)
+    const updateSecrets = vi.fn(async (): Promise<unknown> => secrets)
+    const updateLibrary = vi.fn(async (): Promise<unknown> => library)
+    const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, clearFeedback, updateSecrets, updateLibrary)
+    const signal = new AbortController().signal
+    const operations = [
+      [{ operation: 'bot.feedback.clear', request: feedbackClear }, clearFeedback, feedback, { ...feedback, token: 'fixture-token' }],
+      [{ operation: 'bot.secrets.mutate', request: secretsEdit }, updateSecrets, secrets, { ...secrets, value: 'fixture-secret' }],
+      [{ operation: 'bot.capability-library.mutate', request: capabilityEdit }, updateLibrary, library,
+        { ...library, nextCursor: 'wrong-page' }],
+    ] as const
+    for (const [input, write, result, invalid] of operations) {
+      const command = { ...input, ...chatScope, command_id: randomUUID() as HostControlRequestId, control: proof }
+      await expect(executor.execute(command, signal)).resolves.toEqual(result)
+      expect(write).toHaveBeenCalledWith(command.request, signal)
+      write.mockResolvedValueOnce(invalid)
+      await expect(executor.execute(command, signal)).rejects.toThrow()
+    }
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
   it('edits model provider credentials only under the controlled Bot Session', async () => {
     const control = new DesktopSessionControl()
     const proof = remoteProof(control, 'chat-1')
@@ -86,6 +211,8 @@ describe('Desktop remote Session bridge', () => {
     update.mockResolvedValueOnce({ ...result, settings: { ...result.settings, secret: 'private' } })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_general_result')
     await expect(executor.execute({ ...command, session_id: 'other' }, signal)).rejects.toThrow()
+    update.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('runs a native Channel mirror mutation under room control and rejects substituted receipts', async () => {
     const roomId = 'session-11111111-1111-4111-8111-111111111111'
@@ -108,6 +235,8 @@ describe('Desktop remote Session bridge', () => {
     expect(mutate).toHaveBeenCalledWith(request, signal)
     mutate.mockResolvedValueOnce({ ...result, credential: 'secret' })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_channel_mirror_mutation_receipt')
+    mutate.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('runs a memory question under the controlled Bot Session and validates its receipt', async () => {
     const control = new DesktopSessionControl()
@@ -115,7 +244,8 @@ describe('Desktop remote Session bridge', () => {
     const request = { mode: 'ask' as const, ownerBotId: 'main', sessionId: 'chat-1',
       requestId: randomUUID(), targetKind: 'bot' as const, targetId: 'main', text: 'Remember tea' }
     const result = { requestId: request.requestId, operation: 'ask', targetKind: 'bot',
-      targetId: 'main', state: 'applied', reply: 'Done', changes: [], truncated: false }
+      targetId: 'main', state: 'applied', reply: 'Done', truncated: false,
+      changes: [{ op: 'add', scope: 'own', text: 'Prefers tea', before: null, ok: true, error: null }] }
     const mutate = vi.fn(async (): Promise<unknown> => result)
     const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke: vi.fn() }),
       undefined, control, undefined, undefined, undefined, undefined, undefined,
@@ -127,6 +257,8 @@ describe('Desktop remote Session bridge', () => {
     mutate.mockResolvedValueOnce({ ...result, targetId: 'other' })
     await expect(executor.execute(command, new AbortController().signal))
       .rejects.toThrow('invalid_bot_memory_mutation_receipt')
+    mutate.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, new AbortController().signal)).resolves.toBeNull()
   })
   it('starts a controlled native About update and rejects an unrelated receipt', async () => {
     const control = new DesktopSessionControl()
@@ -145,6 +277,8 @@ describe('Desktop remote Session bridge', () => {
     mutate.mockResolvedValueOnce({ ...result, target: 'dsh' })
     await expect(executor.execute(command, new AbortController().signal))
       .rejects.toThrow('invalid_bot_update_mutation_receipt')
+    mutate.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, new AbortController().signal)).resolves.toBeNull()
   })
   it('controls a Bot profile edit through its Session and validates the saved result', async () => {
     const request = parseHostBotSettingsUpdateRequest({ botId: 'main', sessionId: 'chat-1',
@@ -168,6 +302,10 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     update.mockResolvedValueOnce({ ...result, settings: { ...settings, secret: 'leak' } })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_settings_update_receipt')
+    const stale = { ...result, state: 'stale', settings: null }
+    update.mockResolvedValueOnce(stale).mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toEqual(stale)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('deletes a Bot only through the fixed controlled service', async () => {
     const control = new DesktopSessionControl()
@@ -187,6 +325,8 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     deleteBot.mockResolvedValueOnce({ ...result, botId: 'other' })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_delete_receipt')
+    deleteBot.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('checks an uncertain Bot copy using the same durable request ID', async () => {
     const control = new DesktopSessionControl()
@@ -208,6 +348,8 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     duplicateBot.mockResolvedValueOnce({ ...result, copyRequestId: randomUUID() })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_duplicate_receipt')
+    duplicateBot.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('creates a Bot only through the fixed owner service and validates its receipt', async () => {
     const control = new DesktopSessionControl()
@@ -230,6 +372,8 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     createBot.mockResolvedValueOnce({ ...result, botId: 'main' })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_create_receipt')
+    createBot.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('runs a schedule mutation only under the controlled Bot Session', async () => {
     const control = new DesktopSessionControl()
@@ -253,6 +397,8 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     mutate.mockResolvedValueOnce({ ...result, requestId: randomUUID() })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_schedule_mutation_receipt')
+    mutate.mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('uses separate controlled create/delete services and rejects hidden fields', async () => {
     const control = new DesktopSessionControl()
@@ -272,25 +418,33 @@ describe('Desktop remote Session bridge', () => {
     const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke: vi.fn() }),
       undefined, control, undefined, undefined, undefined, undefined, createBotRoom, deleteBotRoom)
     const signal = new AbortController().signal
-    await expect(executor.execute({ operation: 'bot.room.create', command_id: randomUUID() as never,
-      session_id: 'chat-1', control: createProof, request: create }, signal)).resolves.toEqual(createResult)
-    await expect(executor.execute({ operation: 'bot.room.delete', command_id: randomUUID() as never,
+    const createCommand = { operation: 'bot.room.create' as const, command_id: randomUUID() as HostControlRequestId,
+      session_id: 'chat-1', control: createProof, request: create }
+    const deleteCommand = { operation: 'bot.room.delete' as const, command_id: randomUUID() as HostControlRequestId,
       session_id: 'room-1', control: deleteProof,
-      request: { roomId: 'room-1' as never, expectedRevision: 8 } }, signal))
-      .resolves.toEqual({ roomId: 'room-1', state: 'deleted', revision: 9 })
+      request: parseHostBotRoomDeleteRequest({ roomId: 'room-1', expectedRevision: 8 }) }
+    await expect(executor.execute(createCommand, signal)).resolves.toEqual(createResult)
+    await expect(executor.execute(deleteCommand, signal)).resolves.toEqual({ roomId: 'room-1', state: 'deleted', revision: 9 })
     expect(createBotRoom).toHaveBeenCalledOnce()
     expect(deleteBotRoom).toHaveBeenCalledOnce()
     createBotRoom.mockResolvedValueOnce({ ...createResult, details: { ...details, workDir: '/private' } })
-    await expect(executor.execute({ operation: 'bot.room.create', command_id: randomUUID() as never,
-      session_id: 'chat-1', control: createProof, request: create }, signal))
-      .rejects.toThrow('invalid_bot_room_create_receipt')
+    await expect(executor.execute(createCommand, signal)).rejects.toThrow('invalid_bot_room_create_receipt')
+    const stale = { ...createResult, state: 'stale', details: null }
+    createBotRoom.mockResolvedValueOnce(stale).mockResolvedValueOnce(null)
+    deleteBotRoom.mockResolvedValueOnce(null)
+    await expect(executor.execute(createCommand, signal)).resolves.toEqual(stale)
+    await expect(executor.execute(createCommand, signal)).resolves.toBeNull()
+    await expect(executor.execute(deleteCommand, signal)).resolves.toBeNull()
   })
   it('uses the fixed room update service under live room control and verifies the saved projection', async () => {
     const request = parseHostBotRoomUpdateRequest({ roomId: 'room-1', expectedRevision: 7,
       change: { kind: 'notice', value: 'Review' } })
     const details = { roomId: 'room-1', revision: 8, displayName: 'Planning', notice: 'Review',
-      replyMode: 'admin', relayLimit: null, permissionPreset: null, permissionChoices: null, adminBotId: 'main',
-      members: [{ botId: 'main', displayName: 'Main' }] }
+      replyMode: 'admin', relayLimit: null, permissionPreset: 'review', adminBotId: 'main',
+      permissionChoices: { options: [{ value: 'review', name: 'Review' }], defaultPreset: 'review' },
+      members: [{ botId: 'main', displayName: 'Main' }],
+      channelMirror: { state: 'active', target: { projectId: 'project-1', channelId: 'channel-1', defaultAgentId: 'agent-1' },
+        groupGap: 2, channelGap: 0, pauseReason: null } }
     const result = { roomId: 'room-1', revision: 8, state: 'applied', details }
     const control = new DesktopSessionControl()
     const proof = remoteProof(control, 'room-1')
@@ -306,6 +460,10 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     update.mockResolvedValueOnce({ ...result, details: { ...details, workDir: '/private' } })
     await expect(executor.execute(command, signal)).rejects.toThrow('invalid_bot_room_update_receipt')
+    const stale = { ...result, state: 'stale', details: null }
+    update.mockResolvedValueOnce(stale).mockResolvedValueOnce(null)
+    await expect(executor.execute(command, signal)).resolves.toEqual(stale)
+    await expect(executor.execute(command, signal)).resolves.toBeNull()
   })
   it('uses the fixed room provider under original room control and rejects substituted receipts', async () => {
     const request = parseHostBotRoomSubmission({ roomId: 'room-1', submissionId: randomUUID(), text: 'Plan' })
@@ -326,6 +484,8 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     botRoom.mockResolvedValueOnce({ ...result, roomId: 'other' })
     await expect(executor.execute(receipt, signal)).rejects.toThrow('invalid_bot_room_receipt')
+    botRoom.mockResolvedValueOnce(null)
+    await expect(executor.execute(receipt, signal)).resolves.toBeNull()
   })
   it('routes terminal writes and resizes through the stream under the live control claim', async () => {
     const control = new DesktopSessionControl()
@@ -408,6 +568,8 @@ describe('Desktop remote Session bridge', () => {
     expect(invoke).not.toHaveBeenCalled()
     botAttachment.mockResolvedValueOnce({ ...result, sessionId: 'foreign' })
     await expect(executor.execute(receipt, signal)).rejects.toThrow('invalid_bot_attachment_receipt')
+    botAttachment.mockResolvedValueOnce(null)
+    await expect(executor.execute(receipt, signal)).resolves.toBeNull()
   })
   it('binds terminal calls to live control and preserves only typed terminal failures', async () => {
     const control = new DesktopSessionControl()

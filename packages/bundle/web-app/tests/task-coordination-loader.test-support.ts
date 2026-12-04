@@ -19,7 +19,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import type { HostTaskCoordinationEnvironment } from '@deepseek-ai/dsh-host-control-protocol'
 import { mkdtemp, realpath, writeFile, rm } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -49,9 +49,12 @@ class TaskAdapter extends LlmAdapter {
  * @param options - Explicit public policy, actual parent Profile and controlled effect.
  * @returns Original records and the actual private HTTP endpoint; nothing mints a public execution token.
  */
-export async function actualTaskLoader(options: { profileId: string
-  workerId: string
-  environment: HostTaskCoordinationEnvironment
+export async function actualTaskLoader(options: { profileId: string | undefined
+  workerId: string | undefined
+  environment?: HostTaskCoordinationEnvironment
+  runtimeEntryKeyring?: HostTaskCoordinationEnvironment['keyring']
+  concludeAfterTool?: boolean
+  configureRuntimeEntryHost?(ctx: Context): void | Promise<void>
   body(): Promise<string> }) {
   const directory = await mkdtemp(join(tmpdir(), 'req0006-task-consumer-')), cwd = await realpath(directory)
   const ctx = new Context(), token = 'B'.repeat(43)
@@ -72,12 +75,25 @@ export async function actualTaskLoader(options: { profileId: string
   })
   for (const name of ['DSH_PROFILE_SOURCE_TOKEN', 'DSH_PROFILE_WORKSPACE_MODEL_TOKEN', 'DSH_PROFILE_MODEL_TOKEN',
     'DSH_PROFILE_REMOTE_SESSION_TOKEN', 'DSH_PROFILE_REMOTE_UI_TOKEN', 'DSH_PROFILE_DELIVERY_TOKEN']) vi.stubEnv(name, '')
-  vi.stubEnv('DSH_PROFILE_OPERATION_ORIGIN_KEYRINGS', '[]')
+  const keyring = options.runtimeEntryKeyring
+  vi.stubEnv('DSH_PROFILE_OPERATION_ORIGIN_KEYRINGS', JSON.stringify(keyring ? [keyring] : []))
+  vi.stubEnv('DSH_PROFILE_RUNTIME_ENTRY_ORIGINS', undefined)
+  if (keyring) {
+    const artifactPins = await Promise.all(['project-operation-native-entry.js', 'project-operation-journal.js'].map(async (name) => {
+      const path = join(cwd, name), content = '// Pinned Loader test artifact: ' + name
+      await writeFile(path, content)
+      return { path, sha256: createHash('sha256').update(content).digest('hex') }
+    }))
+    vi.stubEnv('DSH_HOME', cwd)
+    vi.stubEnv('DSH_PROFILE_RUNTIME_ENTRY_ORIGINS', JSON.stringify({
+      schemaVersion: 1, implementationDigest: '1'.repeat(64), compositionDigest: '2'.repeat(64), artifactPins,
+    }))
+  }
   vi.stubEnv('DSH_PROFILE_PROJECT_OPERATION_MEMORY_ENVIRONMENTS', '[]')
   vi.stubEnv('DSH_PROFILE_ANALYSIS_TOKEN', token)
   vi.stubEnv('DSH_PROFILE_ID', options.profileId)
   vi.stubEnv('DSH_PROFILE_WORKER_ID', options.workerId)
-  vi.stubEnv('DSH_PROFILE_TASK_COORDINATION_ENVIRONMENTS', JSON.stringify([options.environment]))
+  vi.stubEnv('DSH_PROFILE_TASK_COORDINATION_ENVIRONMENTS', JSON.stringify(options.environment ? [options.environment] : []))
   ctx.provide('webServer', { host: '127.0.0.1', port: 0,
     register(route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) {
       routes.set(route.path, route.handler); return () => routes.delete(route.path)
@@ -122,7 +138,10 @@ export async function actualTaskLoader(options: { profileId: string
   const adapter = new TaskAdapter(); ctx.llm.registerAdapter(['fixture'], adapter)
   ctx.effect(() => ctx.tools.register(defineTool({ name: 'task_fixture_effect', description: 'Perform the isolated task effect',
     parameters: {}, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    execute: () => options.body() })))
+    execute: (_args, exec) => {
+      if (options.concludeAfterTool) exec.concludeTurn()
+      return options.body()
+    } })))
   const agent = await ctx.agentLoop.create(SessionId('actual-original-task'), { provider: 'fixture', model: 'selected' }, { cwd })
   const workspace = await ctx.workspaceRegistry.create(cwd); await workspace.attachSession(agent.id)
   ctx.provide('dsBotSlarkExternalGroup', { describeLocalBotSession: ({ sessionId }: { sessionId: string }) =>
@@ -149,6 +168,7 @@ export async function actualTaskLoader(options: { profileId: string
     admission: 'recorded', max_invocations: 1, max_runtime_ms: 1000, expires_at: new Date(Date.now() + 1200000).toISOString() } }, signal)
   if (!execution || execution.state !== 'admitted') throw Error('missing actual admitted command')
   const answer = 'isolated result'
+  await options.configureRuntimeEntryHost?.(ctx)
   await controller.receiveCollaborationDelivery({ namespace_id: root.namespace_id, projection: { delivery_id: 'actual-delivery',
     invocation_id: 'actual-invocation', plan_id: 'plan-1', task_id: 'task-1', task_revision: '1', source_locator: { workspace_id: source.workspace_id, session_id: source.session_id,
       source_message_id: source.source_message_id, source_revision: source.source_revision },
@@ -157,9 +177,11 @@ export async function actualTaskLoader(options: { profileId: string
     target: { project_id: '212', agent_id: 'guide' }, target_display_snapshot: { project_name: 'Slark', agent_name: 'Guide' }, answer } }, signal)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address(); if (!address || typeof address === 'string') throw Error('missing loopback address')
-  const execute = async (command: unknown, owned: AbortSignal) => {
-    const response = await fetch(`http://127.0.0.1:${address.port}/internal/desktop-collaboration-analysis`, { method: 'POST',
+  const post = (command: unknown, owned: AbortSignal) =>
+    fetch(`http://127.0.0.1:${address.port}/internal/desktop-collaboration-analysis`, { method: 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(command), signal: owned })
+  const execute = async (command: unknown, owned: AbortSignal) => {
+    const response = await post(command, owned)
     if (!response.ok) throw Error('actual private request failed: ' + String(response.status))
     const value = await response.json() as { value: unknown }
     return value.value
@@ -178,5 +200,5 @@ export async function actualTaskLoader(options: { profileId: string
     consumer_step_id: randomUUID(), issued_at: new Date(Date.now() - 1000).toISOString(),
     expires_at: new Date(Date.now() + 60000).toISOString(), dispatch_granted: true }
   return { ctx, controller, agent, workspace, root, target, selection, execution, record, adapter, directory,
-    start: { ...query, action: 'consumer_start', grant }, execute }
+    start: { ...query, action: 'consumer_start', grant }, execute, post }
 }

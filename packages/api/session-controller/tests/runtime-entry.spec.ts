@@ -202,6 +202,41 @@ describe('actual original-feedback runtime writer', () => {
     expect(h.counts().materializeCount).toBe(1)
   })
 
+  it('refuses to read original metadata after cancellation or worker close', async () => {
+    const h = await harness()
+    const commandId = h.b.consumerCommandId
+    await expect(h.factory.prepare(h.agent, commandId, AbortSignal.abort())).resolves.toEqual({ kind: 'unsupported' })
+    h.factory.close()
+    await expect(h.factory.prepare(h.agent, commandId, new AbortController().signal))
+      .resolves.toEqual({ kind: 'unsupported' })
+    expect(h.counts()).toEqual({ metadataCount: 0, materializeCount: 0 })
+    expect(h.journal.count()).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
+  it('rejects a different original binding for the same committed attempt', async () => {
+    const h = await harness()
+    const original = h.journal.commitOriginalInvocationEntry(write(h.b), () => true)
+    const signal = new AbortController().signal
+    const commandId = h.b.consumerCommandId
+    await expect(h.factory.prepare(h.agent, commandId, signal)).resolves.toEqual({ kind: 'historical', witness: original })
+
+    const changedBinding = parseRuntimeEntryBinding({ ...h.b, rootTraceId: 'c'.repeat(32) })
+    expect(changedBinding.rootTraceId).not.toBe(h.b.rootTraceId)
+    const changed = new RuntimeEntryFactory({ ...h.options, async readOriginalMetadata(...args) {
+      const metadata = await h.options.readOriginalMetadata(...args)
+      if (!metadata) throw new Error('missing original metadata fixture')
+      return { ...metadata, binding: changedBinding }
+    } })
+    onTestFinished(() => changed.close())
+
+    await expect(changed.prepare(h.agent, commandId, signal)).rejects.toThrow('runtime_entry_original_conflict')
+    expect(h.journal.count()).toBe(1)
+    expect(h.journal.byAttempt(h.b.consumerAttemptId)).toEqual(original)
+    expect(h.counts().materializeCount).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
   it('unknown/restricted/import-derived metadata and body getter dependence never create a native receipt', async () => {
     const h = await harness()
     for (const sourceKind of ['unknown', 'restricted', 'live_reference'] as const) {

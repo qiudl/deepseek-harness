@@ -1,11 +1,17 @@
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import {
+  encodeHostProjectMemoryHostAck, encodeHostProjectMemorySourceProof, hostProjectMemoryCommandDigest,
+  hostProjectMemoryDirectiveDigest, parseHostCollaborationAnalysisCommand, parseHostOperationOriginObservation,
+  parseHostProjectMemoryDirective, parseHostProjectMemoryFinalizeResult, parseHostProjectMemoryHostAck, parseHostProjectMemoryRequest,
+  parseHostProjectMemorySourceProof,
   encodeHostInspectSignaturePayload, parseRecoveryDescriptor, parseRecoveryDescribeInput, parseRecoveryValidateInput,
   type HostControlCapability,
   type HostControlErrorCode,
   type HostControlFrame,
   type HostInspectRequest,
   type HostInspectResult,
+  type HostProjectMemoryOperation,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -132,6 +138,171 @@ const inventory = {
   required_max_records: 8,
   required_max_bytes: 4_096,
 }
+
+describe('Unix Host collaboration authority', () => {
+  const collaborationCapabilities = [...allCapabilities, 'profile.collaboration_analysis'].sort() as HostControlCapability[]
+
+  it('requires the separately advertised authority for native execution and both origin purposes', async () => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      '../../control-protocol/tests/fixtures/project-operation-origin-v1.json', import.meta.url,
+    ), 'utf8')) as { observation: unknown }
+    const origin = parseHostOperationOriginObservation(fixture.observation)
+    const source = origin.binding.source
+    const query = {
+      target: {
+        namespace_id: origin.binding.namespaceId, command_id: origin.binding.rootCommandId,
+        workspace_id: source.workspaceId, session_id: source.sessionId,
+        source_message_id: source.sourceMessageId, source_revision: source.sourceRevision,
+      },
+      selection: {
+        plan_id: 'plan', expected_plan_revision: '1', candidate_digest: digest, task_id: 'task',
+        task_revision: '1', task_digest: origin.binding.resultDigest, expected_scope_version: '0',
+      },
+      delivery_id: origin.binding.deliveryId,
+    }
+    const account = { ...binding, issuer: 'https://accounts.dsh.colorbuyai.com', subject: 'person' }
+    const respond = vi.fn((frame: HostControlFrame) => result(frame, {
+      kind: 'root_operation_origin', record: { purpose: 'runtime_entry_observe', observation: null },
+    }))
+    const legacy = await makeClient(respond, [...collaborationCapabilities,
+      'profile.root_execution_journal', 'profile.project_operation_origin'].sort() as HostControlCapability[])
+    const native = await makeClient(respond, [...collaborationCapabilities,
+      'profile.runtime_entry', 'profile.root_execution_journal'].sort() as HostControlCapability[])
+    try {
+      const read = parseHostCollaborationAnalysisCommand({
+        action: 'root_execution_journal', purpose: 'runtime_entry', operation: { action: 'read', ...query },
+      })
+      const observe = parseHostCollaborationAnalysisCommand({
+        action: 'root_operation_origin', operation: { purpose: 'runtime_entry_observe', ...query },
+      })
+      const legacyRead = parseHostCollaborationAnalysisCommand({
+        action: 'root_operation_origin', operation: {
+          action: 'read', ...query, request_id: origin.requestId, nonce: origin.nonce, after_result_seq: null,
+        },
+      })
+      await expect(legacy.client.collaborationAnalysis({ ...account, command: read }))
+        .rejects.toMatchObject({ code: 'upgrade_required' })
+      await expect(legacy.client.collaborationAnalysis({ ...account, command: observe }))
+        .rejects.toMatchObject({ code: 'upgrade_required' })
+      await expect(native.client.collaborationAnalysis({ ...account, command: legacyRead }))
+        .rejects.toMatchObject({ code: 'upgrade_required' })
+      expect(respond).not.toHaveBeenCalled()
+
+      await expect(native.client.collaborationAnalysis({ ...account, command: observe })).resolves.toEqual({
+        kind: 'root_operation_origin', record: { purpose: 'runtime_entry_observe', observation: null },
+      })
+      expect(respond).toHaveBeenCalledTimes(1)
+      expect(respond.mock.calls[0]?.[0]).toMatchObject({
+        method: 'profile.collaboration_analysis', params: { command: observe },
+      })
+    } finally {
+      legacy.client.close()
+      native.client.close()
+    }
+  })
+
+  it('trusts memory proofs and saved acknowledgments only for the current peer and original operation', async () => {
+    const fixture = JSON.parse(readFileSync(new URL(
+      '../../control-protocol/tests/fixtures/project-operation-memory-v3-owner-private.json', import.meta.url,
+    ), 'utf8')) as {
+      wire: readonly { value: unknown }[]
+      commands: readonly { body: unknown }[]
+      readResults: readonly { value: unknown }[]
+      finalizeResult: unknown
+    }
+    const original = parseHostProjectMemoryDirective(fixture.wire[0]?.value)
+    const peer = { ...original.peer, installationId, publicKey, hostInstanceId, processNonce }
+    const directive = { ...original, issuedAt: 900, expiresAt: 15_000, peer }
+    const account = {
+      authorityEnvironmentId: directive.authorityEnvironmentId, accountBindingHandle: directive.accountBindingId,
+      authorityBindingVersion: directive.accountBindingVersion, issuer: directive.accountIssuer,
+      subject: directive.accountSubject,
+    }
+    const read = parseHostProjectMemoryRequest({ directive, commandBody: fixture.commands[0]?.body })
+    const makeRequest = (operation: HostProjectMemoryOperation, commandBody: unknown) => parseHostProjectMemoryRequest({
+      directive: { ...directive, operation, commandDigest: hostProjectMemoryCommandDigest(operation, commandBody) },
+      commandBody,
+    })
+    const stage = makeRequest('apply', fixture.commands[6]?.body)
+    const finalize = makeRequest('apply', fixture.commands[7]?.body)
+    const receipt = makeRequest('receipt', fixture.commands[8]?.body)
+    const proof = {
+      ...parseHostProjectMemorySourceProof(fixture.wire[1]?.value),
+      issuer: account.issuer, keyId: installationId, issuedAt: 950,
+      readDirectiveDigest: hostProjectMemoryDirectiveDigest(read.directive),
+    }
+    const readReply = (claims: object, signingKey = keys.privateKey) => {
+      const unsigned = { ...proof, ...claims }
+      return {
+        status: 'ok', operation: 'prepare_snapshot', result: fixture.readResults[0]?.value, projectionProof: null,
+        sourceProof: { ...unsigned, signature: sign(null, Buffer.from(encodeHostProjectMemorySourceProof(unsigned)),
+          signingKey).toString('base64url') },
+      }
+    }
+    const ack = { ...parseHostProjectMemoryHostAck(fixture.wire[3]?.value), issuer: account.issuer, keyId: installationId, peer }
+    const signedAck = (claims: object) => {
+      const unsigned = { ...ack, ...claims }
+      return { ...unsigned, signature: sign(null, Buffer.from(encodeHostProjectMemoryHostAck(unsigned)),
+        keys.privateKey).toString('base64url') }
+    }
+    const receiptReply = (claims: object) => ({
+      status: 'found', effectiveState: 'staged', cloudMaterialReceipt: null, hostApplyAck: signedAck(claims),
+    })
+    let reply: object = {}
+    const respond = vi.fn((frame: HostControlFrame) => result(frame, reply))
+    const { client } = await makeClient(respond, collaborationCapabilities)
+    const accept = async (request: typeof read, record: object) => {
+      reply = { kind: 'project_operation_memory', record }
+      await expect(client.operateProjectOperationMemory({ ...account, request })).resolves.toEqual(record)
+    }
+    const reject = async (request: typeof read, record: object, code: HostControlErrorCode) => {
+      reply = { kind: 'project_operation_memory', record }
+      await expect(client.operateProjectOperationMemory({ ...account, request })).rejects.toMatchObject({ code })
+    }
+    try {
+      await expect(client.operateProjectOperationMemory({ ...account, subject: randomUUID(), request: read }))
+        .rejects.toMatchObject({ code: 'profile_mismatch' })
+      const otherPeer = parseHostProjectMemoryRequest({ ...read, directive: {
+        ...read.directive, peer: { ...peer, installationId: randomUUID() },
+      } })
+      await expect(client.operateProjectOperationMemory({ ...account, request: otherPeer }))
+        .rejects.toMatchObject({ code: 'profile_mismatch' })
+      expect(respond).not.toHaveBeenCalled()
+
+      await accept(read, readReply({}))
+      await reject(read, readReply({ expiresAt: 1_000 }), 'unauthorized')
+      await reject(read, readReply({ issuedAt: 1_001 }), 'unauthorized')
+      await reject(read, readReply({ readDirectiveDigest: digest }), 'unauthorized')
+      await reject(read, readReply({}, generateKeyPairSync('ed25519').privateKey), 'unauthorized')
+      const failure = { status: 'error', code: 'scope_changed', retryable: false, requestId: directive.requestId }
+      await accept(read, failure)
+      await reject(read, { ...failure, requestId: randomUUID() }, 'unavailable')
+
+      await accept(stage, signedAck({}))
+      await reject(stage, signedAck({ checkpoint: { ...ack.checkpoint, sequence: '1' } }), 'unauthorized')
+      await reject(stage, signedAck({ sourceProofDigest: digest }), 'unauthorized')
+      const activation = parseHostProjectMemoryFinalizeResult(fixture.finalizeResult)
+      await accept(finalize, activation)
+      await reject(finalize, { ...activation, status: 'reconciliation_only', activatedAt: null }, 'unavailable')
+      await reject(finalize, { ...activation, checkpoint: { ...activation.checkpoint, sequence: '1' } }, 'unavailable')
+      await reject(stage, activation, 'unavailable')
+      await reject(finalize, signedAck({}), 'unavailable')
+
+      await accept(receipt, receiptReply({}))
+      await accept(receipt, { status: 'missing' })
+      await reject(receipt, receiptReply({ deliveryId: randomUUID() }), 'unauthorized')
+      await reject(receipt, receiptReply({ batchDigest: digest }), 'unauthorized')
+      await reject(receipt, readReply({}), 'unavailable')
+      await reject(read, receiptReply({}), 'unavailable')
+      await reject(read, receiptReply({}).hostApplyAck, 'unavailable')
+      reply = { kind: 'root_operation_origin', record: { purpose: 'runtime_entry_observe', observation: null } }
+      await expect(client.operateProjectOperationMemory({ ...account, request: read }))
+        .rejects.toMatchObject({ code: 'unavailable' })
+    } finally {
+      client.close()
+    }
+  })
+})
 
 describe('Unix Host client protocol projections', () => {
   it('requires Slark federation support before sending its token and current identity', async () => {

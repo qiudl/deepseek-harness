@@ -948,6 +948,14 @@ it('returns unavailable over private HTTP when the Profile has no planning owner
   expect(h.calls()).toBe(0)
 })
 
+it('rejects private metadata commands when their Profile services are unavailable', async () => {
+  const h = await harness()
+  await expect(h.owner.coordinateTask({}, signal())).rejects.toThrow('task_coordination_unavailable')
+  await expect(h.owner.rootOperationOrigin({}, signal())).rejects.toThrow('collaboration_operation_origin_unavailable')
+  await expect(h.owner.projectOperationMemory({}, signal(), false)).rejects.toThrow('project_operation_memory_unavailable')
+  expect(h.calls()).toBe(0)
+})
+
 it('lets a late valid grant finish before its own lease expires', async () => {
   const entered = Promise.withResolvers<undefined>(), finish = Promise.withResolvers<undefined>()
   const h = await harness(undefined, async () => { entered.resolve(undefined); await finish.promise })

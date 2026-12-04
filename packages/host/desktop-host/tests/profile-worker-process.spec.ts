@@ -77,7 +77,10 @@ describe('profile worker child process', () => {
           : { completed: value.result.answer.length === 131072 }
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result))
       })
-      server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture'))
+      server.listen(0, '127.0.0.1', () => {
+        process.stdout.write('Profile worker initialized\\n' +
+          'dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture\\n')
+      })
     `, { mode: 0o600 })
     const options = { nodeExecutablePath: process.execPath, dshEntrypointPath: entry,
       ...(process.platform === 'darwin' ? {} : { attestListener: (pid: number, origin: string) => {

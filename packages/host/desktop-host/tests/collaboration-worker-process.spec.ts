@@ -700,6 +700,35 @@ it.each([null, { bot_id: 'bot_1', session_id: 'session_1' }])('retains the Bot/S
   } finally { response.mockRestore(); timer.mockRestore() }
 })
 
+it('discards Bot/Session coordinates if the child stops before the parsed reply reaches the caller', async () => {
+  const coordinates = { bot_id: 'bot_1', session_id: 'session_1' }
+  const h = await harness(undefined, 'staged', groupValue, null, undefined, undefined, undefined, coordinates)
+  const resolve = h.worker.resolveBotSessionIdentity
+  if (!resolve) throw Error('missing Bot/Session reader')
+
+  const request = globalThis.fetch
+  const response = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (...args) => {
+    const reply = await request(...args)
+    const body = reply.body
+    if (!body) throw Error('missing response body')
+    const reader = body.getReader(), release = reader.releaseLock.bind(reader)
+    vi.spyOn(body, 'getReader').mockReturnValue(reader)
+    vi.spyOn(reader, 'releaseLock').mockImplementationOnce(() => {
+      release()
+      // Stop the child after the HTTP helper settles and before the identity reader resumes.
+      queueMicrotask(() => { queueMicrotask(() => { h.worker.abort() }) })
+    })
+    return reply
+  })
+  const owner = new AbortController()
+  try {
+    await expect(resolve(coordinates.bot_id, coordinates.session_id, owner.signal))
+      .rejects.toMatchObject({ code: 'unavailable' })
+    expect(owner.signal.aborted).toBe(false)
+    await h.worker.done
+  } finally { response.mockRestore() }
+})
+
 it('passes only the validated explicit task policy and newly owned worker identity through the actual child reserved environment', async () => {
   vi.stubEnv('DSH_PROFILE_TASK_COORDINATION_ENVIRONMENTS', 'untrusted ambient environment')
   vi.stubEnv('DSH_PROFILE_WORKER_ID', 'untrusted-worker')

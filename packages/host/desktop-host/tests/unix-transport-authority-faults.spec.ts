@@ -1,18 +1,26 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import type {
-  HostControlCapability,
-  HostControlFrame,
-  HostExtensionKind,
-  HostRemoteSessionCommand,
-  ProfileEnsureRequest,
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  decodeHostControlFrame, parseHostBotAttachmentSubmission, parseHostBotCapabilitiesMutationRequest,
+  parseHostBotChannelMirrorMutationRequest, parseHostBotCreateRequest, parseHostBotDeleteRequest,
+  parseHostBotDuplicateRequest, parseHostBotMemoryMutationRequest, parseHostBotRoomCreateRequest,
+  parseHostBotProvidersMutationRequest, parseHostBotRoomSubmission, parseHostBotScheduleMutationRequest,
+  parseHostBotSecretsMutationRequest, parseHostBotUpdateMutationRequest,
+  type HostControlCapability, type HostControlFrame, type HostControlRequestId,
+  type HostExtensionKind, type HostRemoteSessionCommand, type HostRemoteSessionJson,
+  type ProfileEnsureRequest, type ProfileRemoteUiReadRequest,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { DesktopHost } from '../src/desktop-host.ts'
 import type { ProfileExtensionOperations } from '../src/extension-operations.ts'
+import { acquireSingleHostLock } from '../src/single-instance.ts'
 import { HostAuthorityError } from '../src/types.ts'
 import {
   HostControlAuthority,
   UnixHostClient,
+  UnixHostServer,
   type HostClientFrameTransport,
   type MigrationExportService,
   type MigrationImportService,
@@ -38,7 +46,7 @@ const identity = {
 }
 const ready = { profileId, bindingGeneration: 2 }
 const opened = { profileId, viewLeaseId: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3168',
-  viewActivationHandle: 'activation-handle', leaseGeneration: 3, expiresAt: 20_000, runtimeGeneration: 5 }
+  viewActivationHandle: Buffer.alloc(32, 8).toString('base64url'), leaseGeneration: 3, expiresAt: 20_000, runtimeGeneration: 5 }
 const proof = { inventoryDigest: '2'.repeat(64), sourceGeneration: 'generation-1', schemaVersion: 1,
   requiredMaxRecords: 8, requiredMaxBytes: 4_096 }
 const receipt = { exportId: 'export-1', transferId: randomUUID(), transferDigest: '3'.repeat(64), schemaVersion: 1,
@@ -121,8 +129,319 @@ async function authorityClient(
 }
 
 async function localSelector(client: UnixHostClient): Promise<string> {
-  return (await client.bootstrapLocalProfile({ keyHandle: 'keychain:test', unlockMaterial: 'material' })).profileSelector
+  return (await client.bootstrapLocalProfile({ keyHandle: 'keychain:test',
+    unlockMaterial: Buffer.alloc(32, 7).toString('base64url') })).profileSelector
 }
+
+async function unixSocketClient(options: Partial<UnixHostServerOptions>): Promise<UnixHostClient> {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-bot-uds-'))
+  const uid = process.getuid!()
+  const socketPath = join(root, 'host.sock')
+  const attestPeer = async () => ({ uid, executableSignatureDigest: identity.executableSignatureDigest })
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+  const ownership = await acquireSingleHostLock({ root, pid: process.pid, uid, processNonce: identity.processNonce })
+  const now = () => 1_000
+  const server = new UnixHostServer({ socketPath, ownership, expectedUid: uid, attestPeer,
+    allowedDesktopExecutableDigests: new Set([identity.executableSignatureDigest]), identity,
+    host: fakeHost(), profilePersistenceGeneration: () => 3, now, ...options })
+  onTestFinished(async () => {
+    try { await server.close() } finally { await ownership.release() }
+  })
+  await server.start()
+  const client = await UnixHostClient.connect({ socketPath, expectedUid: uid, attestPeer, now,
+    trustedInstallationId: installationId, trustedInstallationPublicKey: publicKey,
+    trustedExecutableSignatureDigest: identity.executableSignatureDigest })
+  onTestFinished(() => { client.close() })
+  return client
+}
+
+describe.skipIf(process.platform === 'win32')('Bot authority over an actual Unix socket', () => {
+  const control = { controller_id: randomUUID(), generation: randomUUID(), epoch: 1 }
+
+  async function expectHostUpgradeRequired(options: Partial<UnixHostServerOptions>, commands: readonly HostRemoteSessionCommand[]) {
+    const { client, session } = await authorityClient(options)
+    onTestFinished(() => { client.close() })
+    const lease = await client.openLocalProfile({ profileSelector: await localSelector(client) })
+    for (const command of commands) {
+      const frame = decodeHostControlFrame(JSON.stringify({ version: 1, type: 'request', request_id: randomUUID(),
+        method: 'profile.remote_session', params: { ...clientAuthorization(client), view_lease_id: lease.viewLeaseId,
+          lease_generation: lease.leaseGeneration, runtime_generation: lease.runtimeGeneration, command },
+      }) + '\n')
+      expect(await session.handleRequest(frame)).toMatchObject({ type: 'error', error: { code: 'upgrade_required' } })
+    }
+  }
+
+  const target = { botId: 'main', sessionId: 'chat-1' }
+  const requestId = randomUUID(), otherRequestId = randomUUID()
+  const owner = { ownerBotId: target.botId, sessionId: target.sessionId, requestId }
+  const commandTarget = { command_id: randomUUID() as HostControlRequestId, session_id: target.sessionId, control }
+  const secretsPage = { entries: [], nextCursor: null }
+  const capabilityPage = { revision: 8, entries: [], nextCursor: null }
+  const scheduleReceipt = { requestId, operation: 'delete', state: 'deleted', taskId: 'schedule-1', sessionId: target.sessionId }
+  const memoryReceipt = { requestId, operation: 'forget', targetKind: 'bot', targetId: target.botId,
+    state: 'applied', reply: null, changes: [], truncated: false }
+  const updateReceipt = { requestId, target: 'bot', version: '0.2.25', state: 'pending' }
+  const createReceipt = { ownerBotId: target.botId, createRequestId: requestId, state: 'created', botId: 'research', revision: 8 }
+  const copyReceipt = { sourceBotId: target.botId, copyRequestId: requestId, state: 'created', botId: 'copy', revision: 8 }
+  const deleteReceipt = { botId: target.botId, state: 'deleted', revision: 8 }
+  const newRoom = { roomId: 'planning-room', revision: 8, displayName: 'Planning', notice: 'Review', replyMode: 'admin',
+    relayLimit: null, permissionPreset: null, permissionChoices: null, adminBotId: target.botId,
+    members: [{ botId: target.botId, displayName: 'Main' }, { botId: 'design', displayName: 'Design' }] }
+  const roomReceipt = { state: 'created', revision: 8, details: newRoom }
+
+  it.each([
+    { capability: 'profile.remote_session.bot_secrets_mutation',
+      supported: { remoteBotSecretsMutationSupported: true },
+      command: { operation: 'bot.secrets.mutate', ...commandTarget,
+        request: parseHostBotSecretsMutationRequest({ ...target, kind: 'delete', name: 'API_KEY',
+          value: null, purpose: null, scope: null }) },
+      result: secretsPage, invalid: { ...secretsPage, value: 'fixture-secret' } },
+    { capability: 'profile.remote_session.bot_capability_library_mutation',
+      supported: { remoteBotCapabilityLibraryMutationSupported: true },
+      command: { operation: 'bot.capability-library.mutate', ...commandTarget,
+        request: parseHostBotCapabilitiesMutationRequest({ ...target, kind: 'delete', name: 'research-tool',
+          expectedRevision: 7, item: null }) },
+      result: capabilityPage, invalid: { ...capabilityPage, token: 'fixture-token' } },
+    { capability: 'profile.remote_session.bot_schedule_mutation',
+      supported: { remoteBotScheduleMutationSupported: true },
+      command: { operation: 'bot.schedule.mutate', ...commandTarget,
+        request: parseHostBotScheduleMutationRequest({ ...owner, mode: 'delete',
+          taskSessionId: target.sessionId, taskId: 'schedule-1' }) },
+      result: scheduleReceipt, invalid: { ...scheduleReceipt, requestId: otherRequestId } },
+    { capability: 'profile.remote_session.bot_memory_mutation',
+      supported: { remoteBotMemoryMutationSupported: true },
+      command: { operation: 'bot.memory.mutate', ...commandTarget,
+        request: parseHostBotMemoryMutationRequest({ ...owner, mode: 'forget', targetKind: 'bot', targetId: target.botId,
+          scope: 'own', topic: null, text: 'Old fact' }) },
+      result: memoryReceipt, invalid: { ...memoryReceipt, targetId: 'another-bot' } },
+    { capability: 'profile.remote_session.bot_update_mutation',
+      supported: { remoteBotUpdateMutationSupported: true },
+      command: { operation: 'bot.update.mutate', ...commandTarget,
+        request: parseHostBotUpdateMutationRequest({ ...owner, mode: 'start', target: 'bot', version: '0.2.25' }) },
+      result: updateReceipt, invalid: { ...updateReceipt, version: '0.2.26' } },
+    { capability: 'profile.remote_session.bot_create', supported: { remoteBotCreateSupported: true },
+      command: { operation: 'bot.create', ...commandTarget,
+        request: parseHostBotCreateRequest({ ownerBotId: target.botId, sessionId: target.sessionId,
+          createRequestId: requestId, expectedRevision: 7, mode: 'create',
+          bot: { name: 'Research', color: null, avatarShape: null, avatarImage: null, model: null, effort: null, brief: '' } }) },
+      result: createReceipt, invalid: { ...createReceipt, createRequestId: otherRequestId } },
+    { capability: 'profile.remote_session.bot_duplicate', supported: { remoteBotDuplicateSupported: true },
+      command: { operation: 'bot.duplicate', ...commandTarget,
+        request: parseHostBotDuplicateRequest({ sourceBotId: target.botId, sessionId: target.sessionId,
+          copyRequestId: requestId, expectedRevision: 7, mode: 'create' }) },
+      result: copyReceipt, invalid: { ...copyReceipt, sourceBotId: 'another-bot' } },
+    { capability: 'profile.remote_session.bot_delete', supported: { remoteBotDeleteSupported: true },
+      command: { operation: 'bot.delete', ...commandTarget,
+        request: parseHostBotDeleteRequest({ ...target, expectedRevision: 7 }) },
+      result: deleteReceipt, invalid: { ...deleteReceipt, botId: 'another-bot' } },
+    { capability: 'profile.remote_session.bot_room_lifecycle', supported: { remoteBotRoomLifecycleSupported: true },
+      command: { operation: 'bot.room.create', ...commandTarget,
+        request: parseHostBotRoomCreateRequest({ ownerBotId: target.botId, sessionId: target.sessionId,
+          expectedRevision: 7, members: [target.botId, 'design'], name: newRoom.displayName, notice: newRoom.notice,
+          replyMode: newRoom.replyMode, adminBotId: newRoom.adminBotId }) },
+      result: roomReceipt, invalid: { ...roomReceipt, details: { ...newRoom, members: newRoom.members.slice(0, 1) } } },
+  ] satisfies {
+    capability: string
+    supported: Partial<UnixHostServerOptions>
+    command: HostRemoteSessionCommand
+    result: HostRemoteSessionJson
+    invalid: HostRemoteSessionJson
+  }[])('gates $command.operation and rejects mismatched responses', async ({ command, capability, supported, result, invalid }) => {
+    const execute = vi.fn(async (): Promise<HostRemoteSessionJson> => result)
+    const legacy = await unixSocketClient({ remoteSession: execute })
+    expect(legacy.inspection.capabilities).toContain('profile.remote_session')
+    expect(legacy.inspection.capabilities).not.toContain(capability)
+    const legacyLease = await legacy.openLocalProfile({ profileSelector: await localSelector(legacy) })
+    await expect(legacy.remoteSession({ ...legacyLease, command })).rejects.toMatchObject({ code: 'upgrade_required' })
+
+    await expectHostUpgradeRequired({ remoteSession: execute }, [command])
+    expect(execute).not.toHaveBeenCalled()
+
+    const active = await unixSocketClient({ remoteSession: execute, ...supported })
+    expect(active.inspection.capabilities).toContain(capability)
+    const activeLease = await active.openLocalProfile({ profileSelector: await localSelector(active) })
+    await expect(active.remoteSession({ ...activeLease, command })).resolves.toEqual(result)
+    expect(execute).toHaveBeenCalledWith(profileId, command, expect.any(AbortSignal))
+    execute.mockResolvedValueOnce(invalid)
+    await expect(active.remoteSession({ ...activeLease, command })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains plain room messaging while requiring the separate signed room attachment capability', async () => {
+    const roomId = 'room-1'
+    const files = [{ kind: 'image', receiptId: randomUUID(), attachmentId: `sha256:${'a'.repeat(64)}` }]
+    const textRequest = parseHostBotRoomSubmission({ roomId, submissionId: randomUUID(), text: 'Plan' })
+    const request = parseHostBotRoomSubmission({ roomId, submissionId: randomUUID(), text: '', files })
+    const textSend = { operation: 'bot.room.send', command_id: randomUUID() as HostControlRequestId,
+      session_id: roomId, control, request: textRequest } satisfies HostRemoteSessionCommand
+    const fileSend = { operation: 'bot.room.send', command_id: randomUUID() as HostControlRequestId,
+      session_id: roomId, control, request } satisfies HostRemoteSessionCommand
+    const fileRead = { operation: 'bot.room.receipt', command_id: randomUUID() as HostControlRequestId,
+      request } satisfies HostRemoteSessionCommand
+    const result = { roomId, submissionId: request.submissionId, state: 'accepted' }
+    const execute = vi.fn(async (): Promise<HostRemoteSessionJson> => result)
+    const options = { remoteSession: execute, remoteBotRoomSupported: true }
+    const legacy = await unixSocketClient(options)
+    const legacyLease = await legacy.openLocalProfile({ profileSelector: await localSelector(legacy) })
+    expect(legacy.inspection.capabilities).toContain('profile.remote_session.bot_room')
+    expect(legacy.inspection.capabilities).not.toContain('profile.remote_session.bot_room_attachment')
+    const textResult = { ...result, submissionId: textRequest.submissionId }
+    execute.mockResolvedValueOnce(textResult)
+    await expect(legacy.remoteSession({ ...legacyLease, command: textSend })).resolves.toEqual(textResult)
+    for (const command of [fileSend, fileRead]) {
+      await expect(legacy.remoteSession({ ...legacyLease, command })).rejects.toMatchObject({ code: 'upgrade_required' })
+    }
+    await expectHostUpgradeRequired(options, [fileSend, fileRead])
+    expect(execute).toHaveBeenCalledTimes(1)
+
+    const active = await unixSocketClient({ ...options, remoteBotRoomAttachmentSupported: true })
+    expect(active.inspection.capabilities).toContain('profile.remote_session.bot_room_attachment')
+    const activeLease = await active.openLocalProfile({ profileSelector: await localSelector(active) })
+    await expect(active.remoteSession({ ...activeLease, command: fileSend })).resolves.toEqual(result)
+    await expect(active.remoteSession({ ...activeLease, command: fileRead })).resolves.toEqual(result)
+    execute.mockResolvedValueOnce({ ...result, roomId: 'another-room' })
+    await expect(active.remoteSession({ ...activeLease, command: fileRead })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(execute).toHaveBeenCalledTimes(4)
+  })
+
+  const avatarArgs = { botId: target.botId, offset: 0 }
+  const avatarChunk = 'data:image/png;base64,AA=='
+  const avatar = { ...avatarArgs, totalBytes: avatarChunk.length,
+    sha256: createHash('sha256').update(avatarChunk).digest('hex'), chunk: avatarChunk, hasMore: false }
+  const attachment = Buffer.from('report')
+  const attachmentSha = createHash('sha256').update(attachment).digest('hex')
+  const attachmentId = `sha256:${attachmentSha}`
+  const previewArgs = { ...target, eventSeq: 7, attachmentId, offset: 0 }
+  const preview = { ...previewArgs, name: 'report.txt', total: attachment.length,
+    sha256: attachmentSha, chunk: attachment.toString(), hasMore: false, whole: true }
+  const downloadArgs = { transferId: randomUUID(), offset: 0 }
+  const download = { transferId: downloadArgs.transferId, attachmentId, name: 'report.txt', bytes: attachment.length }
+  const downloadChunk = { ...downloadArgs, bytes: attachment.length, chunk: attachment.toString('base64'), hasMore: false }
+  const folderArgs = { botId: target.botId, path: null }
+  const folders = { botId: target.botId, kind: 'places', team: '/team', canBrowse: true, folders: [], truncated: false }
+  const feedback = Buffer.from('x'.repeat(48_000) + 'tail')
+  const feedbackArgs = { offset: 48_000, digest: createHash('sha256').update(feedback).digest('hex') }
+  const feedbackPage = { digest: feedbackArgs.digest, total: feedback.length,
+    chunk: feedback.subarray(feedbackArgs.offset).toString('base64'), nextOffset: null }
+
+  it.each([
+    { endpoint: 'bot/avatar', capability: 'profile.remote_ui_read.bot_avatar',
+      supported: { remoteUiBotAvatarSupported: true }, args: avatarArgs,
+      result: avatar, invalid: { ...avatar, botId: 'another-bot' } },
+    { endpoint: 'bot/attachment-preview', capability: 'profile.remote_ui_read.bot_attachment_preview',
+      supported: { remoteUiBotAttachmentPreviewSupported: true }, args: previewArgs,
+      result: preview, invalid: { ...preview, eventSeq: 8 } },
+    { endpoint: 'bot/attachment-download-open', capability: 'profile.remote_ui_read.bot_attachment_download',
+      supported: { remoteUiBotAttachmentDownloadSupported: true }, args: { roomId: 'planning-room', lineSeq: 4, attachmentId },
+      result: download, invalid: { ...download, attachmentId: `sha256:${'b'.repeat(64)}` } },
+    { endpoint: 'bot/attachment-download-read', capability: 'profile.remote_ui_read.bot_attachment_download',
+      supported: { remoteUiBotAttachmentDownloadSupported: true }, args: downloadArgs,
+      result: downloadChunk, invalid: { ...downloadChunk, transferId: randomUUID() } },
+    { endpoint: 'bot/secrets', capability: 'profile.remote_ui_read.bot_secrets',
+      supported: { remoteUiBotSecretsSupported: true }, args: { after: '', limit: 50 },
+      result: secretsPage, invalid: { ...secretsPage, value: 'fixture-secret' } },
+    { endpoint: 'bot/capability-library', capability: 'profile.remote_ui_read.bot_capability_library',
+      supported: { remoteUiBotCapabilityLibrarySupported: true }, args: { after: '', limit: 20 },
+      result: capabilityPage, invalid: { ...capabilityPage, nextCursor: 'another-page' } },
+    { endpoint: 'bot/folders', capability: 'profile.remote_ui_read.bot_folders',
+      supported: { remoteUiBotFoldersSupported: true }, args: folderArgs,
+      result: folders, invalid: { ...folders, botId: 'another-bot' } },
+    { endpoint: 'bot/feedback-log', capability: 'profile.remote_ui_read.bot_feedback',
+      supported: { remoteUiBotFeedbackSupported: true }, args: feedbackArgs,
+      result: feedbackPage, invalid: { ...feedbackPage, digest: 'f'.repeat(64) } },
+  ] satisfies {
+    endpoint: ProfileRemoteUiReadRequest['params']['endpoint']
+    capability: string
+    supported: Partial<UnixHostServerOptions>
+    args: HostRemoteSessionJson
+    result: HostRemoteSessionJson
+    invalid: HostRemoteSessionJson
+  }[])('gates $endpoint and checks its read response', async ({ endpoint, capability, supported, args, result, invalid }) => {
+    const execute = vi.fn(async (): Promise<HostRemoteSessionJson> => result)
+    const payload = { args }
+    const legacy = await unixSocketClient({ remoteUiRead: execute })
+    expect(legacy.inspection.capabilities).toContain('profile.remote_ui_read')
+    expect(legacy.inspection.capabilities).not.toContain(capability)
+    const legacyLease = await legacy.openLocalProfile({ profileSelector: await localSelector(legacy) })
+    await expect(legacy.remoteUiRead({ ...legacyLease, endpoint, payload })).rejects.toMatchObject({ code: 'upgrade_required' })
+
+    const { client, session } = await authorityClient({ remoteUiRead: execute })
+    onTestFinished(() => { client.close() })
+    const lease = await client.openLocalProfile({ profileSelector: await localSelector(client) })
+    const frame = decodeHostControlFrame(JSON.stringify({ version: 1, type: 'request', request_id: randomUUID(),
+      method: 'profile.remote_ui_read', params: { ...clientAuthorization(client), view_lease_id: lease.viewLeaseId,
+        lease_generation: lease.leaseGeneration, runtime_generation: lease.runtimeGeneration, endpoint, payload },
+    }) + '\n')
+    expect(await session.handleRequest(frame)).toMatchObject({ type: 'error', error: { code: 'upgrade_required' } })
+    expect(execute).not.toHaveBeenCalled()
+
+    const enabled = await unixSocketClient({ remoteUiRead: execute, ...supported })
+    expect(enabled.inspection.capabilities).toContain(capability)
+    const activeLease = await enabled.openLocalProfile({ profileSelector: await localSelector(enabled) })
+    const read = { ...activeLease, endpoint, payload }
+    await expect(enabled.remoteUiRead(read)).resolves.toEqual(result)
+    expect(execute).toHaveBeenCalledWith(profileId, endpoint, payload, expect.any(AbortSignal))
+    execute.mockResolvedValueOnce(invalid)
+    await expect(enabled.remoteUiRead(read)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires a signed Channel mirror capability and rechecks the Profile before releasing the receipt', async () => {
+    const roomId = 'session-11111111-1111-4111-8111-111111111111'
+    const request = parseHostBotChannelMirrorMutationRequest({ kind: 'finish', roomId, requestId: randomUUID() })
+    const command = { operation: 'bot.channel-mirror.mutate', command_id: randomUUID() as HostControlRequestId,
+      session_id: roomId, control, request } satisfies HostRemoteSessionCommand
+    const result = { kind: request.kind, roomId, requestId: request.requestId, state: 'active' }
+    const execute = vi.fn(async (): Promise<typeof result> => result)
+    const old = await unixSocketClient({ remoteSession: execute })
+    expect(old.inspection.capabilities).toContain('profile.remote_session')
+    await expect(old.remoteSession({ ...opened, command })).rejects.toMatchObject({ code: 'upgrade_required' })
+    expect(execute).not.toHaveBeenCalled()
+
+    const host = fakeHost()
+    const client = await unixSocketClient({ host, remoteSession: execute, remoteBotChannelMirrorMutationSupported: true })
+    expect(client.inspection.capabilities).toContain('profile.remote_session.bot_channel_mirror_mutation')
+    const lease = await client.openLocalProfile({ profileSelector: await localSelector(client) })
+    await expect(client.remoteSession({ ...lease, command })).resolves.toEqual(result)
+    expect(execute).toHaveBeenCalledWith(profileId, command, expect.any(AbortSignal))
+
+    execute.mockResolvedValueOnce({ ...result, requestId: randomUUID() })
+    await expect(client.remoteSession({ ...lease, command })).rejects.toMatchObject({ code: 'unavailable' })
+    const authorize = vi.mocked(Reflect.get(host, 'authorizeExtensionView'))
+    const replacement = randomUUID() as ReturnType<DesktopHost['authorizeExtensionView']>
+    execute.mockImplementationOnce(async () => {
+      authorize.mockReturnValue(replacement)
+      return result
+    })
+    await expect(client.remoteSession({ ...lease, command })).rejects.toMatchObject({ code: 'profile_mismatch' })
+    expect(execute).toHaveBeenCalledTimes(3)
+  })
+
+  it('gates staged Bot attachment sends and receipt reads independently of chat', async () => {
+    const request = parseHostBotAttachmentSubmission({ botId: 'main', sessionId: 'chat-1',
+      submissionId: randomUUID(), receiptId: randomUUID(), kind: 'file', attachmentId: `sha256:${'a'.repeat(64)}` })
+    const send = { operation: 'bot.attachment.send', command_id: randomUUID() as HostControlRequestId,
+      session_id: request.sessionId, control, request } satisfies HostRemoteSessionCommand
+    const receipt = { operation: 'bot.attachment.receipt', command_id: randomUUID() as HostControlRequestId,
+      request } satisfies HostRemoteSessionCommand
+    const result = { botId: request.botId, sessionId: request.sessionId, submissionId: request.submissionId, state: 'accepted' }
+    const execute = vi.fn(async () => result)
+    const old = await unixSocketClient({ remoteSession: execute, remoteBotChatSupported: true })
+    for (const command of [send, receipt]) {
+      await expect(old.remoteSession({ ...opened, command })).rejects.toMatchObject({ code: 'upgrade_required' })
+    }
+    expect(execute).not.toHaveBeenCalled()
+
+    const client = await unixSocketClient({ remoteSession: execute, remoteBotAttachmentSupported: true })
+    expect(client.inspection.capabilities).toContain('profile.remote_session.bot_attachment')
+    const lease = await client.openLocalProfile({ profileSelector: await localSelector(client) })
+    await expect(client.remoteSession({ ...lease, command: send })).resolves.toEqual(result)
+    await expect(client.remoteSession({ ...lease, command: receipt })).resolves.toEqual(result)
+    execute.mockResolvedValueOnce({ ...result, submissionId: randomUUID() as typeof result.submissionId })
+    await expect(client.remoteSession({ ...lease, command: receipt })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(execute).toHaveBeenCalledTimes(3)
+  })
+})
 
 describe('Unix transport authority failures', () => {
   it('dispatches Slark expectations to its separate verifier and preserves its refusal', async () => {
@@ -436,6 +755,25 @@ describe('Unix transport authority failures', () => {
     execute.mockResolvedValueOnce({ ...result, apiKey: 'private' } as never)
     await expect(enabled.client.remoteSession({ ...opened, command })).rejects.toThrow()
     enabled.client.close()
+  })
+  it.skipIf(process.platform === 'win32')('returns only validated provider discovery through the Unix socket', async () => {
+    const model = { id: 'fixture-model', name: 'Fixture model' }
+    const result = { models: [model] }
+    const execute = vi.fn<NonNullable<UnixHostServerOptions['remoteSession']>>(async () => result)
+    const client = await unixSocketClient({ remoteSession: execute, remoteBotProvidersMutationSupported: true })
+    const request = parseHostBotProvidersMutationRequest({ botId: 'main', sessionId: 'chat-1', kind: 'discover',
+      provider: 'custom-fixture', value: { name: 'Fixture', baseURL: 'https://models.example.test/v1',
+        api: 'openai-completions', key: null, models: [] } })
+    const discover = () => client.remoteSession({ ...opened, command: {
+      operation: 'bot.providers.mutate', command_id: randomUUID() as HostControlRequestId, session_id: 'chat-1',
+      control: { controller_id: randomUUID(), generation: randomUUID(), epoch: 1 }, request,
+    } })
+    await expect(discover()).resolves.toEqual(result)
+    expect(execute).toHaveBeenLastCalledWith(profileId, expect.objectContaining({ request }), expect.any(AbortSignal))
+    execute.mockResolvedValueOnce(null)
+    await expect(discover()).resolves.toBeNull()
+    execute.mockResolvedValueOnce({ models: [model, model] })
+    await expect(discover()).rejects.toMatchObject({ code: 'unavailable' })
   })
   it('requires a separate signed capability for GitHub connector edits', async () => {
     const request = { botId: 'main', sessionId: 'chat-1', kind: 'connect',
