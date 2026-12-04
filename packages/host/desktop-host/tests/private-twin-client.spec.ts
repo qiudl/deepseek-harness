@@ -87,3 +87,16 @@ it('reads the committed role only from the current Profile', async () => {
   const legacy = fixture({ 'main-bot': { state: 'idle' } })
   await expect(legacy.channel.readMainBot(legacy.signal)).rejects.toMatchObject({ code: 'stale' })
 })
+
+it('requires the project role to match both the requested Bot and the Profile', async () => {
+  const role = { botId: 'worker', isHome: false, lastHomeAssignmentId: null }
+  const answer = { state: 'project-role', profile_id: profileId, role }
+  const f = fixture({ 'project-role': answer })
+  await expect(f.channel.readProjectRole('worker', f.signal)).resolves.toEqual(role)
+  expect(f.call).toHaveBeenCalledWith({ operation: 'project-role', botId: 'worker' }, f.signal)
+  for (const reply of [{ ...answer, profile_id: otherProfile },
+    { ...answer, role: { ...role, botId: 'chief' } }, { state: 'idle' }]) {
+    const other = fixture({ 'project-role': reply })
+    await expect(other.channel.readProjectRole('worker', other.signal)).rejects.toMatchObject({ code: 'stale' })
+  }
+})

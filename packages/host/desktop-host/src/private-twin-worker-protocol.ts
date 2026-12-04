@@ -1,5 +1,6 @@
 /** Private wire contract between the Native parent and its attested Profile worker. */
-import { parseHostPrivateTwinMainBot, type HostPrivateTwinMainBot } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole,
+  type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
 
 export const PRIVATE_TWIN_WORKER_PATH = '/internal/slark-private-twin'
 export const PRIVATE_TWIN_MAX_ANSWER_BYTES = 128 * 1024
@@ -29,12 +30,14 @@ export type PrivateTwinWorkerResult =
 export type PrivateTwinWorkerCommand =
   | { readonly operation: 'claim' }
   | { readonly operation: 'main-bot' }
+  | { readonly operation: 'project-role'; readonly botId: string }
   | { readonly operation: 'check'; readonly ticket: string }
   | { readonly operation: 'finish'; readonly ticket: string; readonly result: PrivateTwinWorkerResult }
 
 export type PrivateTwinWorkerReply =
   | { readonly request: PrivateTwinWorkerRequest | null }
   | HostPrivateTwinMainBot
+  | HostPrivateTwinProjectRole
   | { readonly current: true }
   | { readonly completed: true }
 
@@ -100,6 +103,9 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
     case 'claim': case 'main-bot':
       record(input, ['operation'])
       return { operation: input.operation }
+    case 'project-role': {
+      return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: 'project-role' }>
+    }
     case 'check':
       record(input, ['operation', 'ticket'])
       return { operation: input.operation, ticket: opaque(input.ticket) }
@@ -116,9 +122,15 @@ export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCo
   value: unknown): Extract<PrivateTwinWorkerReply, { request: unknown }>
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'main-bot' }>,
   value: unknown): HostPrivateTwinMainBot
+export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'project-role' }>,
+  value: unknown): HostPrivateTwinProjectRole
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply {
   if (command.operation === 'main-bot') return parseHostPrivateTwinMainBot(value)
+  if (command.operation === 'project-role') {
+    const role = parseHostPrivateTwinProjectRole(value)
+    return role.botId === command.botId ? role : invalid()
+  }
   if (command.operation === 'check') {
     if (record(value, ['current']).current !== true) return invalid()
     return { current: true }

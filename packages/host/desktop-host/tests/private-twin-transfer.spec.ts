@@ -106,3 +106,15 @@ it('preserves the invocation lease and rechecks account ownership for a main Bot
   await expect(transfer.execute({ operation: 'main-bot' }, owner))
     .rejects.toMatchObject({ code: 'stale' })
 })
+
+it('keeps a claimed invocation while reading a project role and rejects a swapped Bot', async () => {
+  const { transfer, owner, operate } = fixture()
+  const role = { botId: 'bot', isHome: false, lastHomeAssignmentId: null }
+  const command = { operation: 'project-role', botId: 'bot' } as const
+  await transfer.execute(claim, owner)
+  operate.mockResolvedValueOnce(role)
+  await expect(transfer.execute(command, owner)).resolves.toEqual({ state: 'project-role', profile_id: originalProfile, role })
+  operate.mockResolvedValueOnce({ ...role, botId: 'chief' })
+  await expect(transfer.execute(command, owner)).rejects.toThrow('invalid_private_twin_worker_frame')
+  await expect(transfer.execute(check, owner)).resolves.toEqual({ state: 'current', ticket })
+})

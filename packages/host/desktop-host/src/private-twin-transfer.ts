@@ -52,15 +52,17 @@ export class PrivateTwinTransfer {
     try {
       if (this.lease?.key === authority.key && this.lease.profile !== profile) this.clear()
       if (command.operation === 'claim') return await this.claim(authority, profile)
-      if (command.operation === 'main-bot') {
+      if (command.operation === 'main-bot' || command.operation === 'project-role') {
         const signal = AbortSignal.any([authority.signal, this.connection, AbortSignal.timeout(6000)])
         const receiver = authority.capture(profile)
         receiver.assertCurrent()
-        const bot = parsePrivateTwinWorkerReply(command, await receiver.operate(command, signal))
+        const response = await receiver.operate(command, signal)
         signal.throwIfAborted()
         if (authority.authorize() !== profile) return stale()
         receiver.assertCurrent()
-        return { state: 'main-bot', profile_id: profile, bot }
+        return command.operation === 'main-bot'
+          ? { state: 'main-bot', profile_id: profile, bot: parsePrivateTwinWorkerReply(command, response) }
+          : { state: 'project-role', profile_id: profile, role: parsePrivateTwinWorkerReply(command, response) }
       }
       const lease = this.lease
       if (!lease || lease.ticket !== command.ticket || lease.key !== authority.key) return stale()

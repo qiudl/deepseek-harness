@@ -15,6 +15,7 @@ interface PrivateTwinTransfer {
 export type HostPrivateTwinCommand =
   | { readonly operation: 'claim' }
   | { readonly operation: 'main-bot' }
+  | { readonly operation: 'project-role'; readonly botId: string }
   | { readonly operation: 'check'; readonly ticket: string }
   | { readonly operation: 'read'; readonly ticket: string; readonly offset: number }
   | ({ readonly operation: 'finish'; readonly offset: number; readonly bytes: string } & PrivateTwinTransfer)
@@ -26,10 +27,18 @@ export type HostPrivateTwinMainBot = Readonly<{
   sessionId: string
 }>
 
+/** Project binding proof for one Bot, scoped to its committed home assignments. */
+export type HostPrivateTwinProjectRole = Readonly<{
+  botId: string
+  isHome: boolean
+  lastHomeAssignmentId: string | null
+}>
+
 /** Host returns a ticket state, claim metadata, or one request fragment. */
 export type HostPrivateTwinResult =
   | { readonly state: 'idle' }
   | { readonly state: 'main-bot'; readonly profile_id: string; readonly bot: HostPrivateTwinMainBot }
+  | { readonly state: 'project-role'; readonly profile_id: string; readonly role: HostPrivateTwinProjectRole }
   | ({ readonly state: 'claimed'; readonly profile_id: string } & PrivateTwinTransfer)
   | { readonly state: 'current'; readonly ticket: string }
   | { readonly state: 'chunk'; readonly ticket: string; readonly offset: number; readonly bytes: string }
@@ -39,6 +48,12 @@ export type HostPrivateTwinResult =
 const profileIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 
 const invalid = (): never => { throw Error('invalid_host_private_twin_frame') }
+const homeAssignmentPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+
+function parseBotId(value: unknown): string {
+  if (typeof value !== 'string' || /^[A-Za-z0-9_-]{1,200}$/u.exec(value)?.[0] !== value) return invalid()
+  return value
+}
 
 function record(value: unknown, fields?: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return invalid()
@@ -85,6 +100,9 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
     case 'claim': case 'main-bot':
       record(row, ['operation'])
       return { operation }
+    case 'project-role':
+      record(row, ['operation', 'botId'])
+      return { operation, botId: parseBotId(row.botId) }
     case 'check':
       record(row, ['operation', 'ticket'])
       return { operation, ticket: ticket(row.ticket) }
@@ -109,11 +127,24 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
  */
 export function parseHostPrivateTwinMainBot(value: unknown): HostPrivateTwinMainBot {
   const row = record(value, ['revision', 'botId', 'sessionId'])
-  const { botId, sessionId } = row
-  if (typeof botId !== 'string' || /^[A-Za-z0-9_-]{1,200}$/u.exec(botId)?.[0] !== botId ||
-      typeof sessionId !== 'string' || /^[!-~]{1,256}$/u.exec(sessionId)?.[0] !== sessionId ||
+  const botId = parseBotId(row.botId)
+  const { sessionId } = row
+  if (typeof sessionId !== 'string' || /^[!-~]{1,256}$/u.exec(sessionId)?.[0] !== sessionId ||
       /[/\\]/u.test(sessionId) || sessionId === '.' || sessionId === '..') return invalid()
   return { revision: bounded(row.revision, 1, Number.MAX_SAFE_INTEGER), botId, sessionId }
+}
+
+/** Validate the committed project role returned by a Profile worker.
+ * @param value - Untrusted worker or Host response.
+ * @returns The owner's Bot role and opaque last home assignment.
+ */
+export function parseHostPrivateTwinProjectRole(value: unknown): HostPrivateTwinProjectRole {
+  const row = record(value, ['botId', 'isHome', 'lastHomeAssignmentId'])
+  const { isHome, lastHomeAssignmentId } = row
+  if (typeof isHome !== 'boolean' || (lastHomeAssignmentId !== null &&
+      (typeof lastHomeAssignmentId !== 'string' || homeAssignmentPattern.exec(lastHomeAssignmentId)?.[0] !== lastHomeAssignmentId)))
+    return invalid()
+  return { botId: parseBotId(row.botId), isHome, lastHomeAssignmentId }
 }
 
 /**
@@ -134,6 +165,13 @@ export function parseHostPrivateTwinResult(value: unknown): HostPrivateTwinResul
       if (typeof profile_id !== 'string' || profileIdPattern.exec(profile_id)?.[0] !== profile_id)
         return invalid()
       return { state, profile_id, bot: parseHostPrivateTwinMainBot(row.bot) }
+    }
+    case 'project-role': {
+      record(row, ['state', 'profile_id', 'role'])
+      const { profile_id } = row
+      if (typeof profile_id !== 'string' || profileIdPattern.exec(profile_id)?.[0] !== profile_id)
+        return invalid()
+      return { state, profile_id, role: parseHostPrivateTwinProjectRole(row.role) }
     }
     case 'claimed': {
       record(row, ['state', 'ticket', 'total_bytes', 'digest', 'profile_id'])
