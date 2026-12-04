@@ -8,6 +8,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   RuntimeEntryJournal,
   readRuntimeEntryFrontier,
+  type RuntimeEntryWitness,
 } from '../../../api/session-controller/src/runtime-entry-journal.ts'
 import { twinBindingFixture } from '../../control-protocol/tests/twin-binding-fixture.ts'
 import {
@@ -19,13 +20,21 @@ import {
   parseHostProjectMemorySourceProof,
   parseHostProjectMemoryCommand,
   parseHostProjectMemoryReceipt,
+  parseRuntimeEntryAttribution,
+  parseRuntimeEntryBinding,
+  parseRuntimeEntryObservation,
   encodeHostTwinBindingAck,
   encodeHostProjectMemorySourceProof,
   encodeHostProjectMemoryReceipt,
+  encodeRuntimeEntryAttribution,
+  encodeRuntimeEntryObservation,
   hostProjectMemoryReadResultDigest,
   hostProjectMemorySourceProofDigest,
   hostProjectMemoryBatchDigest,
   hostProjectMemoryHostAckDigest,
+  hostProjectMemoryDirectiveDigest,
+  runtimeEntryObservationDigest,
+  runtimeEntryReceiptDigest,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import type {
   HostProjectMemoryDirective,
@@ -154,7 +163,7 @@ async function fixture() {
       scopeDigest: d.scope.scopeDigest,
       recipientDigest: '80ce40ba2ad4aae38a29d21e21fe0229e87ae35b2cbd6f20b886f9b98ec6b198',
     })
-  const preparePage = (events: readonly HostProjectOperationEvent[] = []) => {
+  const preparePage = (events: readonly HostProjectOperationEvent[] = [], readDirectiveDigest?: string) => {
     const result = parseHostProjectMemoryReadResult('delta_page', {
       events,
       scannedThroughSequence: '1',
@@ -171,6 +180,7 @@ async function fixture() {
       operation: 'delta_page',
       journalEpoch: anchor.journalEpoch,
       snapshotId: null,
+      ...(readDirectiveDigest === undefined ? {} : { readDirectiveDigest }),
       resultDigest: hostProjectMemoryReadResultDigest('delta_page', result),
     })
     const proof = parseHostProjectMemorySourceProof({
@@ -263,9 +273,40 @@ async function fixture() {
     preparePage,
     page,
     receiptFor,
+    runtime,
+    cloud,
     base,
     policy,
   }
+}
+
+function nativeEvent(d: HostProjectMemoryDirective, entryId: string, invocationRef: string) {
+  return createHostProjectOperationEvent({
+    originSide: 'dsh',
+    originActorRef: d.scope.sourceRef.actorRef,
+    sourceEventId: 'dsh-runtime-entry:' + entryId,
+    sourceRevision: '1',
+    sourceSequence: '1',
+    projectId: d.scope.projectId,
+    occurredAt: 1000,
+    kind: 'operation',
+    taskRef: null,
+    stepRef: null,
+    invocationRef,
+    evidenceRef: 'runtime-entry:' + entryId,
+    sourcePolicy: 'owner_native_operation_fact_v1',
+    sourceLocator: null,
+    materialDependencies: [],
+    content: {
+      goalSummary: 'Handle original invocation feedback.',
+      operationSummary: 'Start handling feedback in the DSH Bot runtime.', // Legacy protocol bytes.
+      outcome: 'succeeded',
+      resultSummary: 'Runtime entry for the original invocation feedback was durably recorded.',
+      failureCode: null,
+      unfinishedRefs: [],
+      verification: 'observed_receipt',
+    },
+  })
 }
 
 function liveReference(d: HostProjectMemoryDirective, materialDependencies: readonly unknown[] = []) {
@@ -612,36 +653,92 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
     const f = await fixture()
     f.capture()
     f.acknowledge()
-    const entryId = randomUUID(),
-      before = f.database.usage()
-    const event = createHostProjectOperationEvent({
-      originSide: 'dsh',
-      originActorRef: f.d.scope.sourceRef.actorRef,
-      sourceEventId: 'dsh-runtime-entry:' + entryId,
-      sourceRevision: '1',
-      sourceSequence: '1',
-      projectId: f.d.scope.projectId,
-      occurredAt: 1000,
-      kind: 'operation',
-      taskRef: null,
-      stepRef: null,
-      invocationRef: 'original-invocation',
-      evidenceRef: 'runtime-entry:' + entryId,
-      sourcePolicy: 'owner_native_operation_fact_v1',
-      sourceLocator: null,
-      materialDependencies: [],
-      content: {
-        goalSummary: 'Handle original invocation feedback.',
-        operationSummary: 'Start handling feedback in the DSH Bot runtime.', // Legacy protocol bytes.
-        outcome: 'succeeded',
-        resultSummary: 'Runtime entry for the original invocation feedback was durably recorded.',
-        failureCode: null,
-        unfinishedRefs: [],
-        verification: 'observed_receipt',
-      },
-    })
+    const before = f.database.usage()
+    const event = nativeEvent(f.d, randomUUID(), 'original-invocation')
     expect(() => f.page([event])).toThrow()
     expect(f.database.usage()).toEqual(before)
     expect(f.source.committedCheckpoint(f.d, f.checkpoint('0')).sequence).toBe('0')
+  })
+
+  it('publishes only the exact qualified entry and accepts its signed retained disposition', async () => {
+    const f = await fixture(), cut = f.capture(), original = f.acknowledge()
+    const codec = JSON.parse(readFileSync(new URL(
+      '../../control-protocol/tests/fixtures/project-operation-runtime-entry-v1.json', import.meta.url,
+    ), 'utf8')).values
+    const d = parseHostProjectMemoryDirective({ ...f.d, operation: 'delta_page' })
+    const binding = parseRuntimeEntryBinding({
+      ...codec.binding, authorityEnvironmentId: d.authorityEnvironmentId, ownerUserId: d.ownerUserId,
+      hostProfileId: d.scope.sourceRef.hostProfileId, botId: d.scope.sourceRef.botRootId,
+      grantIssuedAt: 900, grantExpiresAt: 4000,
+    })
+    const digest = 'a'.repeat(64)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    let written: RuntimeEntryWitness
+    try {
+      written = f.runtime.commitOriginalInvocationEntry({
+        ...codec.receipt, binding,
+        manifestInputs: {
+          originalAuthorityDigest: digest, accountAuthorityDigest: digest,
+          sessionAuthorityDigest: digest, compositionAuthorityDigest: digest, registryGeneration: '1',
+        },
+      }, () => true)
+    } finally {
+      clock.mockRestore()
+    }
+    const { receipt, readbackDigest } = written
+    const event = nativeEvent(d, receipt.entryId, binding.invocationId)
+    const sourceEventMapping = {
+      ...codec.sourceEventMapping, journalId: 'dsh-project-operation:' + f.anchor.journalEpoch,
+      journalEpoch: f.anchor.journalEpoch, providerId: d.scope.sourceRef.providerId,
+      providerVersion: d.scope.sourceRef.providerVersion, sourceEventId: event.sourceEventId,
+      sourceSequence: event.sourceSequence, payloadDigest: event.payloadDigest, entryId: receipt.entryId,
+      entryReceiptDigest: runtimeEntryReceiptDigest(receipt), manifestDigest: receipt.manifestDigest,
+    }
+    const account = {
+      authorityEnvironmentId: d.authorityEnvironmentId, accountIssuer: d.accountIssuer,
+      accountSubject: d.accountSubject, accountBindingId: d.accountBindingId,
+      accountBindingVersion: d.accountBindingVersion, hostProfileId: binding.hostProfileId, botId: binding.botId,
+    }
+    const observed = parseRuntimeEntryObservation({
+      ...codec.observation, ...account, issuer: d.accountIssuer, keyId: f.base.installationId,
+      peer: d.peer, issuedAt: 1100, expiresAt: 4000, receipt, sourceEventMapping,
+      readbackDigest,
+    })
+    const observation = { ...observed, signature: f.signer(Buffer.from(encodeRuntimeEntryObservation(observed))) }
+    const originalClaim = parseRuntimeEntryAttribution({
+      ...codec.attribution, ...account, issuer: d.issuer, keyId: 'dsh-assertion-memory-test',
+      installationId: f.base.installationId, publicKey: f.base.publicKey, requestId: observation.requestId,
+      issuedAt: 1200, expiresAt: 4000, observationDigest: runtimeEntryObservationDigest(observation),
+      binding, projectId: d.scope.projectId, entryId: receipt.entryId,
+      entryReceiptDigest: sourceEventMapping.entryReceiptDigest, manifestDigest: receipt.manifestDigest,
+      sourceEventId: event.sourceEventId, sourceRevision: event.sourceRevision, payloadDigest: event.payloadDigest,
+    })
+    const signature = sign(null, Buffer.from(encodeRuntimeEntryAttribution(originalClaim)), f.cloud.privateKey)
+    const witness = {
+      observation, originalPair: { observation, attribution: { ...originalClaim, signature: signature.toString('base64url') } },
+      assertCurrent: () => {},
+    }
+    const pin = f.source.qualifyRuntimeEntry(witness, event, d, cut, [f.policy], 2000)
+    const { command, publication, result } = f.preparePage([event], hostProjectMemoryDirectiveDigest(d))
+    const publish = (pins: readonly (typeof pin)[]) =>
+      f.source.publishRead(publication, result, pins, 2000, f.signer, () => {})
+    const before = f.database.usage()
+    expect(() => publish([{ ...pin, sourceEventId: 'dsh-runtime-entry:' + randomUUID() }, { ...pin, sourceRevision: '2' }]))
+      .toThrow('unavailable')
+    expect(() => publish([{ ...pin }])).toThrow('unavailable')
+    expect(() => publish([pin, pin])).toThrow('unavailable')
+    expect(f.database.usage()).toEqual(before)
+    publish([pin])
+    const ack = f.source.stage(d, command, original, 2000, f.signer, () => {})
+    const disposition = {
+      sourceEventId: event.sourceEventId, sourceRevision: event.sourceRevision,
+      state: 'retained', rightId: randomUUID(), rightGeneration: '1', reason: null,
+    }
+    const finalize = (cloudMaterialReceipt: HostProjectMemoryReceipt) =>
+      f.source.finalize(d, { ...command, cloudMaterialReceipt }, 3000, () => {}, f.signer)
+    expect(() => finalize(f.receiptFor(ack, [{ ...disposition, state: 'reference_only', rightId: null, rightGeneration: null }])))
+      .toThrow('unavailable')
+    expect(finalize(f.receiptFor(ack, [disposition])).status).toBe('activated')
+    expect(f.source.committedCheckpoint(d, f.checkpoint('0')).sequence).toBe('1')
   })
 })
