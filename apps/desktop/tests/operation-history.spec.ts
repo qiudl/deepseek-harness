@@ -32,6 +32,40 @@ it('collects recent complete records and reports malformed and incomplete entrie
   expect(result).toMatchObject({ invalidRecords: 1, truncated: true, cancelled: false, unavailableFiles: 0 })
 })
 
+it('keeps distinct Windows segments when their file IDs round to the same number', async () => {
+  const directory = await fixture()
+  const activePath = join(directory, 'operations.jsonl')
+  const previousPath = join(directory, 'operations.previous.jsonl')
+  await writeFile(activePath, line('current'))
+  await writeFile(previousPath, line('previous'))
+  await using active = await open(activePath, 'r')
+  await using previous = await open(previousPath, 'r')
+  const activeId = 2n ** 53n
+  const previousId = activeId + 1n
+  expect(Number(activeId)).toBe(Number(previousId))
+
+  function withFileId(handle: typeof active, identity: bigint) {
+    const stat = handle.stat.bind(handle)
+    return vi.spyOn(handle, 'stat').mockImplementation(async (options) => {
+      const result = await stat(options)
+      return Object.assign(result, { ino: options?.bigint ? identity : Number(identity) })
+    })
+  }
+
+  const activeStat = withFileId(active, activeId)
+  const previousStat = withFileId(previous, previousId)
+  const opener = vi.mocked(open).mockResolvedValueOnce(active).mockResolvedValueOnce(previous)
+  try {
+    const result = await readOperationHistory(directory, limits, new AbortController().signal)
+    expect(result.records).toEqual([record('current'), record('previous')])
+    expect(result.filesRead).toBe(2)
+  } finally {
+    activeStat.mockRestore()
+    previousStat.mockRestore()
+    opener.mockClear()
+  }
+})
+
 it('reads no more than its byte budget from a two GiB file and ignores unrelated history', async () => {
   const path = await fixture()
   await using large = await open(join(path, 'operations.jsonl'), 'w')
@@ -113,7 +147,7 @@ it('contains truncation between stat and read and still collects the previous se
   await writeFile(join(path, 'operations.previous.jsonl'), line(1))
   const handle = await open(filename, 'r+')
   onTestFinished(async () => { await handle.close() })
-  const originalStat = await handle.stat()
+  const originalStat = await handle.stat({ bigint: true })
   const stat = vi.spyOn(handle, 'stat').mockImplementationOnce(async () => {
     await handle.truncate(0)
     return originalStat
