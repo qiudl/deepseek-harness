@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinCommand,
   parseHostPrivateTwinResult, type HostPrivateTwinCommand, type HostPrivateTwinResult } from '@deepseek-ai/dsh-host-control-protocol'
 import { parsePrivateTwinExecutionResult, parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult, privateTwinFile,
@@ -45,6 +45,7 @@ export class PrivateTwinTransfer {
   private lease: Lease | undefined
   private executionLease: (Lease & { readonly binding: ExecutionBinding }) | undefined
   private readonly executions = new Map<string, ExecutionBinding>()
+  private snapshot: Lease | undefined
   private busy = false
 
   constructor(private readonly connection: AbortSignal) {}
@@ -52,6 +53,7 @@ export class PrivateTwinTransfer {
   /** Release buffered content when the authenticated connection closes. */
   clear(): void {
     this.lease = undefined
+    this.snapshot = undefined
     for (const binding of this.executions.values()) this.revokeExecution(binding)
   }
 
@@ -81,6 +83,17 @@ export class PrivateTwinTransfer {
       }
       if (command.operation === 'execution-bind' || command.operation === 'execution-claim' ||
           command.operation === 'execution-release') return await this.executionControl(command, authority, profile)
+      if (command.operation === 'execution-session-prepare' || command.operation === 'execution-session-prompt' ||
+          command.operation === 'execution-session-snapshot') return await this.sessionControl(command, authority, profile)
+      if (command.operation === 'execution-session-read') {
+        const lease = this.snapshot
+        if (!lease || lease.ticket !== command.ticket || lease.profile !== profile || lease.key !== authority.key ||
+            lease.lifetime.aborted || command.offset >= lease.request.length) return stale()
+        lease.receiver.assertCurrent()
+        const bytes = lease.request.subarray(command.offset, command.offset + PRIVATE_TWIN_CONTROL_CHUNK_BYTES)
+        if (command.offset + bytes.length === lease.request.length) this.snapshot = undefined
+        return { state: 'chunk', ticket: lease.ticket, offset: command.offset, bytes: bytes.toString('base64url') }
+      }
       if (command.operation === 'claim') return await this.claim(authority, profile)
       if (command.operation === 'main-bot' || command.operation === 'project-role') {
         const signal = AbortSignal.any([authority.signal, this.connection, AbortSignal.timeout(6000)])
@@ -143,6 +156,49 @@ export class PrivateTwinTransfer {
         throw error
       }
     } finally { this.busy = false }
+  }
+
+  private async sessionControl(command: Extract<HostPrivateTwinCommand, {
+    operation: 'execution-session-prepare' | 'execution-session-prompt' | 'execution-session-snapshot'
+  }>, authority: TransferAuthority, profile: string): Promise<HostPrivateTwinResult> {
+    const { receipt } = command
+    const identity = { profile_id: profile, receipt }
+    const signal = AbortSignal.any([this.connection, authority.signal, AbortSignal.timeout(6000)])
+    if (command.operation === 'execution-session-prompt') {
+      const binding = this.executions.get(receipt)
+      if (!binding || binding.key !== authority.key || binding.profile !== profile) return stale()
+      const active = AbortSignal.any([signal, binding.lifetime])
+      binding.receiver.assertCurrent()
+      const worker = { operation: command.operation, receipt,
+        content: Buffer.from(command.encoded_content, 'base64url').toString('utf8') } as const
+      parsePrivateTwinWorkerReply(worker, await binding.receiver.operate(worker, active))
+      active.throwIfAborted()
+      if (this.executions.get(receipt) !== binding || authority.authorize() !== profile) return stale()
+      binding.receiver.assertCurrent()
+      return { state: 'execution-session-accepted', ...identity }
+    }
+    const receiver = authority.capture(profile)
+    receiver.assertCurrent()
+    const reply = await receiver.operate(command, signal)
+    signal.throwIfAborted()
+    if (authority.authorize() !== profile) return stale()
+    receiver.assertCurrent()
+    if (command.operation === 'execution-session-prepare') {
+      parsePrivateTwinWorkerReply(command, reply)
+      return { state: 'execution-session-prepared', ...identity }
+    }
+    const { snapshot } = parsePrivateTwinWorkerReply(command, reply)
+    this.snapshot = undefined
+    if (!snapshot) return { state: 'execution-session-absent', ...identity }
+    const request = Buffer.from(JSON.stringify(snapshot))
+    const ticket = randomBytes(32).toString('base64url')
+    const result = parseHostPrivateTwinResult({ state: 'execution-session-snapshot', ...identity, ticket,
+      total_bytes: request.length, digest: digest(request) })
+    const lifetime = AbortSignal.timeout(12_000)
+    const lease = { key: authority.key, profile, ticket, request, receiver, lifetime }
+    this.snapshot = lease
+    lifetime.addEventListener('abort', () => { if (this.snapshot === lease) this.snapshot = undefined }, { once: true })
+    return result
   }
 
   private async executionControl(command: Extract<HostPrivateTwinCommand, {

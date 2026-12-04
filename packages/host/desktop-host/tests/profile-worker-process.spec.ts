@@ -71,6 +71,17 @@ describe('profile worker child process', () => {
         const bytes = []
         for await (const chunk of req) bytes.push(chunk)
         const value = JSON.parse(Buffer.concat(bytes).toString())
+        if (value.operation === 'execution-session-prepare')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            sessionId: value.receipt, presetId: 'private-workbench-turn' }))
+        if (value.operation === 'execution-session-prompt')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            accepted: value.content === 'private workbench' }))
+        if (value.operation === 'execution-session-snapshot')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ snapshot: {
+            type: 'snapshot', header: { id: value.receipt, isSeeded: false, agentPreset: 'private-workbench-turn' },
+            hasMore: false, records: [{ type: 'event', event: { type: 'assistant/message', seq: 4,
+              data: { turn: 1, message: { content: [{ type: 'text', text: 'c'.repeat(90000) }] } } } }] } }))
         let execution
         if (value.operation === 'execution-bind')
           execution = { bound: true, tools: ['slark_personal_knowledge_read', 'slark_private_twin_workspace_create'] }
@@ -122,6 +133,12 @@ describe('profile worker child process', () => {
       .resolves.toEqual({ completed: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: 'x'.repeat(131073) } }, signal)).rejects.toThrow()
     const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+    await expect(call({ operation: 'execution-session-prepare', receipt }, signal))
+      .resolves.toEqual({ sessionId: receipt, presetId: 'private-workbench-turn' })
+    await expect(call({ operation: 'execution-session-prompt', receipt, content: 'private workbench' }, signal))
+      .resolves.toEqual({ accepted: true })
+    await expect(call({ operation: 'execution-session-snapshot', receipt }, signal))
+      .resolves.toMatchObject({ snapshot: { type: 'snapshot', header: { id: receipt } } })
     await expect(call({ operation: 'execution-bind', receipt, presetId: 'private-workbench-turn', allowFile: true }, signal))
       .resolves.toMatchObject({ bound: true })
     await expect(call({ operation: 'execution-claim', receipt }, signal)).resolves.toEqual({
