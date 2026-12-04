@@ -19,6 +19,7 @@ export type HostPrivateTwinCommand =
   | { readonly operation: 'read'; readonly ticket: string; readonly offset: number }
   | ({ readonly operation: 'finish'; readonly offset: number; readonly bytes: string } & PrivateTwinTransfer)
 
+/** Committed home Bot and its current private Session for one Profile. */
 export type HostPrivateTwinMainBot = Readonly<{
   revision: number
   botId: string
@@ -101,6 +102,11 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
   }
 }
 
+/**
+ * Validate the committed Bot chat snapshot returned by a Profile worker.
+ * @param value - Untrusted worker or Host response.
+ * @returns Its roster revision, Bot ID, and current private Session ID.
+ */
 export function parseHostPrivateTwinMainBot(value: unknown): HostPrivateTwinMainBot {
   const row = record(value, ['revision', 'botId', 'sessionId'])
   const { botId, sessionId } = row
