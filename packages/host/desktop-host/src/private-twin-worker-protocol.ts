@@ -1,5 +1,5 @@
 /** Private wire contract between the Native parent and its attested Profile worker. */
-import { parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole,
+import { PRIVATE_TWIN_EXECUTION_RESULT_BYTES, parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole,
   type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
 
 export const PRIVATE_TWIN_WORKER_PATH = '/internal/slark-private-twin'
@@ -27,7 +27,30 @@ export type PrivateTwinWorkerResult =
   | { readonly state: 'accepted'; readonly receipt: string }
   | { readonly state: 'outcome_unknown'; readonly receipt?: string }
 
+/** The personal knowledge tool exposed in a receipt-bound session. */
+export const privateTwinKnowledge = 'slark_personal_knowledge_read'
+/** The optional authorized file creation tool. */
+export const privateTwinFile = 'slark_private_twin_workspace_create'
+
+export type PrivateTwinExecutionRequest = Readonly<{
+  ticket: string
+  name: typeof privateTwinKnowledge | typeof privateTwinFile
+  arguments: Record<string, unknown>
+}>
+
+export type PrivateTwinExecutionBinding = Extract<ReturnType<typeof parseHostPrivateTwinCommand>, { operation: 'execution-bind' }>
+type PrivateTwinExecutionFinish = {
+  readonly operation: 'execution-finish'
+  readonly receipt: string
+  readonly ticket: string
+  readonly result: Record<string, unknown>
+}
+
 export type PrivateTwinWorkerCommand =
+  | PrivateTwinExecutionBinding
+  | { readonly operation: 'execution-claim'; readonly receipt: string }
+  | { readonly operation: 'execution-release'; readonly receipt: string }
+  | PrivateTwinExecutionFinish
   | { readonly operation: 'claim' }
   | { readonly operation: 'main-bot' }
   | { readonly operation: 'project-role'; readonly botId: string }
@@ -35,6 +58,9 @@ export type PrivateTwinWorkerCommand =
   | { readonly operation: 'finish'; readonly ticket: string; readonly result: PrivateTwinWorkerResult }
 
 export type PrivateTwinWorkerReply =
+  | { readonly bound: true; readonly tools: readonly string[] }
+  | { readonly request: PrivateTwinExecutionRequest | null }
+  | { readonly released: true }
   | { readonly request: PrivateTwinWorkerRequest | null }
   | HostPrivateTwinMainBot
   | HostPrivateTwinProjectRole
@@ -52,6 +78,27 @@ function record(value: unknown, exact?: readonly string[]): Record<string, unkno
     if (typeof key !== 'string' || !descriptor?.enumerable || !('value' in descriptor)) return invalid()
   }
   return value as Record<string, unknown>
+}
+
+/** Parse the bounded result before forwarding it to the waiting native tool.
+ * @param value - Result supplied by Main.
+ * @returns The validated result.
+ */
+export function parsePrivateTwinExecutionResult(value: unknown): Record<string, unknown> {
+  const result = record(value)
+  if (Buffer.byteLength(JSON.stringify(result)) > PRIVATE_TWIN_EXECUTION_RESULT_BYTES) return invalid()
+  return result
+}
+
+/** Parse a tool request from the receipt-bound Worker.
+ * @param value - Tool call decoded from the control channel.
+ * @returns The tool name, validated ticket, and JSON arguments.
+ */
+export function parsePrivateTwinExecutionRequest(value: unknown): PrivateTwinExecutionRequest {
+  const fields = record(value, ['ticket', 'name', 'arguments'])
+  const { name } = fields
+  if (name !== privateTwinKnowledge && name !== privateTwinFile) return invalid()
+  return { ticket: opaque(fields.ticket), name, arguments: record(fields.arguments) }
 }
 
 function opaque(value: unknown): string {
@@ -103,6 +150,13 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
     case 'claim': case 'main-bot':
       record(input, ['operation'])
       return { operation: input.operation }
+    case 'execution-bind': case 'execution-claim': case 'execution-release':
+      return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: typeof input.operation }>
+    case 'execution-finish': {
+      record(input, ['operation', 'receipt', 'ticket', 'result'])
+      const { receipt } = parseHostPrivateTwinCommand({ operation: 'execution-release', receipt: input.receipt }) as { receipt: string }
+      return { operation: 'execution-finish', receipt, ticket: opaque(input.ticket), result: parsePrivateTwinExecutionResult(input.result) }
+    }
     case 'project-role': {
       return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: 'project-role' }>
     }
@@ -119,13 +173,30 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
 
 /** Accept only the Worker response matching the original private operation. */
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'claim' }>,
-  value: unknown): Extract<PrivateTwinWorkerReply, { request: unknown }>
+  value: unknown): { readonly request: PrivateTwinWorkerRequest | null }
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'main-bot' }>,
   value: unknown): HostPrivateTwinMainBot
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'project-role' }>,
   value: unknown): HostPrivateTwinProjectRole
+export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'execution-claim' }>,
+  value: unknown): { readonly request: PrivateTwinExecutionRequest | null }
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply
 export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, value: unknown): PrivateTwinWorkerReply {
+  if (command.operation === 'execution-bind') {
+    const { bound, tools } = record(value, ['bound', 'tools'])
+    const expected = command.allowFile ? [privateTwinKnowledge, privateTwinFile] : [privateTwinKnowledge]
+    if (bound !== true || !Array.isArray(tools) || tools.length !== expected.length ||
+        !expected.every((name, index) => tools[index] === name)) return invalid()
+    return { bound: true, tools: expected }
+  }
+  if (command.operation === 'execution-release') {
+    if (record(value, ['released']).released !== true) return invalid()
+    return { released: true }
+  }
+  if (command.operation === 'execution-claim') {
+    const { request } = record(value, ['request'])
+    return { request: request === null ? null : parsePrivateTwinExecutionRequest(request) }
+  }
   if (command.operation === 'main-bot') return parseHostPrivateTwinMainBot(value)
   if (command.operation === 'project-role') {
     const role = parseHostPrivateTwinProjectRole(value)
@@ -135,7 +206,7 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
     if (record(value, ['current']).current !== true) return invalid()
     return { current: true }
   }
-  if (command.operation === 'finish') {
+  if (command.operation === 'finish' || command.operation === 'execution-finish') {
     if (record(value, ['completed']).completed !== true) return invalid()
     return { completed: true }
   }
