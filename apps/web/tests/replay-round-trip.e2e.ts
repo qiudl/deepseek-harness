@@ -152,7 +152,7 @@ describe('web e2e: fresh round trip through the real assembly', () => {
         }, PROMPT)
       }
       const [echoSnapshot, response] = await Promise.all([
-        capturePendingSubmission().finally(() => releasePrompt.resolve(undefined)),
+        capturePendingSubmission().finally(() => { releasePrompt.resolve(undefined) }),
         admitted,
       ])
       expect(await response.json()).toMatchObject({ result: { ok: true, value: { accepted: true } } })
