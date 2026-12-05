@@ -662,9 +662,17 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
 
   it('publishes only the exact qualified entry and accepts its signed retained disposition', async () => {
     const f = await fixture(), cut = f.capture(), original = f.acknowledge()
-    const codec = JSON.parse(readFileSync(new URL(
+    const codec = (JSON.parse(readFileSync(new URL(
       '../../control-protocol/tests/fixtures/project-operation-runtime-entry-v1.json', import.meta.url,
-    ), 'utf8')).values
+    ), 'utf8')) as {
+      values: {
+        binding: Record<string, unknown>
+        receipt: Omit<Parameters<typeof f.runtime.commitOriginalInvocationEntry>[0], 'binding' | 'manifestInputs'>
+        sourceEventMapping: Record<string, unknown>
+        observation: Record<string, unknown>
+        attribution: Record<string, unknown>
+      }
+    }).values
     const d = parseHostProjectMemoryDirective({ ...f.d, operation: 'delta_page' })
     const binding = parseRuntimeEntryBinding({
       ...codec.binding, authorityEnvironmentId: d.authorityEnvironmentId, ownerUserId: d.ownerUserId,
@@ -720,13 +728,15 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
     }
     const pin = f.source.qualifyRuntimeEntry(witness, event, d, cut, [f.policy], 2000)
     const { command, publication, result } = f.preparePage([event], hostProjectMemoryDirectiveDigest(d))
-    const publish = (pins: readonly (typeof pin)[]) =>
+    const publish = (pins: readonly (typeof pin)[]) => {
       f.source.publishRead(publication, result, pins, 2000, f.signer, () => {})
+    }
     const before = f.database.usage()
-    expect(() => publish([{ ...pin, sourceEventId: 'dsh-runtime-entry:' + randomUUID() }, { ...pin, sourceRevision: '2' }]))
-      .toThrow('unavailable')
-    expect(() => publish([{ ...pin }])).toThrow('unavailable')
-    expect(() => publish([pin, pin])).toThrow('unavailable')
+    expect(() => {
+      publish([{ ...pin, sourceEventId: 'dsh-runtime-entry:' + randomUUID() }, { ...pin, sourceRevision: '2' }])
+    }).toThrow('unavailable')
+    expect(() => { publish([{ ...pin }]) }).toThrow('unavailable')
+    expect(() => { publish([pin, pin]) }).toThrow('unavailable')
     expect(f.database.usage()).toEqual(before)
     publish([pin])
     const ack = f.source.stage(d, command, original, 2000, f.signer, () => {})

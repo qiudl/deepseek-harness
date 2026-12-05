@@ -228,7 +228,7 @@ describe('actual original-feedback runtime writer', () => {
       if (!metadata) throw new Error('missing original metadata fixture')
       return { ...metadata, binding: changedBinding }
     } })
-    onTestFinished(() => changed.close())
+    onTestFinished(() => { changed.close() })
 
     await expect(changed.prepare(h.agent, commandId, signal)).rejects.toThrow('runtime_entry_original_conflict')
     expect(h.journal.count()).toBe(1)
