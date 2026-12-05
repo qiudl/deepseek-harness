@@ -272,3 +272,65 @@ it('keeps a replacement Workbench snapshot readable until its own transfer deadl
     for (const deadline of deadlines) deadline.abort()
   }
 })
+
+it('completes Workbench session controls, execution reads/finishes, and ignores revocation rejection', async () => {
+  const { transfer, owner, operate } = fixture()
+  const prepare = { operation: 'execution-session-prepare', receipt: executionReceipt } as const
+  const prompt = { operation: 'execution-session-prompt', receipt: executionReceipt,
+    encoded_content: Buffer.from('read my notes').toString('base64url') } as const
+  const open = { operation: 'execution-session-snapshot', receipt: executionReceipt } as const
+
+  operate.mockResolvedValueOnce({ sessionId: executionReceipt, presetId: 'private-workbench-turn' })
+  await expect(transfer.execute(prepare, owner)).resolves.toEqual({
+    state: 'execution-session-prepared', profile_id: originalProfile, receipt: executionReceipt,
+  })
+  operate.mockResolvedValueOnce({ snapshot: null })
+  await expect(transfer.execute(open, owner)).resolves.toEqual({
+    state: 'execution-session-absent', profile_id: originalProfile, receipt: executionReceipt,
+  })
+
+  // Multi-chunk snapshot read leaves the lease intact until the final chunk.
+  const largeSnapshot = { type: 'snapshot', header: { id: executionReceipt,
+    agentPreset: 'private-workbench-turn', isSeeded: false }, hasMore: false,
+  records: [{ type: 'event', id: 'e1', payload: 'p'.repeat(30_000) }] }
+  operate.mockResolvedValueOnce({ snapshot: largeSnapshot })
+  const header = await transfer.execute(open, owner)
+  if (header.state !== 'execution-session-snapshot') throw Error('expected snapshot header')
+  const firstChunk = await transfer.execute({ operation: 'execution-session-read', ticket: header.ticket, offset: 0 }, owner)
+  if (firstChunk.state !== 'chunk') throw Error('expected first snapshot chunk')
+  const firstLen = Buffer.from(firstChunk.bytes, 'base64url').length
+  expect(firstLen).toBeLessThan(header.total_bytes)
+  await expect(transfer.execute({ operation: 'execution-session-read', ticket: header.ticket, offset: firstLen }, owner))
+    .resolves.toMatchObject({ state: 'chunk', ticket: header.ticket, offset: firstLen })
+
+  // Bound execution prompt, claim, read, finish, and revocation error tolerance.
+  operate.mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  operate.mockResolvedValueOnce({ accepted: true })
+  await expect(transfer.execute(prompt, owner)).resolves.toEqual({
+    state: 'execution-session-accepted', profile_id: originalProfile, receipt: executionReceipt,
+  })
+  operate.mockResolvedValueOnce({ request: toolCall })
+  const claimed = await transfer.execute(executionClaim, owner)
+  if (claimed.state !== 'claimed') throw Error('expected claimed execution')
+  operate.mockResolvedValueOnce({ current: true })
+  await expect(transfer.execute({ operation: 'execution-read', ticket: claimed.ticket, offset: 0 }, owner))
+    .resolves.toMatchObject({ state: 'chunk', ticket: claimed.ticket, offset: 0 })
+  const out = Buffer.from(JSON.stringify({ ok: true }), 'utf8')
+  operate.mockResolvedValueOnce({ current: true }).mockResolvedValueOnce({ completed: true })
+  await expect(transfer.execute({
+    operation: 'execution-finish', ticket: claimed.ticket, offset: 0,
+    bytes: out.toString('base64url'), total_bytes: out.length,
+    digest: createHash('sha256').update(out).digest('hex'),
+  }, owner)).resolves.toEqual({ state: 'completed', ticket: claimed.ticket })
+
+  // Digest mismatch on finish and profile switch under an active lease both fail closed.
+  await transfer.execute(claim, owner)
+  await expect(transfer.execute({ ...complete, digest: '0'.repeat(64) }, owner)).rejects.toMatchObject({ code: 'stale' })
+  await transfer.execute(claim, owner)
+  const switched = { ...owner, authorize: () => otherProfile }
+  // Profile switch also revokes active execution bindings and absorbs worker rejection.
+  operate.mockRejectedValueOnce(new Error('worker exited'))
+  await expect(transfer.execute(check, switched)).rejects.toMatchObject({ code: 'stale' })
+  await new Promise((resolve) => { setTimeout(resolve, 0) })
+})

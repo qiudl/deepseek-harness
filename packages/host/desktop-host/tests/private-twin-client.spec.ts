@@ -165,3 +165,67 @@ it('rejects a Workbench session response outside the original receipt and Profil
   await expect(channel.promptExecutionSession(receipt, '\ud800', signal)).rejects.toMatchObject({ code: 'stale' })
   expect(call.mock.calls.map(([command]) => command.operation)).toEqual(['execution-bind'])
 })
+
+it('completes Workbench session controls and chunked execution finishes on every platform', async () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const coordinates = { profile_id: profileId, receipt }
+  const snapshot = { type: 'snapshot', header: { id: receipt, agentPreset: 'private-workbench-turn', isSeeded: false },
+    hasMore: false, records: [] }
+  const snapshotBytes = Buffer.from(JSON.stringify(snapshot), 'utf8')
+  const toolPayload = Buffer.from(JSON.stringify({ ticket, name: 'slark_personal_knowledge_read', arguments: {} }))
+  let snapshotCall = 0
+  let finishCall = 0
+  const signal = new AbortController().signal
+  const channel = createPrivateTwinControlChannel({
+    profileId,
+    assertCurrent() {},
+    async call(command: HostPrivateTwinCommand) {
+      switch (command.operation) {
+        case 'execution-session-prepare':
+          return { state: 'execution-session-prepared', ...coordinates }
+        case 'execution-bind':
+          return { state: 'execution-bound', ...coordinates, allowFile: false }
+        case 'execution-session-prompt':
+          return { state: 'execution-session-accepted', ...coordinates }
+        case 'execution-session-snapshot':
+          if (snapshotCall++ === 0) return { state: 'execution-session-absent', ...coordinates }
+          return { state: 'execution-session-snapshot', ...coordinates, ticket,
+            total_bytes: snapshotBytes.length, digest: createHash('sha256').update(snapshotBytes).digest('hex') }
+        case 'execution-session-read':
+          return { state: 'chunk', ticket, offset: 0, bytes: snapshotBytes.toString('base64url') }
+        case 'execution-claim':
+          return { state: 'claimed', profile_id: profileId, ticket,
+            total_bytes: toolPayload.length, digest: createHash('sha256').update(toolPayload).digest('hex') }
+        case 'execution-read':
+          return { state: 'chunk', ticket, offset: 0, bytes: toolPayload.toString('base64url') }
+        case 'execution-finish': {
+          finishCall++
+          const bytes = Buffer.from(command.bytes, 'base64url')
+          const next = command.offset + bytes.length
+          return next < command.total_bytes
+            ? { state: 'staged', ticket, next_offset: next }
+            : { state: 'completed', ticket }
+        }
+        case 'execution-release':
+          return { state: 'execution-released', ...coordinates }
+        default:
+          throw Error(`unexpected command: ${command.operation}`)
+      }
+    },
+  })
+  await expect(channel.promptExecutionSession(receipt, 'unbound', signal)).rejects.toMatchObject({ code: 'stale' })
+  await expect(channel.prepareExecutionSession(receipt, signal)).resolves.toEqual({
+    sessionId: receipt, presetId: 'private-workbench-turn',
+  })
+  await channel.bindExecution({ receipt, presetId: 'private-workbench-turn', allowFile: false }, signal)
+  await expect(channel.promptExecutionSession(receipt, 'read my note', signal)).resolves.toEqual({ accepted: true })
+  await expect(channel.readExecutionSnapshot(receipt, signal)).resolves.toBeNull()
+  await expect(channel.readExecutionSnapshot(receipt, signal)).resolves.toEqual(snapshot)
+  await expect(channel.claimExecution(receipt, signal)).resolves.toEqual({
+    ticket, name: 'slark_personal_knowledge_read', arguments: {},
+  })
+  await expect(channel.finishExecution(receipt, ticket, { text: 'x'.repeat(PRIVATE_TWIN_CONTROL_CHUNK_BYTES + 16) }, signal))
+    .resolves.toBeUndefined()
+  expect(finishCall).toBeGreaterThan(1)
+  await expect(channel.releaseExecution(receipt, signal)).resolves.toBeUndefined()
+})
