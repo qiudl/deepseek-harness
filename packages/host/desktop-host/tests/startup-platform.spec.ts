@@ -134,6 +134,18 @@ describe('Desktop Host platform startup', () => {
     expect(minimal).not.toHaveProperty('bundledPluginsRoot')
   })
 
+  it('forwards configured authority projections to Windows and keeps unconfigured projections absent', () => {
+    const authority = {
+      runtimeEntryOriginsJson: '{"schemaVersion":1,"origins":[]}',
+      botGroupPublicKeyringsJson: '[]',
+      taskCoordinationEnvironmentsJson: '[{"environmentId":"task-coordination"}]',
+      projectOperationMemoryEnvironmentsJson: '[{"environmentId":"project-memory"}]',
+    } satisfies Partial<Config>
+    expect(windowsDesktopHostConfig(Object.assign({}, config(), authority))).toMatchObject(authority)
+    const minimal = windowsDesktopHostConfig(config())
+    for (const key of Object.keys(authority)) expect(minimal).not.toHaveProperty(key)
+  })
+
   it.each([
     'root', 'registrationRoot', 'windowsWorkerEntryPath', 'windowsNativeModulePath', 'windowsNativeModuleSha256',
   ] as const)('rejects a missing Windows private-file setting: %s', (key) => {

@@ -96,6 +96,39 @@ it.each(['replacement', 'closure', 'cancellation'])('discards analysis after wor
   } finally { release?.(); await workers.disposeAll() }
 })
 
+it('discards analysis while Profile maintenance still waits for admitted startup', async () => {
+  const startupEntered = Promise.withResolvers<undefined>()
+  const releaseStartup = Promise.withResolvers<undefined>()
+  const reply = Promise.withResolvers<HostRemoteSessionJson>()
+  const response = { kind: 'prepared' }
+  const workers = new ProfileWorkerSupervisor(async () => ({
+    closeNotifications() {},
+    abort() {},
+    done: Promise.resolve(),
+    collaborationAnalysis: () => reply.promise,
+  }))
+  const input = { profileId: 'profile', profileRoot: '/owned', credentialHandle: 'key', pluginRoots: [] }
+  onTestFinished(() => workers.disposeAll())
+  await workers.start(input)
+  const startup = workers.withProfileAdmission(input.profileId, async () => {
+    startupEntered.resolve(undefined)
+    await releaseStartup.promise
+  })
+  await startupEntered.promise
+  const analysis = workers.collaborationAnalysis(input.profileId, {}, new AbortController().signal)
+  const maintenance = workers.withProfileMaintenance(input.profileId, permit => permit.ensure(input))
+  try {
+    reply.resolve(response)
+    await expect(analysis).rejects.toMatchObject({ code: 'unavailable' })
+  } finally {
+    releaseStartup.resolve(undefined)
+    await Promise.allSettled([startup, maintenance])
+  }
+  await expect(startup).rejects.toMatchObject({ code: 'unavailable' })
+  await maintenance
+  await expect(workers.collaborationAnalysis(input.profileId, {}, new AbortController().signal)).resolves.toBe(response)
+})
+
 it('refuses Source descriptors and complete snapshots belonging to another original message', async () => {
   const target = parseHostCollaborationSourceTarget({ workspace_id: '123e4567-e89b-42d3-a456-426614174000',
     session_id: 'session', source_message_id: 'message', source_revision: '1' })

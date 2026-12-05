@@ -27,6 +27,62 @@ function expectMutationsRejected(source: string, path: readonly string[], values
   }
 }
 
+describe('Bot commands carried by a Host view lease', () => {
+  const id = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3140'
+  const roomId = 'session-11111111-1111-4111-8111-111111111111'
+  const bot = { botId: 'main', sessionId: 'chat-1' }
+  const owner = { ownerBotId: 'main', sessionId: bot.sessionId, requestId: id }
+  const attachmentId = `sha256:${'a'.repeat(64)}`
+  const attachment = { ...bot, submissionId: '11111111-1111-4111-8111-111111111111',
+    receiptId: '22222222-2222-4222-8222-222222222222', kind: 'file', attachmentId }
+  const params = { client_instance_id: id, host_instance_id: id, process_nonce: 'A'.repeat(43), jti: id,
+    issued_at: 1_000, expires_at: 2_000, view_lease_id: id, lease_generation: 1, runtime_generation: 1 }
+  const header = { version: 1, type: 'request', request_id: id }
+
+  it.each([
+    ['bot.feedback.clear', bot.sessionId, bot],
+    ['bot.connectors.mutate', bot.sessionId, { ...bot, kind: 'connect', id: 'github', token: 'fixture-token' }],
+    ['bot.providers.mutate', bot.sessionId, { ...bot, kind: 'key-set', provider: 'deepseek-official', value: 'fixture-key' }],
+    ['bot.secrets.mutate', bot.sessionId, { ...bot, kind: 'delete', name: 'API_KEY', value: null, purpose: null, scope: null }],
+    ['bot.capability-library.mutate', bot.sessionId, { ...bot, kind: 'save', expectedRevision: 4, name: null,
+      item: { name: 'research-tool', kind: 'skill', description: '', content: 'Instructions' } }],
+    ['bot.general.update', bot.sessionId, { ...bot, expectedRevision: 7, change: { kind: 'motion', value: 'quiet' } }],
+    ['bot.schedule.mutate', bot.sessionId, { ...owner, mode: 'status' }],
+    ['bot.memory.mutate', bot.sessionId, { ...owner, mode: 'status', targetKind: 'bot', targetId: 'main' }],
+    ['bot.update.mutate', bot.sessionId, { ...owner, mode: 'status', target: 'bot' }],
+    ['bot.channel-mirror.mutate', roomId, { kind: 'finish', roomId, requestId: id }],
+    ['bot.attachment.send', bot.sessionId, attachment],
+  ] as const)('requires the outer target to match the %s payload', (operation, session_id, request) => {
+    const command = { operation, command_id: id, session_id, control: { controller_id: id, generation: id, epoch: 1 }, request }
+    const frame = { ...header, method: 'profile.remote_session', params: { ...params, command } }
+    const source = wire(frame)
+    expect(decodeHostControlFrame(source)).toEqual(frame)
+    expectMutationsRejected(source, ['params', 'command', 'session_id'], ['other-target'])
+  })
+
+  it.each([
+    ['bot/usage', { rangeDays: 7, timeZone: 'UTC', cursor: null, limit: 20 }],
+    ['bot/general', {}],
+    ['bot/providers', {}],
+    ['bot/connectors', {}],
+    ['bot/secrets', { after: '', limit: 50 }],
+    ['bot/capability-library', { after: '', limit: 20 }],
+    ['bot/feedback', {}],
+    ['bot/feedback-log', { offset: 0, digest: null }],
+    ['bot/avatar', { botId: 'main', offset: 0 }],
+    ['bot/attachment-preview', { ...bot, eventSeq: 7, attachmentId, offset: 0 }],
+    ['bot/attachment-download-open', { ...bot, eventSeq: 7, attachmentId }],
+    ['bot/attachment-download-read', { transferId: id, offset: 0 }],
+  ] as const)('rejects an extra Profile selector on %s read requests', (endpoint, args) => {
+    const frame = { ...header, method: 'profile.remote_ui_read', params: { ...params, endpoint, payload: { args } } }
+    const source = wire(frame)
+    expect(decodeHostControlFrame(source)).toEqual(frame)
+    expect(() => decodeHostControlFrame(wire({ ...frame,
+      params: { ...frame.params, payload: { args: { ...args, profileId: 'other-profile' } } },
+    }))).toThrow()
+  })
+})
+
 describe('Host control protocol golden vectors', () => {
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',

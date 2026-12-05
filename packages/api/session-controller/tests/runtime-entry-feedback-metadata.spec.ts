@@ -3,14 +3,20 @@ import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { openRuntimeEntryFeedbackMetadata, parseRuntimeEntryFeedbackMetadata } from '../src/runtime-entry-feedback-metadata.ts'
 import { openCollaborationDeliveryJournal } from '../src/collaboration-delivery-journal.ts'
 import { openCollaborationSourceJournal, describeCollaborationSource,
   collaborationJournalDigest as hash } from '../src/collaboration-source-journal.ts'
+
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  return { ...actual, randomUUID: vi.fn(actual.randomUUID) }
+})
 
 async function harness(fail?: (domain: string) => void, after?: (domain: string) => void) {
   const directory = await mkdtemp(join(tmpdir(), 'entry-metadata-')), ctx = new Context()
@@ -81,7 +87,7 @@ it('does not backfill old replies through open, read or duplicate delivery', asy
   expect(await readFile(join(h.directory, 'collaboration_delivery_v2.json'))).toEqual(before)
   await metadata.close()
 })
-it('keeps the original header when an older reply snapshot permits a second durable commit', async () => {
+it.each(['same', 'different'] as const)('keeps the original header when a restored reply snapshot recommits with the %s receipt', async (receipt) => {
   const h = await harness()
   const metadata = await openRuntimeEntryFeedbackMetadata(h.facility)
   const delivery = await metadata.openDeliveryJournal()
@@ -100,8 +106,12 @@ it('keeps the original header when an older reply snapshot permits a second dura
   const reopened = await openRuntimeEntryFeedbackMetadata(h.facility)
   const writer = await reopened.openDeliveryJournal()
   expect([...writer.records(h.input.namespace_id, h.input.projection.source_locator)]).toEqual([earlier])
+  // Reproduce an exact retained receipt after the paired reply file was restored in isolation.
+  if (receipt === 'same')
+    vi.mocked(randomUUID).mockReturnValueOnce(original.host_journal_commit.journal_id as ReturnType<typeof randomUUID>)
   const newReply = await writer.persist(h.input, h.source, h.signal)
-  expect(newReply.host_journal_commit).not.toEqual(original.host_journal_commit)
+  if (receipt === 'same') expect(newReply.host_journal_commit).toEqual(original.host_journal_commit)
+  else expect(newReply.host_journal_commit).not.toEqual(original.host_journal_commit)
   expect(newReply.host_journal_commit.content_digest).toBe(original.host_journal_commit.content_digest)
   expect([...writer.records(h.input.namespace_id, h.input.projection.source_locator)]).toEqual([earlier, newReply])
   expect(reopened.read(h.input.namespace_id, original.delivery_id)).toEqual(originalHeader)
