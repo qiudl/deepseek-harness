@@ -75,6 +75,7 @@ export class PrivateTwinTransfer {
     authority.signal.throwIfAborted()
     this.connection.throwIfAborted()
     const command = parseHostPrivateTwinCommand(raw)
+    const profile = authority.authorize()
     const previous = this.tail
     if (this.pending >= MAX_WORKBENCH_TRANSFERS || (previous && !command.operation.startsWith('execution-')))
       throw new HostAuthorityError('busy')
@@ -82,10 +83,12 @@ export class PrivateTwinTransfer {
     this.tail = next.promise
     this.pending++
     try {
-      if (previous) await previous
-      authority.signal.throwIfAborted()
-      this.connection.throwIfAborted()
-      const profile = authority.authorize()
+      if (previous) {
+        await previous
+        authority.signal.throwIfAborted()
+        this.connection.throwIfAborted()
+        if (authority.authorize() !== profile) return stale()
+      }
       if (this.lease?.key === authority.key && this.lease.profile !== profile) this.lease = undefined
       for (const binding of this.executions.values()) {
         if (binding.key === authority.key && binding.profile !== profile) this.revokeExecution(binding)

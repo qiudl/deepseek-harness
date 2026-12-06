@@ -207,6 +207,25 @@ it('queues a Workbench command while the shared connection awaits a Worker respo
   ])
 })
 
+it('rejects a queued Workbench request before capturing a changed Account Profile', async () => {
+  const { transfer, owner, operate } = fixture()
+  const first = Promise.withResolvers<PrivateTwinWorkerReply>()
+  operate.mockImplementationOnce(() => first.promise).mockResolvedValueOnce({ snapshot: null })
+  const open = { operation: 'execution-session-snapshot', receipt: executionReceipt } as const
+  const observing = transfer.execute(open, owner)
+  let profile = originalProfile as string
+  const capture = vi.fn(owner.capture)
+  const queued = transfer.execute({ ...open, receipt: otherProfile }, {
+    ...owner, authorize: () => profile, capture,
+  })
+  profile = otherProfile
+  const rejected = expect(queued).rejects.toMatchObject({ code: 'stale' })
+  first.resolve({ snapshot: null })
+  await observing
+  await rejected
+  expect(capture).not.toHaveBeenCalled()
+})
+
 it('bounds unread Workbench snapshots without evicting a different receipt', async () => {
   const { transfer, owner, operate } = fixture()
   const open = (index: number) => {
