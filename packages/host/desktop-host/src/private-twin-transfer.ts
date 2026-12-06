@@ -25,6 +25,7 @@ interface ExecutionBinding {
   readonly allowFile: boolean
   readonly receiver: PrivateTwinWorkerReceiver
   readonly lifetime: AbortSignal
+  lease: Lease | undefined
 }
 
 interface Lease {
@@ -39,27 +40,28 @@ interface Lease {
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const stale = (): never => { throw new HostAuthorityError('stale') }
+const MAX_WORKBENCH_TRANSFERS = 8
 
-/** Own at most one claimed invocation on this authenticated Native connection. */
+/** Own one Bot invocation and bounded receipt-scoped Workbench transfers on the authenticated connection. */
 export class PrivateTwinTransfer {
   private lease: Lease | undefined
-  private executionLease: (Lease & { readonly binding: ExecutionBinding }) | undefined
   private readonly executions = new Map<string, ExecutionBinding>()
-  private snapshot: Lease | undefined
-  private busy = false
+  private readonly snapshots = new Map<string, Lease>()
+  private tail: Promise<void> | undefined
+  private pending = 0
 
   constructor(private readonly connection: AbortSignal) {}
 
   /** Release buffered content when the authenticated connection closes. */
   clear(): void {
     this.lease = undefined
-    this.snapshot = undefined
+    this.snapshots.clear()
     for (const binding of this.executions.values()) this.revokeExecution(binding)
   }
 
   private revokeExecution(binding: ExecutionBinding): void {
     if (this.executions.get(binding.receipt) === binding) this.executions.delete(binding.receipt)
-    if (this.executionLease?.binding === binding) this.executionLease = undefined
+    binding.lease = undefined
     const command = { operation: 'execution-release', receipt: binding.receipt } as const
     // Release is only a revocation and can drain after the Main connection closes.
     void Promise.resolve().then(() => {
@@ -73,10 +75,17 @@ export class PrivateTwinTransfer {
     authority.signal.throwIfAborted()
     this.connection.throwIfAborted()
     const command = parseHostPrivateTwinCommand(raw)
-    const profile = authority.authorize()
-    if (this.busy) throw new HostAuthorityError('busy')
-    this.busy = true
+    const previous = this.tail
+    if (this.pending >= MAX_WORKBENCH_TRANSFERS || (previous && !command.operation.startsWith('execution-')))
+      throw new HostAuthorityError('busy')
+    const next = Promise.withResolvers<void>()
+    this.tail = next.promise
+    this.pending++
     try {
+      if (previous) await previous
+      authority.signal.throwIfAborted()
+      this.connection.throwIfAborted()
+      const profile = authority.authorize()
       if (this.lease?.key === authority.key && this.lease.profile !== profile) this.lease = undefined
       for (const binding of this.executions.values()) {
         if (binding.key === authority.key && binding.profile !== profile) this.revokeExecution(binding)
@@ -86,12 +95,14 @@ export class PrivateTwinTransfer {
       if (command.operation === 'execution-session-prepare' || command.operation === 'execution-session-prompt' ||
           command.operation === 'execution-session-snapshot') return await this.sessionControl(command, authority, profile)
       if (command.operation === 'execution-session-read') {
-        const lease = this.snapshot
-        if (!lease || lease.ticket !== command.ticket || lease.profile !== profile || lease.key !== authority.key ||
+        const entry = Array.from(this.snapshots).find(([, snapshot]) => snapshot.ticket === command.ticket)
+        if (!entry) return stale()
+        const [scope, lease] = entry
+        if (lease.profile !== profile || lease.key !== authority.key ||
             lease.lifetime.aborted || command.offset >= lease.request.length) return stale()
         lease.receiver.assertCurrent()
         const bytes = lease.request.subarray(command.offset, command.offset + PRIVATE_TWIN_CONTROL_CHUNK_BYTES)
-        if (command.offset + bytes.length === lease.request.length) this.snapshot = undefined
+        if (command.offset + bytes.length === lease.request.length) this.snapshots.delete(scope)
         return { state: 'chunk', ticket: lease.ticket, offset: command.offset, bytes: bytes.toString('base64url') }
       }
       if (command.operation === 'claim') return await this.claim(authority, profile)
@@ -107,21 +118,20 @@ export class PrivateTwinTransfer {
           ? { state: 'main-bot', profile_id: profile, bot: parsePrivateTwinWorkerReply(command, response) }
           : { state: 'project-role', profile_id: profile, role: parsePrivateTwinWorkerReply(command, response) }
       }
-      const execution = command.operation === 'execution-read' || command.operation === 'execution-finish'
-        ? this.executionLease : undefined
-      const lease = command.operation === 'execution-read' || command.operation === 'execution-finish'
-        ? execution : this.lease
+      const workbench = command.operation === 'execution-read' || command.operation === 'execution-finish'
+      const execution = workbench ? this.executionForTicket(command.ticket) : undefined
+      const lease = workbench ? execution?.lease : this.lease
       if (!lease || lease.ticket !== command.ticket || lease.key !== authority.key) return stale()
       const signal = AbortSignal.any([authority.signal, this.connection, lease.lifetime])
       const guard = () => {
         signal.throwIfAborted()
-        if ((execution ? this.executionLease : this.lease) !== lease || authority.authorize() !== lease.profile) stale()
+        if ((execution ? execution.lease : this.lease) !== lease || authority.authorize() !== lease.profile) stale()
         lease.receiver.assertCurrent()
       }
       try {
         guard()
         const check = execution
-          ? { operation: 'execution-check', receipt: execution.binding.receipt, ticket: lease.ticket } as const
+          ? { operation: 'execution-check', receipt: execution.receipt, ticket: lease.ticket } as const
           : { operation: 'check', ticket: lease.ticket } as const
         parsePrivateTwinWorkerReply(check, await lease.receiver.operate(check, signal))
         guard()
@@ -141,21 +151,29 @@ export class PrivateTwinTransfer {
         if (digest(upload.bytes) !== upload.digest) return stale()
         const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(upload.bytes))
         const finish = execution
-          ? { operation: 'execution-finish', receipt: execution.binding.receipt, ticket: lease.ticket,
+          ? { operation: 'execution-finish', receipt: execution.receipt, ticket: lease.ticket,
             result: parsePrivateTwinExecutionResult(value) } as const
           : { operation: 'finish', ticket: lease.ticket, result: parsePrivateTwinWorkerResult(value) } as const
         guard()
         parsePrivateTwinWorkerReply(finish, await lease.receiver.operate(finish, signal))
         guard()
-        if (execution) this.executionLease = undefined
+        if (execution) execution.lease = undefined
         else this.lease = undefined
         return { state: 'completed', ticket: lease.ticket }
       } catch (error) {
-        if (execution) this.revokeExecution(execution.binding)
+        if (execution) this.revokeExecution(execution)
         else this.lease = undefined
         throw error
       }
-    } finally { this.busy = false }
+    } finally {
+      this.pending--
+      if (this.tail === next.promise) this.tail = undefined
+      next.resolve()
+    }
+  }
+
+  private executionForTicket(ticket: string): ExecutionBinding | undefined {
+    return Array.from(this.executions.values()).find(binding => binding.lease?.ticket === ticket)
   }
 
   private async sessionControl(command: Extract<HostPrivateTwinCommand, {
@@ -188,16 +206,18 @@ export class PrivateTwinTransfer {
       return { state: 'execution-session-prepared', ...identity }
     }
     const { snapshot } = parsePrivateTwinWorkerReply(command, reply)
-    this.snapshot = undefined
+    const scope = JSON.stringify([authority.key, profile, receipt])
+    this.snapshots.delete(scope)
     if (!snapshot) return { state: 'execution-session-absent', ...identity }
+    if (this.snapshots.size >= MAX_WORKBENCH_TRANSFERS) throw new HostAuthorityError('busy')
     const request = Buffer.from(JSON.stringify(snapshot))
     const ticket = randomBytes(32).toString('base64url')
     const result = parseHostPrivateTwinResult({ state: 'execution-session-snapshot', ...identity, ticket,
       total_bytes: request.length, digest: digest(request) })
     const lifetime = AbortSignal.timeout(12_000)
     const lease = { key: authority.key, profile, ticket, request, receiver, lifetime }
-    this.snapshot = lease
-    lifetime.addEventListener('abort', () => { if (this.snapshot === lease) this.snapshot = undefined }, { once: true })
+    this.snapshots.set(scope, lease)
+    lifetime.addEventListener('abort', () => { if (this.snapshots.get(scope) === lease) this.snapshots.delete(scope) }, { once: true })
     return result
   }
 
@@ -207,11 +227,12 @@ export class PrivateTwinTransfer {
     const { receipt } = command
     const previous = this.executions.get(receipt)
     if (command.operation === 'execution-bind') {
-      if (previous || this.executions.size >= 8) throw new HostAuthorityError('busy')
+      if (previous || this.executions.size >= MAX_WORKBENCH_TRANSFERS) throw new HostAuthorityError('busy')
       const receiver = authority.capture(profile)
       const lifetime = AbortSignal.timeout(120_000)
       const signal = AbortSignal.any([this.connection, authority.signal, lifetime])
-      const binding = { key: authority.key, receipt, profile, receiver, lifetime, allowFile: command.allowFile }
+      const binding: ExecutionBinding = { key: authority.key, receipt, profile, receiver, lifetime,
+        allowFile: command.allowFile, lease: undefined }
       receiver.assertCurrent()
       let bound = false
       try {
@@ -237,25 +258,26 @@ export class PrivateTwinTransfer {
       if (this.executions.get(receipt) !== previous || authority.authorize() !== profile) stale()
       previous.receiver.assertCurrent()
     }
-    if (command.operation === 'execution-claim' && this.executionLease) throw new HostAuthorityError('busy')
+    if (command.operation === 'execution-claim' && previous.lease) throw new HostAuthorityError('busy')
     try {
       guard()
       if (command.operation === 'execution-release') {
         parsePrivateTwinWorkerReply(command, await previous.receiver.operate(command, signal))
         guard()
         this.executions.delete(receipt)
-        if (this.executionLease?.binding === previous) this.executionLease = undefined
+        previous.lease = undefined
         return { state: 'execution-released', profile_id: profile, receipt }
       }
       const { request } = parsePrivateTwinWorkerReply(command, await previous.receiver.operate(command, signal))
       guard()
       if (!request) return { state: 'idle' }
       if (!previous.allowFile && request.name === privateTwinFile) return stale()
+      if (this.executionForTicket(request.ticket)) return stale()
       const bytes = Buffer.from(JSON.stringify(request))
       const result = parseHostPrivateTwinResult({ state: 'claimed', profile_id: profile, ticket: request.ticket,
         total_bytes: bytes.length, digest: digest(bytes) })
-      this.executionLease = { key: authority.key, profile, ticket: request.ticket, request: bytes,
-        receiver: previous.receiver, lifetime: previous.lifetime, binding: previous }
+      previous.lease = { key: authority.key, profile, ticket: request.ticket, request: bytes,
+        receiver: previous.receiver, lifetime: previous.lifetime }
       return result
     } catch (error) {
       this.revokeExecution(previous)
