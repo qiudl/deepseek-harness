@@ -999,6 +999,7 @@ export async function startDesktopHostApplication(
         }),
         runtimeEntryKeyrings: trustedBotGroupKeyrings(config.botGroupPublicKeyringsJson),
         runtimeEntryReceiver: (profileId: string) => workers.taskCoordinationReceiver(profileId),
+        runtimeEntryPluginHome: (profileId: string) => botUpgrades.runtimeEntryHome(profileId),
         runtimeEntryProfileRoot: (profileId: string) => {
           if (!registry.resolveProfile(profileId as never)) throw new HostAuthorityError('stale')
           const profileRoot = join(root, 'profiles', profileId); ownerDirectory(profileRoot, uid); return profileRoot
