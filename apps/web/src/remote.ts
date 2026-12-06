@@ -2,6 +2,7 @@
 import { WorkerTunnel, type TunnelEndpoint } from '@deepseek-ai/dsh-experimental-webworker-runtime/client'
 import { installRemoteCollaboration } from './remote-collaboration.ts'
 import { installRemoteWorkbench } from './remote-workbench.ts'
+import { installRemoteBotBrowse } from './remote-bot-browse.ts'
 
 const schema = 'dsh-remote-frame/v1'
 const expectedOrigin: unknown = import.meta.env.VITE_DSH_REMOTE_PARENT_ORIGIN
@@ -79,7 +80,11 @@ void tunnel.catch(() => {})
   async ready() {
     const carrier = await tunnel
     const payload = await carrier.bootPayload()
-    await Promise.all([installRemoteCollaboration(carrier.fetch), installRemoteWorkbench(carrier.fetch)])
+    await Promise.all([
+      installRemoteCollaboration(carrier.fetch),
+      installRemoteWorkbench(carrier.fetch),
+      ...(nativeFrame ? [] : [installRemoteBotBrowse(carrier.fetch)]),
+    ])
     return {
       injections: payload.injections,
       transport: {
