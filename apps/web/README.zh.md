@@ -16,6 +16,8 @@ Client 插件应用前，载体通过端口读取 `/__collaboration__`。父页�
 
 父页面还可分别声明 `conversations` 和 `archive`。`archive` 只接受工作区 ID、会话 ID 以及“归档”或“恢复”动作。父页面经加密的 Daemon 连接转发动作；Daemon 持有持久令牌、当前 Account 租约、Native 阶段证明和云端挑战。子页面不会取得令牌或证明。结果不确定时，可沿原 Native 意图重试。
 
+载体会在加载 Client 插件前读取 `/__bot_browse__`。父页必须通过 `dsh-bot-browse/v1` 精确声明 `bot/roster`、`bot/chat`、`bot/rooms` 和 `bot/room-history`。`__DSH_BOT_BROWSE__` 只通过已认证的端口执行这些读取。声明缺失或无效时，浏览桥不可用。载体关闭会取消在途读取并移除浏览桥。
+
 ## 验证
 
 [远程载体测试](tests/remote-boot.spec.ts) 覆盖认证握手和安装顺序。[范围消费者测试](tests/remote-collaboration.spec.ts) 使用真实 WorkerTunnel 和 MessagePort，覆盖拒绝、取消和期限。这些隔离测试不代表真实 Account、provider 或独立 Agent 执行验收通过。
