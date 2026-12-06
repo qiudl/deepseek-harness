@@ -78,6 +78,8 @@ function originalOrigin(options: AccountRuntimeEntryHostOptions, account: Accoun
   const leaseAccount = actualAccount
   return new AccountRuntimeEntryOrigin({ profileRoot: root, pluginHome, entryJournalPath: journal,
     implementationDigest: options.configuration.implementationDigest, compositionDigest: options.configuration.compositionDigest,
+    ...(options.configuration.historicalCompositionDigests
+      ? { historicalCompositionDigests: options.configuration.historicalCompositionDigests } : {}),
     artifactPins: options.configuration.artifactPins, keyrings: options.keyrings,
     captureCurrentLease: () => ({ account: leaseAccount, peer, issuer: account.issuer,
       keyId: options.peer.installationId, assertCurrent: current }),

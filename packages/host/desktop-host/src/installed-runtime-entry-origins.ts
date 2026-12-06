@@ -46,7 +46,9 @@ export function installedRuntimeEntryOrigins(raw: string | undefined, uid: numbe
     return { static: fixed }
   }
 
-  const bundle = fields(value, 'compositionDigest,implementationDigest,plugin,runtimeArtifactPins,schemaVersion')
+  const hasHistory = Object.hasOwn(value, 'historicalCompositionDigests')
+  const historyKey = hasHistory ? ',historicalCompositionDigests' : ''
+  const bundle = fields(value, 'compositionDigest' + historyKey + ',implementationDigest,plugin,runtimeArtifactPins,schemaVersion')
   const plugin = fields(bundle.plugin, 'archiveSha256,artifactPins,packageName,packageVersion,sourceSha')
   const { packageName, packageVersion, archiveSha256, sourceSha } = plugin
   if (packageName !== 'ds-bot' || typeof packageVersion !== 'string' || packageVersion.length > 64 || !version.test(packageVersion)
@@ -60,8 +62,9 @@ export function installedRuntimeEntryOrigins(raw: string | undefined, uid: numbe
     throw Error('invalid_runtime_entry_bootstrap')
   const { implementationDigest, compositionDigest } = bundle
   // Validate the worker's version-one format before initially advertising native support.
-  parseHostRuntimeEntryOriginsConfiguration({
+  const boot = parseHostRuntimeEntryOriginsConfiguration({
     schemaVersion: 1, implementationDigest, compositionDigest,
+    ...(hasHistory ? { historicalCompositionDigests: bundle.historicalCompositionDigests } : {}),
     artifactPins: [...runtimePins, ...pluginPins.map(pin => ({ ...pin, path: join('/ds-bot', pin.path) }))],
   })
 
@@ -79,6 +82,7 @@ export function installedRuntimeEntryOrigins(raw: string | undefined, uid: numbe
       const packageRoot = join(webRoot, 'node_modules', packageName)
       const origins = parseHostRuntimeEntryOriginsConfiguration({
         schemaVersion: 1, implementationDigest, compositionDigest,
+        ...(boot.historicalCompositionDigests ? { historicalCompositionDigests: boot.historicalCompositionDigests } : {}),
         artifactPins: [...runtimePins, ...pluginPins.map(pin => ({ ...pin, path: join(packageRoot, pin.path) }))],
       })
       assertRuntimeEntryOriginArtifacts(origins.artifactPins)

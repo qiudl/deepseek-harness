@@ -31,6 +31,7 @@ it.skipIf(process.platform === 'win32')('projects macOS native pins only onto th
     schemaVersion: 2,
     implementationDigest: hash('entry'),
     compositionDigest: hash('composition'),
+    historicalCompositionDigests: [hash('previous composition')],
     runtimeArtifactPins: [{ path: runtime, sha256: hash('runtime') }],
     plugin: { packageName: 'ds-bot', packageVersion: '0.3.8-slark.1.4', sourceSha: 'a'.repeat(40),
       archiveSha256,
@@ -48,7 +49,7 @@ it.skipIf(process.platform === 'win32')('projects macOS native pins only onto th
   await cp(packageRoot, installed, { recursive: true })
   const actual = await origins(profile)
   expect(actual).toMatchObject({ schemaVersion: 1, implementationDigest: boot.implementationDigest,
-    compositionDigest: boot.compositionDigest })
+    compositionDigest: boot.compositionDigest, historicalCompositionDigests: boot.historicalCompositionDigests })
   expect(actual?.artifactPins.map(pin => pin.path)).toEqual([
     runtime, ...boot.plugin.artifactPins.map(pin => join(installed, pin.relativePath)),
   ])

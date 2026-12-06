@@ -74,6 +74,7 @@ export interface AccountRuntimeEntryOriginOptions {
   readonly entryJournalPath: string
   readonly implementationDigest: string
   readonly compositionDigest: string
+  readonly historicalCompositionDigests?: readonly string[]
   /** Actual verified artifact closure, including the DSBot journal and native-entry implementation. */
   readonly artifactPins: readonly Readonly<{ path: string
     sha256: string }>[]
@@ -304,7 +305,9 @@ export class AccountRuntimeEntryOrigin {
     ownedPath(o.profileRoot, o.entryJournalPath)
     const witness = readRuntimeEntryWitness(o.entryJournalPath, entryId)
     if (witness === undefined || witness.receipt.entryId !== entryId ||
-      witness.receipt.implementationDigest !== o.implementationDigest || witness.receipt.compositionDigest !== o.compositionDigest ||
+      witness.receipt.implementationDigest !== o.implementationDigest ||
+      (witness.receipt.compositionDigest !== o.compositionDigest
+        && !o.historicalCompositionDigests?.includes(witness.receipt.compositionDigest)) ||
       witness.inputs.originalAuthorityDigest !== original.originalAuthorityDigest ||
         witness.inputs.accountAuthorityDigest !== original.accountAuthorityDigest ||
       runtimeEntryBindingDigest(witness.receipt.binding) !== runtimeEntryBindingDigest(original.binding)) unavailable()
