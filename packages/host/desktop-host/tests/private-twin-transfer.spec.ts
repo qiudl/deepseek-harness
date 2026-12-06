@@ -127,6 +127,103 @@ const knowledge = 'slark_personal_knowledge_read' as const
 const toolCall = { ticket, name: knowledge, arguments: { search: 'authorized query' } } as const
 const bound = { bound: true, tools: [knowledge] } as const
 
+it('routes outstanding tool claims to their respective Workbench receipts', async () => {
+  const { transfer, owner, operate } = fixture()
+  const secondTicket = Buffer.alloc(32, 48).toString('base64url')
+  operate.mockResolvedValueOnce(bound).mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  await transfer.execute({ ...executionBind, receipt: otherProfile }, owner)
+
+  operate.mockResolvedValueOnce({ request: toolCall })
+  await transfer.execute(executionClaim, owner)
+  operate.mockResolvedValueOnce({ request: { ...toolCall, ticket: secondTicket } })
+  await expect(transfer.execute({ ...executionClaim, receipt: otherProfile }, owner))
+    .resolves.toMatchObject({ state: 'claimed', ticket: secondTicket })
+
+  operate.mockResolvedValueOnce({ released: true })
+  await transfer.execute(executionRelease, owner)
+  operate.mockResolvedValueOnce({ current: true })
+  await expect(transfer.execute({ operation: 'execution-read', ticket: secondTicket, offset: 0 }, owner))
+    .resolves.toMatchObject({ state: 'chunk', ticket: secondTicket })
+  expect(operate).toHaveBeenLastCalledWith({ operation: 'execution-check', receipt: otherProfile, ticket: secondTicket },
+    expect.any(AbortSignal))
+})
+
+it('keeps the original tool lease when the Worker repeats its ticket for a different receipt', async () => {
+  const { transfer, owner, operate } = fixture()
+  operate.mockResolvedValueOnce(bound).mockResolvedValueOnce(bound)
+  await transfer.execute(executionBind, owner)
+  await transfer.execute({ ...executionBind, receipt: otherProfile }, owner)
+  operate.mockResolvedValueOnce({ request: toolCall })
+  await transfer.execute(executionClaim, owner)
+  operate.mockResolvedValueOnce({ request: toolCall })
+  await expect(transfer.execute({ ...executionClaim, receipt: otherProfile }, owner))
+    .rejects.toMatchObject({ code: 'stale' })
+  operate.mockResolvedValueOnce({ current: true })
+  await expect(transfer.execute({ operation: 'execution-read', ticket, offset: 0 }, owner))
+    .resolves.toMatchObject({ state: 'chunk', ticket })
+  expect(operate).toHaveBeenLastCalledWith({ operation: 'execution-check', receipt: executionReceipt, ticket },
+    expect.any(AbortSignal))
+})
+
+it('keeps snapshot chunks readable across interleaved Workbench receipts', async () => {
+  const { transfer, owner, operate } = fixture()
+  const snapshot = (id: string) => ({ type: 'snapshot', header: { id,
+    agentPreset: 'private-workbench-turn', isSeeded: false }, hasMore: false, records: ['x'.repeat(30_000)] })
+  const open = { operation: 'execution-session-snapshot', receipt: executionReceipt } as const
+  const second = { ...open, receipt: otherProfile }
+  operate.mockResolvedValueOnce({ snapshot: snapshot(executionReceipt) })
+  const header = await transfer.execute(open, owner)
+  if (header.state !== 'execution-session-snapshot') throw Error('expected first snapshot')
+  operate.mockResolvedValueOnce({ snapshot: null })
+  await expect(transfer.execute(second, owner)).resolves.toMatchObject({ state: 'execution-session-absent' })
+  operate.mockResolvedValueOnce({ snapshot: snapshot(otherProfile) })
+  const secondHeader = await transfer.execute(second, owner)
+  if (secondHeader.state !== 'execution-session-snapshot') throw Error('expected second snapshot')
+
+  for (const snapshotHeader of [header, secondHeader]) {
+    const read = { operation: 'execution-session-read', ticket: snapshotHeader.ticket, offset: 0 } as const
+    const initial = await transfer.execute(read, owner)
+    if (initial.state !== 'chunk') throw Error('expected first chunk')
+    const offset = Buffer.from(initial.bytes, 'base64url').length
+    expect(offset).toBeLessThan(snapshotHeader.total_bytes)
+    await expect(transfer.execute({ ...read, offset }, owner)).resolves.toMatchObject({ state: 'chunk', offset })
+    await expect(transfer.execute(read, owner)).rejects.toMatchObject({ code: 'stale' })
+  }
+})
+
+it('queues a Workbench command while the shared connection awaits a Worker response', async () => {
+  const { transfer, owner, operate } = fixture()
+  const first = Promise.withResolvers<PrivateTwinWorkerReply>()
+  operate.mockImplementationOnce(() => first.promise).mockResolvedValueOnce({ snapshot: null })
+  const open = { operation: 'execution-session-snapshot', receipt: executionReceipt } as const
+  const observing = transfer.execute(open, owner)
+  const queued = transfer.execute({ ...open, receipt: otherProfile }, owner)
+  const settled = Promise.all([observing, queued])
+  first.resolve({ snapshot: null })
+  await expect(settled).resolves.toEqual([
+    { state: 'execution-session-absent', profile_id: originalProfile, receipt: executionReceipt },
+    { state: 'execution-session-absent', profile_id: originalProfile, receipt: otherProfile },
+  ])
+})
+
+it('bounds unread Workbench snapshots without evicting a different receipt', async () => {
+  const { transfer, owner, operate } = fixture()
+  const open = (index: number) => {
+    const receipt = `875b290c-dcea-4dc0-8009-d38d8c3eec3${index}`
+    operate.mockResolvedValueOnce({ snapshot: { type: 'snapshot', header: { id: receipt,
+      agentPreset: 'private-workbench-turn', isSeeded: false }, hasMore: false, records: [] } })
+    return transfer.execute({ operation: 'execution-session-snapshot', receipt }, owner)
+  }
+  const first = await open(0)
+  if (first.state !== 'execution-session-snapshot') throw Error('expected first snapshot')
+  for (let index = 1; index < 8; index++) await open(index)
+  await expect(open(8)).rejects.toMatchObject({ code: 'busy' })
+  await expect(transfer.execute({ operation: 'execution-session-read', ticket: first.ticket, offset: 0 }, owner))
+    .resolves.toMatchObject({ state: 'chunk', ticket: first.ticket })
+  await expect(open(8)).resolves.toMatchObject({ state: 'execution-session-snapshot' })
+})
+
 it('refuses a fragment when the active Worker has revoked that receipt and ticket', async () => {
   const { transfer, owner, operate } = fixture()
   operate.mockResolvedValueOnce(bound)
