@@ -958,6 +958,8 @@ export interface ProfilePrivateTwinRequest extends Omit<ProfileBotIdentityReques
   readonly method: 'profile.private_twin'
   readonly params: Omit<ProfileBotIdentityRequest['params'], 'bot_id'> & {
     readonly command: import('./private-twin.ts').HostPrivateTwinCommand
+    /** Required by the codec for receipt-bound execution operations. */
+    readonly expected_profile_id?: string
   }
 }
 

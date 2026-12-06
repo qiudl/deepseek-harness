@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   parsePrivateTwinWorkerCommand, parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult,
+  privateTwinFile, privateTwinKnowledge,
 } from '../src/private-twin-worker-protocol.ts'
 
 const ticket = Buffer.alloc(32, 47).toString('base64url')
@@ -41,5 +42,80 @@ it('preserves terminal result status and rejects non-text or oversized reply bod
   }
   for (const value of [null, { state: 'unknown' }, { state: 'failed', receipt: ticket }, { state: 'accepted', receipt: 'x' }]) {
     expect(() => parsePrivateTwinWorkerResult(value)).toThrow('invalid_private_twin_worker_frame')
+  }
+})
+
+it('keeps the worker role response bound to the requested Bot', () => {
+  const command = { operation: 'project-role', botId: 'bot' } as const
+  const role = { botId: 'bot', isHome: false, lastHomeAssignmentId: null }
+  expect(parsePrivateTwinWorkerCommand(command)).toEqual(command)
+  expect(parsePrivateTwinWorkerReply(command, role)).toEqual(role)
+  expect(() => parsePrivateTwinWorkerReply(command, { ...role, botId: 'chief' }))
+    .toThrow('invalid_private_twin_worker_frame')
+})
+
+it('validates receipt-scoped Worker calls and the exact exposed tool catalog', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const bind = { operation: 'execution-bind', receipt, presetId: 'private-workbench-turn', allowFile: false } as const
+  const claim = { operation: 'execution-claim', receipt } as const
+  const release = { operation: 'execution-release', receipt } as const
+  const ticket = Buffer.alloc(32, 47).toString('base64url')
+  const finish = { operation: 'execution-finish', receipt, ticket, result: { outcome: 'created' } } as const
+  for (const command of [bind, claim, release, finish]) expect(parsePrivateTwinWorkerCommand(command)).toEqual(command)
+  const knowledge = { bound: true, tools: [privateTwinKnowledge] }
+  const fileBinding = { ...bind, allowFile: true } as const
+  const knowledgeAndFile = { bound: true, tools: [privateTwinKnowledge, privateTwinFile] }
+  expect(parsePrivateTwinWorkerReply(bind, knowledge)).toEqual(knowledge)
+  expect(parsePrivateTwinWorkerReply(fileBinding, knowledgeAndFile)).toEqual(knowledgeAndFile)
+  expect(() => parsePrivateTwinWorkerReply(bind, knowledgeAndFile)).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(fileBinding, knowledge)).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(fileBinding, { bound: true, tools: [privateTwinFile, privateTwinKnowledge] }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(parsePrivateTwinWorkerReply(claim, { request: null })).toEqual({ request: null })
+  for (const result of [{ ...knowledge, tools: ['different-tool'] }, { bound: true, tools: [] }, { ...knowledge, bound: false }])
+    expect(() => parsePrivateTwinWorkerReply(bind, result)).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(release, { released: false })).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(claim, { request: { ticket, name: 'outside-catalog', arguments: {} } }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerCommand({ ...finish, result: { answer: 'a'.repeat(65_536) } }))
+    .toThrow('invalid_private_twin_worker_frame')
+})
+
+it('checks a receipt-bound tool ticket without accepting a completion payload', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const command = { operation: 'execution-check', receipt, ticket } as const
+  expect(parsePrivateTwinWorkerCommand(command)).toEqual(command)
+  expect(parsePrivateTwinWorkerReply(command, { current: true })).toEqual({ current: true })
+  for (const invalid of [{ ...command, result: {} }, { ...command, ticket: 'wrong-ticket' }, { ...command, receipt: 'wrong-receipt' }]) {
+    expect(() => parsePrivateTwinWorkerCommand(invalid)).toThrow()
+  }
+  for (const response of [{ current: false }, { completed: true }]) {
+    expect(() => parsePrivateTwinWorkerReply(command, response)).toThrow('invalid_private_twin_worker_frame')
+  }
+})
+
+it('checks that a Workbench Worker acknowledges the same Session, preset and complete bounded snapshot', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const prepare = { operation: 'execution-session-prepare', receipt } as const
+  const prompt = { operation: 'execution-session-prompt', receipt, content: 'read my notes' } as const
+  const read = { operation: 'execution-session-snapshot', receipt } as const
+  const header = { id: receipt, agentPreset: 'private-workbench-turn', isSeeded: false }
+  const snapshot = { type: 'snapshot', header, hasMore: false, records: [] }
+  expect(parsePrivateTwinWorkerCommand(prompt)).toEqual(prompt)
+  expect(() => parsePrivateTwinWorkerCommand({ ...prompt, receipt: 'wrong-session' })).toThrow()
+  expect(() => parsePrivateTwinWorkerCommand({ ...prompt, content: ' ' })).toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(prepare, { sessionId: receipt, presetId: 'another-preset' }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(prepare, { sessionId: 'other-session', presetId: header.agentPreset }))
+    .toThrow('invalid_private_twin_worker_frame')
+  const prepared = { sessionId: receipt, presetId: header.agentPreset }
+  expect(parsePrivateTwinWorkerReply(prepare, prepared)).toEqual(prepared)
+  expect(() => parsePrivateTwinWorkerReply(prompt, { accepted: false })).toThrow('invalid_private_twin_worker_frame')
+  expect(parsePrivateTwinWorkerReply(read, { snapshot: null })).toEqual({ snapshot: null })
+  expect(parsePrivateTwinWorkerReply(read, { snapshot })).toEqual({ snapshot })
+  for (const frame of [{ ...snapshot, hasMore: true },
+    { ...snapshot, header: { ...header, id: 'other-session' } },
+    { ...snapshot, records: ['a'.repeat(1_048_576)] }]) {
+    expect(() => parsePrivateTwinWorkerReply(read, { snapshot: frame })).toThrow('invalid_private_twin_worker_frame')
   }
 })

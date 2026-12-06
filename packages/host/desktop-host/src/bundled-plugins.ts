@@ -22,7 +22,8 @@ const archiveName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.tgz$/u
 const sha256 = /^[0-9a-f]{64}$/u
 const entryId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
 const MAX_CATALOG_BYTES = 65_536
-const MAX_CATALOG_PLUGINS = 33
+// macOS keeps 34 versioned pins for recovery and adds one plugin for the private Workbench pilot.
+const MAX_CATALOG_PLUGINS = 35
 const MAX_ARCHIVE_BYTES = 33_554_432
 /** Profile-owned, content-addressed archive directory relative to `profiles/web`. */
 export const BUNDLED_ARCHIVE_DIRECTORY = '.bundled-plugins'

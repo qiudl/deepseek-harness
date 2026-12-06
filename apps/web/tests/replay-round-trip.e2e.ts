@@ -124,22 +124,35 @@ describe('web e2e: fresh round trip through the real assembly', () => {
     let accepted = false
     try {
       await input.fill(PROMPT)
-      const admitted = page.waitForResponse('**/api/session/prompt')
-      const [echoSnapshot, response] = await Promise.all([
-        input.evaluate(async (element, prompt) => {
-          element.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
-          }))
-          // sendSession registered its paint yield first. This frame observes the
-          // composer holding the message while the Host has not accepted it yet.
-          await new Promise<void>((resolve) => { requestAnimationFrame(() => { resolve() }) })
+      const promptUrl = '**/api/session/prompt'
+      const releasePrompt = Promise.withResolvers<undefined>()
+      await page.route(promptUrl, async (route) => {
+        await releasePrompt.promise
+        await route.continue()
+      }, { times: 1 })
+      const admitted = page.waitForResponse(promptUrl)
+      const capturePendingSubmission = async () => {
+        // Hold the request until the pending UI has been captured. A fast Host
+        // can otherwise accept it before the browser reaches the next frame.
+        await Promise.all([
+          page.waitForRequest(promptUrl),
+          input.evaluate((element) => {
+            element.dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+            }))
+          }),
+        ])
+        return input.evaluate((element, prompt) => {
           const echo = document.querySelector<HTMLElement>('[data-submission-echo]')
           return [
             `echo: ${echo?.textContent?.includes(prompt) === true ? prompt : '(missing)'}`,
             `composer: ${JSON.stringify(element.textContent ?? '')}`,
             `contenteditable: ${element.getAttribute('contenteditable')}`,
           ].join('\n')
-        }, PROMPT),
+        }, PROMPT)
+      }
+      const [echoSnapshot, response] = await Promise.all([
+        capturePendingSubmission().finally(() => { releasePrompt.resolve(undefined) }),
         admitted,
       ])
       expect(await response.json()).toMatchObject({ result: { ok: true, value: { accepted: true } } })
