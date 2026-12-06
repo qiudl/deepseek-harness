@@ -2464,7 +2464,7 @@ export class HostControlAuthority {
           if (command.action === 'reconcile_root' && !this.options.rootPendingLookupSupported) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'recover_root' && !this.options.rootLookupSupported) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'prepare_root' && !this.options.rootAnalysisSupported) throw new HostAuthorityError('upgrade_required')
-          if ((command.action === 'capture_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
+          if ((command.action === 'capture_root' || command.action === 'capture_group_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
             && !this.options.rootCaptureSupported) throw new HostAuthorityError('upgrade_required')
           const { ownerId: _connectionOwner,...resumeAccount }=account
           const resumeBinding=createHash('sha256').update(JSON.stringify(['dsh-root-live-resume-v1',identity.installationId,
@@ -2631,7 +2631,7 @@ export class HostControlAuthority {
               ? parseHostRootAnalysisOutput({ ...evidence, analysis_receipt: signOutput(evidence.dispatch, evidence.output_digest) })
               : evidence }
           }
-          else if (command.action === 'capture_root') {
+          else if (command.action === 'capture_root' || command.action === 'capture_group_root') {
             result = parseHostCollaborationAnalysisResult({ kind: 'root_captured', capture: value })
             /* v8 ignore next -- The strict result parser retains the explicit root_captured discriminant above. */
             if (result.kind !== 'root_captured') throw new HostAuthorityError('unavailable')
@@ -5039,7 +5039,7 @@ export class UnixHostClient {
     if (command.action === 'reconcile_root' && !this.inspection.capabilities.includes('profile.root_pending_lookup' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
     if (command.action === 'recover_root' && !this.inspection.capabilities.includes('profile.root_lookup' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
     if (command.action === 'prepare_root' && !this.inspection.capabilities.includes('profile.root_analysis' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
-    if ((command.action === 'capture_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
+    if ((command.action === 'capture_root' || command.action === 'capture_group_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
       && !this.inspection.capabilities.includes('profile.root_capture' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
     const request: ProfileCollaborationAnalysisRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.collaboration_analysis', params: {
@@ -5047,7 +5047,7 @@ export class UnixHostClient {
       } }
     const frame = await this.callCurrentPeer(request, active)
     const result = parseHostCollaborationAnalysisResult(frame.result)
-    if (command.action === 'capture_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root') {
+    if (command.action === 'capture_root' || command.action === 'capture_group_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root') {
       const row = result.kind === 'root_captured' ? result.capture : result.kind === 'root_prepared' ? result.preparation : undefined
       const root = result.kind === 'root_capture_released' ? result.root : row && typeof row === 'object' && !Array.isArray(row)
         && 'root' in row ? parseHostRootSubmissionDescriptor(row.root) : undefined
@@ -5071,7 +5071,7 @@ export class UnixHostClient {
             Buffer.from(receipt.signature, 'base64url'))) throw new HostAuthorityError('unauthorized')
       }
     }
-    const expected = command.action === 'task_coordination' ? 'task_coordination' : command.action === 'capture_root' ? 'root_captured' : command.action === 'release_captured_root' ? 'root_capture_released' : command.action === 'start_captured_root' ? 'root_prepared' : command.action === 'read_source_output' ? 'source_output' : command.action === 'project_operation_memory' ? 'project_operation_memory' : command.action === 'root_operation_origin' ? 'root_operation_origin' : command.action === 'root_feedback' ? 'root_feedback' : command.action === 'root_execution_journal' ? 'root_execution_journal' : command.action === 'read_root_attempt' ? 'root_attempt_evidence' : command.action === 'prepare_root_attempt' ? 'root_attempt_prepared' : command.action === 'read_root_diagnostic' ? 'root_diagnostic' : command.action === 'read_root_output' ? 'root_output' : (command.action === 'prepare_root' || command.action === 'recover_root' || command.action === 'reconcile_root' || command.action === 'resume_root') ? 'root_prepared' : command.action === 'capture_reply' ? 'reply_source' : (command.action === 'prepare' || command.action === 'resume_source' || command.action === 'prepare_clarification') ? 'prepared' : 'output'
+    const expected = command.action === 'task_coordination' ? 'task_coordination' : (command.action === 'capture_root' || command.action === 'capture_group_root') ? 'root_captured' : command.action === 'release_captured_root' ? 'root_capture_released' : command.action === 'start_captured_root' ? 'root_prepared' : command.action === 'read_source_output' ? 'source_output' : command.action === 'project_operation_memory' ? 'project_operation_memory' : command.action === 'root_operation_origin' ? 'root_operation_origin' : command.action === 'root_feedback' ? 'root_feedback' : command.action === 'root_execution_journal' ? 'root_execution_journal' : command.action === 'read_root_attempt' ? 'root_attempt_evidence' : command.action === 'prepare_root_attempt' ? 'root_attempt_prepared' : command.action === 'read_root_diagnostic' ? 'root_diagnostic' : command.action === 'read_root_output' ? 'root_output' : (command.action === 'prepare_root' || command.action === 'recover_root' || command.action === 'reconcile_root' || command.action === 'resume_root') ? 'root_prepared' : command.action === 'capture_reply' ? 'reply_source' : (command.action === 'prepare' || command.action === 'resume_source' || command.action === 'prepare_clarification') ? 'prepared' : 'output'
     if (command.action === 'resume_source' && (result.kind !== 'prepared' || !result.preparation || typeof result.preparation !== 'object' ||
       Array.isArray(result.preparation) || !('kind' in result.preparation) || result.preparation.kind !== 'prepared')) throw new HostAuthorityError('unavailable')
     if (command.action === 'resume_root' && (result.kind !== 'root_prepared' || !result.preparation || typeof result.preparation !== 'object' || Array.isArray(result.preparation) || !('kind' in result.preparation) || result.preparation.kind !== 'prepared')) throw new HostAuthorityError('unavailable')
