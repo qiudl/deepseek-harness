@@ -70,16 +70,26 @@ describe('actual startup runtime-entry ownership', () => {
     expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession(h.agent)).toBeUndefined()
   })
 
-  it('never qualifies resume or a caller-provided different Agent object for startup birth', async () => {
+  it('attests a reopened writer only for an opted-in consumer and rejects the old writer and caller objects', async () => {
     const h = await harness()
     await h.ctx.agentLoop.readOriginalInvocationEntrySession(h.agent)
     const owned = await h.ctx.agents.create({ sessionId: SessionId('resume-native-unavailable'), agentOptions: { provider: 'mock', model: 'mock' } })
-    await h.ctx.agentLoop.readOriginalInvocationEntrySession(owned.agent)
+    owned.agent.inject(createUserMessage({ content: [{ type: 'text', text: 'durable group input' }], source: { kind: 'user' } }))
+    const initial = await h.ctx.agentLoop.readOriginalInvocationEntrySession(owned.agent)
+    expect(initial?.prefixLogDigest).toMatch(/^[a-f0-9]{64}$/u)
     await owned.dispose()
+    expect(initial?.isCurrent()).toBe(false)
     const resumed = (await h.ctx.agentLoop.resume(h.ctx, { resumeSessionId: SessionId('resume-native-unavailable'),
       agentOptions: { provider: 'mock', model: 'mock' } })).agent
     expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession(resumed)).toBeUndefined()
-    expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession({ ...h.agent })).toBeUndefined()
+    const restored = await h.ctx.agentLoop.readOriginalInvocationEntrySession(resumed, { allowResumed: true })
+    expect(restored).toBeDefined()
+    expect(restored?.session).toBe(resumed.session)
+    expect(restored?.prefixLogDigest).toMatch(/^[a-f0-9]{64}$/u)
+    expect(restored?.birthReceiptDigest).toBe(initial?.birthReceiptDigest)
+    expect(restored?.sessionAuthorityDigest).not.toBe(initial?.sessionAuthorityDigest)
+    expect(restored?.isCurrent()).toBe(true)
+    expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession({ ...resumed }, { allowResumed: true })).toBeUndefined()
   })
 
   it('refuses a newly routed unacknowledged prefix racing the header-only metadata probe', async () => {

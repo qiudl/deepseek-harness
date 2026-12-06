@@ -346,7 +346,9 @@ export class SessionController extends TypertRemoteService {
         && sameService(ctx.get('sessionPersistence'), persistence)
       const retained = () => selected !== undefined && this.collaborationConsumerLive.get(selected[0]) === live
       if (!live?.execution || !loop || !persistence || !current() || !retained()) return null
-      const durable = await loop.readOriginalInvocationEntrySession(agent)
+      const durable = await loop.readOriginalInvocationEntrySession(agent, {
+        allowResumed: ctx.workspaceRegistry.isGroupInputBlocked(agent.id),
+      })
       if (!durable || !durable.isCurrent() || !durable.prefixLogDigest || !current() || !retained()) return null
       const state = this.collaborationTaskDurability.stateOf(session)
       if (!state.complete || state.turn !== live.execution.turn || state.end && state.end.seq >= durable.logOffset
@@ -1201,14 +1203,17 @@ export class SessionController extends TypertRemoteService {
     if (parsed.action !== 'root_execution_journal') throw Error('runtime_entry_execution_invalid')
     const operation = parsed.operation, host = this.ctx.get('runtimeEntryConsumerHost'), owned = AbortSignal.any([signal, this.collaborationLifetime.signal])
     const sessionId = SessionId(operation.target.session_id), workspaceId = WorkspaceId(operation.target.workspace_id)
-    const agent = this.ctx.agents.get(sessionId), session = this.ctx.sessions.get(sessionId),
-      workspace = this.ctx.workspaceRegistry.get(workspaceId)
-    if (!host || !agent || !session || agent.session !== session || !host.supports(agent)) return { supported: false, record: null }
+    let agent = this.ctx.agents.get(sessionId), session = this.ctx.sessions.get(sessionId)
+    const workspace = this.ctx.workspaceRegistry.get(workspaceId)
+    const coldGroup = agent === undefined && session === undefined && workspace !== undefined
+      && this.ctx.workspaceRegistry.isGroupInputBlocked(sessionId)
+    if (!host || (!coldGroup && (!agent || !session || agent.session !== session || !host.supports(agent))))
+      return { supported: false, record: null }
     const current = () => {
       owned.throwIfAborted(); host.lifetime.throwIfAborted()
       if (this.ctx.get('runtimeEntryConsumerHost') !== host || this.ctx.agents.get(sessionId) !== agent
         || this.ctx.sessions.get(sessionId) !== session || this.ctx.workspaceRegistry.get(workspaceId) !== workspace
-        || !host.supports(agent)) throw Error('runtime_entry_consumer_authority_lost')
+        || (agent !== undefined && !host.supports(agent))) throw Error('runtime_entry_consumer_authority_lost')
     }
     current()
     await this.inspectCollaborationMembership(sessionId, workspaceId, owned); current()
@@ -1230,6 +1235,17 @@ export class SessionController extends TypertRemoteService {
     if (matches.length !== 1) throw Error('runtime_entry_execution_missing')
     const execution = matches[0]
     if (!execution) throw Error('runtime_entry_execution_missing')
+    if (coldGroup) {
+      if (!this.ctx.workspaceRegistry.isGroupInputBlocked(sessionId)) return { supported: false, record: null }
+      const restored = await this.resolveAgent(sessionId)
+      owned.throwIfAborted(); host.lifetime.throwIfAborted()
+      if ('error' in restored || !this.ctx.workspaceRegistry.isGroupInputBlocked(sessionId))
+        return { supported: false, record: null }
+      agent = restored.agent
+      session = agent.session
+      current()
+    }
+    if (!agent || !session) return { supported: false, record: null }
     const consumers = await this.openConsumptionJournal(); current()
     const existing = consumers.read({ namespace_id: header.namespace_id, root_task_id: execution.root.root_task_id,
       root_trace_id: execution.root.root_trace_id, execution_command_id: execution.execution_command_id,

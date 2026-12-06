@@ -52,7 +52,7 @@ export interface OriginalInvocationEntryRuntime extends Agent {
   startOriginalInvocationEntry(occurrence: OriginalInvocationEntryOccurrence): boolean
 }
 
-/** Private factory-owned startup witness, never minted from a current header or a caller flag. */
+/** Private factory-owned durable Session witness bound to the current exclusive writer. */
 export interface OriginalInvocationEntrySessionWitness {
   readonly session: Session
   readonly birthReceiptDigest: string
@@ -62,7 +62,7 @@ export interface OriginalInvocationEntrySessionWitness {
   /** Original durable logical prefix digest, absent when this backend cannot attest it without a body read. */
   readonly prefixLogDigest?: string | undefined
   readonly surfaceGeneration: number
-  /** @returns Whether the original startup handle, backend, Session and exclusive writer remain current. */
+  /** @returns Whether the write handle, backend, Session and exclusive writer remain current. */
   isCurrent(): boolean
 }
 import type {} from '@deepseek-ai/dsh-system-prompt'
