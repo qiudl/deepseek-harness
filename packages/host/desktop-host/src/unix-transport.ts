@@ -3390,6 +3390,10 @@ export class HostControlAuthority {
           ...(this.options.collaborationAnalysis && this.options.rootLiveResumeSupported ? ['profile.root_live_resume'] : []),
           ...(this.options.collaborationAnalysis && this.options.rootFeedbackSupported ? ['profile.root_feedback'] : []),
           ...(this.options.collaborationAnalysis && this.options.projectOperationOriginSupported ? ['profile.project_operation_origin'] : []),
+          ...(this.options.collaborationAnalysis && this.options.projectOperationMemoryEnvironments?.length
+            && this.options.createProjectOperationMemoryMetadata && this.options.createProjectOperationMemorySourceExports
+            && this.options.createProjectOperationMemoryRecipientImports && this.options.createTwinBindingReceiptStore
+            && this.options.resolveBotIdentity ? ['profile.project_operation_memory'] : []),
           ...(this.options.runtimeEntryOrigins && this.options.runtimeEntryReceiver && this.options.runtimeEntryProfileRoot
             && this.options.runtimeEntryKeyrings?.length ? ['profile.runtime_entry'] : []),
           ...(this.options.collaborationAnalysis && this.options.rootFeedbackSupported && this.options.rootContinuationSupported ? ['profile.root_continuation'] : []),
