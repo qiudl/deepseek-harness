@@ -3,7 +3,7 @@ import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'no
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync,
   rmSync, writeFileSync } from 'node:fs'
 import type { Stats } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { endianness, tmpdir } from 'node:os'
 import { join, resolve, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
@@ -74,6 +74,7 @@ export interface AccountRuntimeEntryOriginOptions {
   readonly entryJournalPath: string
   readonly implementationDigest: string
   readonly compositionDigest: string
+  readonly historicalCompositionDigests?: readonly string[]
   /** Actual verified artifact closure, including the DSBot journal and native-entry implementation. */
   readonly artifactPins: readonly Readonly<{ path: string
     sha256: string }>[]
@@ -135,6 +136,22 @@ function descriptorDigest(fd: number, size: number) {
   }
   return digest.digest('hex')
 }
+/** SQLite's native-endian WAL index must confirm a complete checkpoint before an empty WAL is admitted. */
+function hasEmptyWalIndex(bytes: Buffer): boolean {
+  const indexHeaderBytes = 48, checkpointHeaderOffset = indexHeaderBytes * 2
+  const indexVersion = 3007000, initializedOffset = 12, lastFrameOffset = 16, checksumOffset = 40
+  if (bytes.length < 136 || !bytes.subarray(0, indexHeaderBytes).equals(bytes.subarray(indexHeaderBytes, checkpointHeaderOffset)))
+    return false
+  const read = endianness() === 'LE' ? (offset: number) => bytes.readUInt32LE(offset) : (offset: number) => bytes.readUInt32BE(offset)
+  if (read(0) !== indexVersion || bytes[initializedOffset] !== 1 || read(lastFrameOffset) !== 0
+    || read(checkpointHeaderOffset) !== 0) return false
+  let a = 0, b = 0
+  for (let offset = 0; offset < checksumOffset; offset += 8) {
+    a = (a + read(offset) + b) >>> 0
+    b = (b + read(offset + 4) + a) >>> 0
+  }
+  return a === read(checksumOffset) && b === read(checksumOffset + 4)
+}
 /** SQLite opens only the private copy. Original WAL/SHM descriptors stay read-only through both content fences. */
 function sourceSnapshot(root: string, home: string) {
   const sourceDirectory = ownedPath(root, home, true)
@@ -152,7 +169,8 @@ function sourceSnapshot(root: string, home: string) {
     let total = 0
     for (const suffix of ['', '-wal', '-shm']) {
       const path = join(home, 'project-operations.sqlite' + suffix), stat = ownedPath(root, path)
-      if (stat.size === 0 || stat.size > MAX_SOURCE_FILE_BYTES || !Number.isSafeInteger(stat.size)) unavailable()
+      if ((stat.size === 0 && suffix !== '-wal') || stat.size > MAX_SOURCE_FILE_BYTES
+        || !Number.isSafeInteger(stat.size)) unavailable()
       total += stat.size
       if (total > MAX_SOURCE_TOTAL_BYTES) unavailable()
       const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -167,6 +185,7 @@ function sourceSnapshot(root: string, home: string) {
     directory = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-runtime-entry-read-')))
     file(directory, true)
     const path = join(directory, 'project-operations.sqlite')
+    const emptyWal = sources[1]?.stat.size === 0
     for (const source of sources) {
       const bytes = Buffer.alloc(source.stat.size)
       for (let offset = 0; offset < bytes.length;) {
@@ -174,6 +193,7 @@ function sourceSnapshot(root: string, home: string) {
         if (count === 0) unavailable()
         offset += count
       }
+      if (emptyWal && source.suffix === '-shm' && !hasEmptyWalIndex(bytes)) unavailable()
       source.digest = hash(bytes)
       writeFileSync(path + source.suffix, bytes, { flag: 'wx', mode: 0o600 })
     }
@@ -188,7 +208,7 @@ function sourceSnapshot(root: string, home: string) {
     assertCurrent()
     const generation = hash(JSON.stringify(sources.map(source => [source.stat.dev, source.stat.ino, source.stat.size,
       source.stat.mtimeMs, source.stat.ctimeMs, source.digest])))
-    return { path, generation, assertCurrent, cleanup }
+    return { path, generation, emptyWal, assertCurrent, cleanup }
   } catch (error) { cleanup(); throw error }
 }
 function event(candidate: ProjectOperationRuntimeEntryCandidate, sequence: string) {
@@ -247,10 +267,10 @@ export class AccountRuntimeEntryOrigin {
     let db: DatabaseSync | undefined
     try {
       db = new DatabaseSync(snapshot.path)
-      // SQLite validates and applies committed WAL only inside the disposable copy; a discarded WAL cannot qualify stale main data.
+      // SQLite validates and applies committed WAL only inside the disposable copy.
       const checkpoint = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
-      if (checkpoint?.busy !== 0 || typeof checkpoint.log !== 'number' || checkpoint.log <= 0 ||
-        checkpoint.checkpointed !== checkpoint.log) unavailable()
+      if (checkpoint?.busy !== 0 || typeof checkpoint.log !== 'number' || checkpoint.log < 0 ||
+        (checkpoint.log === 0) !== snapshot.emptyWal || checkpoint.checkpointed !== checkpoint.log) unavailable()
       db.exec('PRAGMA query_only=ON; BEGIN')
       if (db.prepare('PRAGMA application_id').get()?.application_id !== 0 ||
         db.prepare('PRAGMA user_version').get()?.user_version !== 0) unavailable()
@@ -304,7 +324,9 @@ export class AccountRuntimeEntryOrigin {
     ownedPath(o.profileRoot, o.entryJournalPath)
     const witness = readRuntimeEntryWitness(o.entryJournalPath, entryId)
     if (witness === undefined || witness.receipt.entryId !== entryId ||
-      witness.receipt.implementationDigest !== o.implementationDigest || witness.receipt.compositionDigest !== o.compositionDigest ||
+      witness.receipt.implementationDigest !== o.implementationDigest ||
+      (witness.receipt.compositionDigest !== o.compositionDigest
+        && !o.historicalCompositionDigests?.includes(witness.receipt.compositionDigest)) ||
       witness.inputs.originalAuthorityDigest !== original.originalAuthorityDigest ||
         witness.inputs.accountAuthorityDigest !== original.accountAuthorityDigest ||
       runtimeEntryBindingDigest(witness.receipt.binding) !== runtimeEntryBindingDigest(original.binding)) unavailable()

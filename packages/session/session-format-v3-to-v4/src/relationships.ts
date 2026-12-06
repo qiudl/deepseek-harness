@@ -57,6 +57,8 @@ class Relationships {
   provider: SessionFormatJsonValue | undefined
   surface: number[] = []
   protectedHead: number | undefined
+  ordinarySeedEnd: number | undefined
+  appendedPromptAfterSeed = false
   compaction: Compaction | undefined
   readonly tools = new Map<string, ToolState>()
   readonly dispatches = new Map<string, { data: SessionFormatJsonObject; settled: boolean }>()
@@ -123,8 +125,15 @@ class Relationships {
 
   foldSurface(event: SessionFormatEvent): void {
     if (!SURFACE_TYPES.has(event.type)) return
-    if (event.type === 'system/message' && this.surface.length > 0 && this.protectedHead === undefined) {
-      throw new SessionFormatError('system/message requires a protected first surface head')
+    if (event.type === 'system/message' && this.surface.length > 0 && this.protectedHead === undefined
+      && !this.appendedPromptAfterSeed) {
+      // A restored ordinary seed can already contain messages when the first driver step appends its prompt.
+      const seedEnd = this.ordinarySeedEnd
+      if (seedEnd === undefined || this.turn !== 1 || this.step !== 1 || event['surfaceOp'] !== 'append'
+        || this.surface.some(seq => seq >= seedEnd)) {
+        throw new SessionFormatError('system/message requires a protected first surface head')
+      }
+      this.appendedPromptAfterSeed = true
     }
     if (event['surfaceOp'] === 'append') {
       if (event.type === 'system/message' && this.surface.length === 0) this.protectedHead = event.seq
@@ -324,7 +333,10 @@ class Relationships {
         if (event['surfaceOp'] !== 'append' && source['kind'] === 'compact-checkpoint') this.compactionOwner(source, 'compaction checkpoint')
         break
       }
-      case 'session/end-seed': this.compaction = undefined; break
+      case 'session/end-seed':
+        if (!this.artifact.header.isSeeded && this.turn === null && this.nextTurn === 1) this.ordinarySeedEnd = event.seq
+        this.compaction = undefined
+        break
     }
   }
 }

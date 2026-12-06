@@ -421,6 +421,25 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
   }
 
   /**
+   * Read the effective Bot Home already selected by the current Profile worker.
+   * @param profileId Authorized Profile identity.
+   * @returns Original Home or the Home of its committed code/data upgrade.
+   */
+  runtimeEntryHome(profileId: string): string {
+    const profile = this.options.profile(profileId)
+    const home = this.options.home(profileId)
+    if (home === undefined || !ownedHome.test(home)) throw new ProfileUpgradeFailure('profile_upgrade_custom_home')
+    if (home !== 'bot') {
+      const entry = this.options.journal.read(profileId, home.slice('bot-upgrades/'.length))
+      if (entry.phase !== 'committed' || entry.bindingDigest !== binding(profile)
+        || this.dependency(profileId) !== bundledDependencySpec(entry.targetDigest)) {
+        throw new ProfileUpgradeFailure('profile_upgrade_selection_changed')
+      }
+    }
+    return join(this.options.profileRoot(profileId), home)
+  }
+
+  /**
    * Refuse a code/data mismatch on later starts, including a manual package-only downgrade.
    * @param profileId Freshly unlocked Profile about to start its ordinary worker.
    * @returns Nothing when the selected managed data still matches its committed code and session generation.

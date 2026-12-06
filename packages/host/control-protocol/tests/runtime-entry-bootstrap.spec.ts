@@ -34,6 +34,18 @@ describe('native runtime entry bootstrap', () => {
     expect(result.artifactPins[0]?.path).toBe(join(installation, 'project-operation-native-entry.js'))
   })
 
+  it('accepts only distinct historical compositions different from the installed one', () => {
+    const original = configuration()
+    const older = 'c'.repeat(64)
+    const policy = { ...original, historicalCompositionDigests: [older] }
+    const parsed = parseHostRuntimeEntryOriginsConfiguration(policy)
+    expect(parsed.historicalCompositionDigests).toEqual([older])
+    expect(Object.isFrozen(parsed.historicalCompositionDigests)).toBe(true)
+    for (const historicalCompositionDigests of [[], [original.compositionDigest], [older, older], ['invalid']]) {
+      expect(() => parseHostRuntimeEntryOriginsConfiguration({ ...original, historicalCompositionDigests })).toThrow()
+    }
+  })
+
   it('requires a closed versioned policy and both distinct runtime artifacts', () => {
     const original = configuration()
     const [entry, journal] = original.artifactPins

@@ -26,6 +26,7 @@ export interface AccountRuntimeEntryHostOptions {
   readonly peer: Peer
   readonly receiver: (profileId: string) => TaskCoordinationReceiver
   readonly profileRoot: (profileId: string) => string
+  readonly pluginHome?: (profileId: string) => string
   readonly sign: (bytes: Uint8Array) => string
   readonly now: () => number
 }
@@ -63,14 +64,22 @@ function rootMatches(proof: RuntimeEntryMetadataAuthorization, query: RuntimeEnt
     || s.sourceRevision !== t.source_revision) unavailable()
 }
 function originalOrigin(options: AccountRuntimeEntryHostOptions, account: Account, profileId: string,
-  peer: RuntimeEntryMainLease['peer'], current: () => void): AccountRuntimeEntryOrigin {
+  peer: RuntimeEntryMainLease['peer'], assertWorkerCurrent: () => void): AccountRuntimeEntryOrigin {
   const root = options.profileRoot(profileId), journal = join(root, 'runtime-entry.sqlite')
+  const pluginHome = options.pluginHome?.(profileId) ?? join(root, 'bot')
+  const current = () => {
+    assertWorkerCurrent()
+    if (options.pluginHome && options.pluginHome(profileId) !== pluginHome) unavailable()
+  }
+  current()
   const actualAccount = { authorityEnvironmentId: account.authorityEnvironmentId, accountIssuer: account.issuer,
     accountSubject: account.subject, accountBindingId: account.accountBindingHandle,
     accountBindingVersion: account.authorityBindingVersion, hostProfileId: profileId }
   const leaseAccount = actualAccount
-  return new AccountRuntimeEntryOrigin({ profileRoot: root, pluginHome: join(root, 'bot'), entryJournalPath: journal,
+  return new AccountRuntimeEntryOrigin({ profileRoot: root, pluginHome, entryJournalPath: journal,
     implementationDigest: options.configuration.implementationDigest, compositionDigest: options.configuration.compositionDigest,
+    ...(options.configuration.historicalCompositionDigests
+      ? { historicalCompositionDigests: options.configuration.historicalCompositionDigests } : {}),
     artifactPins: options.configuration.artifactPins, keyrings: options.keyrings,
     captureCurrentLease: () => ({ account: leaseAccount, peer, issuer: account.issuer,
       keyId: options.peer.installationId, assertCurrent: current }),

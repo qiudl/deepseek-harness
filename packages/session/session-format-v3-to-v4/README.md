@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 Restore supported released V3 Sessions as V4 without rewriting their stored generation. This page specifies the edge's transformations, preservation, prerequisites, and refusal, then separates native V4 admission. The conversion lifts tool results, renames message sources, closes evidenced interrupted turns, and appends missing parent catalog facts. Persistence owns file reads and successor publication; this library owns conversion and target rules.
 
+Native V4 reopens an ordinary seed whose first driver step appended its initial system prompt after the committed seed messages. The reader preserves the stored event order and original surface operations.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

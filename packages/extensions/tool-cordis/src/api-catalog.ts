@@ -143,10 +143,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
-        signature: 'async readOriginalInvocationEntrySession(agent: Agent): Promise<OriginalInvocationEntrySessionWitness | undefined>',
-        description: 'Read only the actual startup handle after its own durability barrier; resume and unknown backends are unsupported.',
-        parameters: [{ name: 'agent', description: 'Exact actual Agent published by this factory, not a reconstructed ID or caller object.' }],
-        returns: 'Header-only original birth/ownership metadata with a current synchronous lease fence.',
+        signature: 'async readOriginalInvocationEntrySession( agent: Agent, options?: { allowResumed: boolean }, ): Promise<OriginalInvocationEntrySessionWitness | undefined>',
+        description: 'Read the factory-owned writer after its own durability barrier.',
+        parameters: [{ name: 'agent', description: 'Exact Agent published by this factory.' }, { name: 'options', description: 'Whether the authenticated consumer accepts an originally persisted, resumed Session.' }],
+        returns: 'Header-only original birth and current ownership metadata.',
       },
       {
         signature: 'async create(id: SessionId, options: AgentOptions = {}, meta: Pick<SessionHeader, \'cwd\'> = {}): Promise<Agent>',

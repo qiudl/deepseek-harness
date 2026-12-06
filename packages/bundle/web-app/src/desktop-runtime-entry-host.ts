@@ -118,6 +118,9 @@ export class DesktopRuntimeEntryHost {
     this.journal = new RuntimeEntryJournal(this.journalPath)
     ctx.on('tools/change', () => { this.generation++ })
     const current = (agent: Agent) => this.supports(agent)
+    const readLoadedSession = (agent: Agent) => this.providers.loop.readOriginalInvocationEntrySession(agent, {
+      allowResumed: ctx.get('workspaceRegistry')?.isGroupInputBlocked(agent.id) === true,
+    })
     const currentGeneration = () => this.generation.toString()
     this.origin = new DesktopRuntimeEntryOrigin(ctx, { factoryOptions: {
       journal: this.journal, workerLifetimeId: workerId, implementationDigest: configuration.implementationDigest,
@@ -131,7 +134,7 @@ export class DesktopRuntimeEntryHost {
       readOriginalMetadata: async (agent, commandId, signal) => {
         if (!current(agent)) return undefined
         return (await this.readOriginal(commandId, signal)).metadata
-      }, readLoadedSession: agent => this.providers.loop.readOriginalInvocationEntrySession(agent), isCurrentComposition: current,
+      }, readLoadedSession, isCurrentComposition: current,
     }, isCurrent: current,
     readHistoricalMetadata: (commandId, signal) => this.metadata(commandId, signal),
     bindOriginalEntry: (request, signal) => {
@@ -143,7 +146,7 @@ export class DesktopRuntimeEntryHost {
     } })
     this.service = Object.freeze({ lifetime, supports: current,
       canPrepare: (commandId?: string) => this.providersCurrent() && this.journal.canRetainMetadataAuthorization(commandId),
-      readLoadedSession: (agent: Agent) => this.providers.loop.readOriginalInvocationEntrySession(agent),
+      readLoadedSession,
       readOriginal: (commandId: string, signal: AbortSignal) => this.readOriginal(commandId, signal),
       prepareEntry: (agent: Agent, commandId: string, signal: AbortSignal) => this.origin.prepare(agent, commandId, signal),
     })

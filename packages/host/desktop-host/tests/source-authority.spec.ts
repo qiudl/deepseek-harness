@@ -1272,7 +1272,7 @@ it.each(['foreign','revoked','cancelled','peer'] as const)('root journal rejects
   await expect(f.client.rootJournal({ ...f.account,command:parseHostRootJournalCommand({ action:'read',target }),signal:controller.signal })).rejects.toThrow()
 })
 
-it.each(['capture_root', 'start_captured_root', 'release_captured_root'] as const)('capture-only command %s requires current Account and its own rollout capability', async (action) => {
+it.each(['capture_root', 'capture_group_root', 'start_captured_root', 'release_captured_root'] as const)('capture-only command %s requires current Account and its own rollout capability', async (action) => {
   const { parseHostRootAnalysisInput } = await import('@deepseek-ai/dsh-host-control-protocol')
   const f = await fixture(false, false, false, false, false, false, false, false, true, false,
     false, false, false, false, false, false, true)
@@ -1283,15 +1283,20 @@ it.each(['capture_root', 'start_captured_root', 'release_captured_root'] as cons
     workspace_id: c.workspace_id, session_id: c.session_id, source_message_id: c.source_message_id, source_revision: c.source_revision } })
   const root = { namespace_id: input.namespace_id, command_id: randomUUID(), root_task_id: randomUUID(),
     root_trace_id: 'b'.repeat(32), payload_digest: 'c'.repeat(64), source_descriptor: descriptor }
-  const value = action === 'release_captured_root' ? root : action === 'capture_root' ? { kind: 'captured', descriptor, root }
+  const capture = action === 'capture_root' || action === 'capture_group_root'
+  const value = action === 'release_captured_root' ? root : capture ? { kind: 'captured', descriptor, root }
     : { kind: 'prepared', descriptor, root, attempt_request_id: randomUUID(), input_manifest_digest: 'd'.repeat(64), source_digest: descriptor.snapshot_digest }
   let calls = 0
-  f.setAnalysis(async () => { calls++; return value })
+  f.setAnalysis(async (_profile, command) => {
+    calls++
+    expect(command).toMatchObject({ action, input })
+    return value
+  })
   const request = { ...f.account, command: { action, input } }
   await expect(f.client.collaborationAnalysis(request)).rejects.toThrow()
   expect(calls).toBe(0)
   await f.grant()
-  expect((await f.client.collaborationAnalysis(request)).kind).toBe(action === 'capture_root' ? 'root_captured'
+  expect((await f.client.collaborationAnalysis(request)).kind).toBe(capture ? 'root_captured'
     : action === 'release_captured_root' ? 'root_capture_released' : 'root_prepared')
   const foreign = { ...root, namespace_id: 'n2_' + 'c'.repeat(64) }
   f.setAnalysis(async () => action === 'release_captured_root' ? foreign : { ...value, root: foreign })

@@ -95,6 +95,7 @@ export interface DshWebProfileWorkerFactoryOptions {
   /** Set by the managed Native runtime when the paired Slark plugin is installed. */
   readonly enablePrivateTwin?: boolean
   readonly runtimeEntryOrigins?: HostRuntimeEntryOriginsConfiguration
+    | ((profileRoot: string) => Promise<HostRuntimeEntryOriginsConfiguration | undefined>)
   readonly projectOperationMemoryEnvironments?: readonly HostProjectMemoryEnvironment[]
   readonly taskCoordinationEnvironments?: readonly HostTaskCoordinationEnvironment[]
   readonly operationOriginKeyrings?: readonly HostBotGroupPublicKeyring[]
@@ -182,15 +183,16 @@ async function exchangeBootstrap(
 export class DshWebProfileWorkerFactory {
   private readonly projectOperationMemoryEnvironments: readonly HostProjectMemoryEnvironment[]
   private readonly taskCoordinationEnvironments: readonly HostTaskCoordinationEnvironment[]
-  private readonly runtimeEntryOrigins: HostRuntimeEntryOriginsConfiguration | undefined
+  private readonly runtimeEntryOrigins: DshWebProfileWorkerFactoryOptions['runtimeEntryOrigins']
   private readonly operationOriginKeyrings: readonly HostBotGroupPublicKeyring[]
   private generation = 0
   private readonly nativeDrain = new NativeRoomDrain()
   constructor(private readonly options: DshWebProfileWorkerFactoryOptions) {
     this.taskCoordinationEnvironments = (options.taskCoordinationEnvironments ?? []).map(parseHostTaskCoordinationEnvironment)
     this.projectOperationMemoryEnvironments = (options.projectOperationMemoryEnvironments ?? []).map(parseHostProjectMemoryEnvironment)
-    this.runtimeEntryOrigins = options.runtimeEntryOrigins === undefined ? undefined
-      : parseHostRuntimeEntryOriginsConfiguration(options.runtimeEntryOrigins)
+    const origins = options.runtimeEntryOrigins
+    this.runtimeEntryOrigins = origins === undefined || typeof origins === 'function' ? origins
+      : parseHostRuntimeEntryOriginsConfiguration(origins)
     this.operationOriginKeyrings = (options.operationOriginKeyrings ?? []).map(parseHostBotGroupPublicKeyring)
     if (!isAbsolute(options.nodeExecutablePath) || !isAbsolute(options.dshEntrypointPath)
       || options.pnpmEntrypointPath !== undefined && !isAbsolute(options.pnpmEntrypointPath)) throw new HostAuthorityError('invalid_input')
@@ -204,6 +206,7 @@ export class DshWebProfileWorkerFactory {
   async create(spec: ProfileWorkerSpec): Promise<ProfileWorkerHandle> {
     if (Object.keys(spec.env).some(key => RESERVED_ENV.has(key))) throw new HostAuthorityError('invalid_input')
     const root = realpathSync(spec.profileRoot)
+    const origins = typeof this.runtimeEntryOrigins === 'function' ? await this.runtimeEntryOrigins(root) : this.runtimeEntryOrigins
     const workerId = randomUUID()
     const sourceToken = randomBytes(32).toString('base64url')
     const referenceToken = randomBytes(32).toString('base64url')
@@ -227,7 +230,7 @@ export class DshWebProfileWorkerFactory {
         DSH_PROFILE_WORKER_ID: workerId,
         DSH_PROFILE_TASK_COORDINATION_ENVIRONMENTS: JSON.stringify(this.taskCoordinationEnvironments),
         DSH_PROFILE_PROJECT_OPERATION_MEMORY_ENVIRONMENTS: JSON.stringify(this.projectOperationMemoryEnvironments),
-        DSH_PROFILE_RUNTIME_ENTRY_ORIGINS: this.runtimeEntryOrigins === undefined ? '' : JSON.stringify(this.runtimeEntryOrigins),
+        DSH_PROFILE_RUNTIME_ENTRY_ORIGINS: origins === undefined ? '' : JSON.stringify(origins),
         DSH_PROFILE_OPERATION_ORIGIN_KEYRINGS: JSON.stringify(this.operationOriginKeyrings),
         DSH_PROFILE_CREDENTIAL_HANDLE: spec.credentialHandle,
         DSH_PROFILE_PLUGIN_ROOTS: JSON.stringify(spec.pluginRoots),

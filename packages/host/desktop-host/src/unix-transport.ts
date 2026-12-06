@@ -521,9 +521,11 @@ export interface UnixHostServerOptions {
   readonly rootContinuationSupported?: boolean
   readonly projectOperationOriginSupported?: boolean
   readonly runtimeEntryOrigins?: HostRuntimeEntryOriginsConfiguration
+    | ((profileId: string) => Promise<HostRuntimeEntryOriginsConfiguration | undefined>)
   readonly runtimeEntryKeyrings?: readonly HostBotGroupPublicKeyring[]
   readonly runtimeEntryReceiver?: (profileId: string) => import('./account-task-coordination.ts').TaskCoordinationReceiver
   readonly runtimeEntryProfileRoot?: (profileId: string) => string
+  readonly runtimeEntryPluginHome?: (profileId: string) => string
   readonly rootPlanningSupported?: boolean
   readonly collaborationAnalysis?:
   (profileId: string, command: HostRemoteSessionJson, signal: AbortSignal) => Promise<HostRemoteSessionJson>
@@ -758,7 +760,8 @@ export type HostControlAuthorityOptions = Pick<
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
-    | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
+    | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot'
+    | 'runtimeEntryPluginHome' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
     | 'createTwinBindingReceiptStore' | 'createProjectOperationMemoryRecipientImports' | 'createProjectOperationMemorySourceExports' | 'createProjectOperationMemoryNativeSource' | 'createProjectOperationMemoryMetadata' | 'projectOperationMemoryEnvironments' | 'taskCoordinationEnvironments' | 'taskCoordinationReceiver'
     | 'remoteUiStream' | 'remoteBotChatSupported' | 'remoteBotAttachmentSupported' | 'remoteBotRoomSupported' | 'remoteBotRoomAttachmentSupported' | 'remoteBotRoomUpdateSupported' | 'remoteBotChannelMirrorMutationSupported' | 'remoteBotSettingsUpdateSupported' | 'remoteBotGeneralSettingsUpdateSupported' | 'remoteBotProvidersMutationSupported' | 'remoteBotConnectorsMutationSupported' | 'remoteBotFeedbackClearSupported' | 'remoteBotSecretsMutationSupported' | 'remoteBotCapabilityLibraryMutationSupported' | 'remoteBotDeleteSupported' | 'remoteBotDuplicateSupported' | 'remoteBotCreateSupported' | 'remoteBotScheduleMutationSupported' | 'remoteBotMemoryMutationSupported' | 'remoteBotUpdateMutationSupported' | 'remoteBotRoomLifecycleSupported' | 'remoteUiBotChatSupported' | 'remoteUiBotRoomsSupported' | 'remoteUiBotRoomHistorySupported' | 'remoteUiBotRoomDetailsSupported' | 'remoteUiBotSettingsSupported' | 'remoteUiBotMemorySupported' | 'remoteUiBotRoomMemorySupported' | 'remoteUiBotSchedulesSupported' | 'remoteUiBotScheduleHistorySupported' | 'remoteUiBotAboutSupported' | 'remoteUiBotUsageSupported' | 'remoteUiBotGeneralSettingsSupported' | 'remoteUiBotProvidersSupported' | 'remoteUiBotConnectorsSupported' | 'remoteUiBotFeedbackSupported' | 'remoteUiBotSecretsSupported' | 'remoteUiBotCapabilityLibrarySupported' | 'remoteUiBotFoldersSupported' | 'remoteUiBotAvatarSupported' | 'remoteUiBotAttachmentPreviewSupported' | 'remoteUiBotAttachmentDownloadSupported' | 'remoteUiAssetGzipSupported' | 'remoteUiItemChunksSupported'
@@ -1217,6 +1220,11 @@ class FrameChannel implements HostClientFrameTransport {
 
 /** Shared post-attestation authority used identically by Unix and Windows carriers. */
 export class HostControlAuthority {
+  private runtimeEntryOrigins(profileId: string) {
+    const configured = this.options.runtimeEntryOrigins
+    return typeof configured === 'function' ? configured(profileId) : configured
+  }
+
   private readonly taskCoordinationNonces = new Map<string, { referenceDigest: string; expiresAt: number }>()
   private readonly bootNonce = randomBytes(32).toString('base64url') as HostControlNonce
   private readonly deliveryUploads = new CollaborationDeliveryUploads()
@@ -2437,7 +2445,9 @@ export class HostControlAuthority {
           const nativeAnalysis = 'purpose' in command
           const nativeOrigin = command.action === 'root_operation_origin' && command.operation !== null
             && typeof command.operation === 'object' && 'purpose' in command.operation
-          if ((nativeAnalysis || nativeOrigin) && (!this.options.runtimeEntryOrigins || !this.options.runtimeEntryReceiver
+          const origins = nativeAnalysis || nativeOrigin || command.action === 'project_operation_memory'
+            ? await this.runtimeEntryOrigins(profileId) : undefined
+          if ((nativeAnalysis || nativeOrigin) && (!origins || !this.options.runtimeEntryReceiver
             || !this.options.runtimeEntryProfileRoot || !this.options.runtimeEntryKeyrings?.length)) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'root_operation_origin' && !nativeOrigin && !this.options.projectOperationOriginSupported) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'root_feedback' && command.operation && typeof command.operation === 'object'
@@ -2454,7 +2464,7 @@ export class HostControlAuthority {
           if (command.action === 'reconcile_root' && !this.options.rootPendingLookupSupported) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'recover_root' && !this.options.rootLookupSupported) throw new HostAuthorityError('upgrade_required')
           if (command.action === 'prepare_root' && !this.options.rootAnalysisSupported) throw new HostAuthorityError('upgrade_required')
-          if ((command.action === 'capture_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
+          if ((command.action === 'capture_root' || command.action === 'capture_group_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
             && !this.options.rootCaptureSupported) throw new HostAuthorityError('upgrade_required')
           const { ownerId: _connectionOwner,...resumeAccount }=account
           const resumeBinding=createHash('sha256').update(JSON.stringify(['dsh-root-live-resume-v1',identity.installationId,
@@ -2471,10 +2481,11 @@ export class HostControlAuthority {
             accountBindingVersion: account.authorityBindingVersion, hostProfileId: profileId }
           const actualPeer = { installationId: identity.installationId, publicKey: identity.installationPublicKey,
             hostInstanceId: identity.hostInstanceId, processNonce: identity.processNonce }
-          const nativeOptions = this.options.runtimeEntryOrigins && this.options.runtimeEntryReceiver
+          const nativeOptions = origins && this.options.runtimeEntryReceiver
             && this.options.runtimeEntryProfileRoot
-            ? { host: this.options.host, configuration: this.options.runtimeEntryOrigins, keyrings: this.options.runtimeEntryKeyrings ?? [],
+            ? { host: this.options.host, configuration: origins, keyrings: this.options.runtimeEntryKeyrings ?? [],
               receiver: this.options.runtimeEntryReceiver, profileRoot: this.options.runtimeEntryProfileRoot, peer: actualPeer,
+              ...(this.options.runtimeEntryPluginHome ? { pluginHome: this.options.runtimeEntryPluginHome } : {}),
               sign: (bytes: Uint8Array) => sign(null, bytes, privateKeyObject(identity.installationPrivateKey)).toString('base64url'), now: clock } : undefined
           if (command.action === 'task_coordination') {
             const receiver = this.options.taskCoordinationReceiver
@@ -2620,7 +2631,7 @@ export class HostControlAuthority {
               ? parseHostRootAnalysisOutput({ ...evidence, analysis_receipt: signOutput(evidence.dispatch, evidence.output_digest) })
               : evidence }
           }
-          else if (command.action === 'capture_root') {
+          else if (command.action === 'capture_root' || command.action === 'capture_group_root') {
             result = parseHostCollaborationAnalysisResult({ kind: 'root_captured', capture: value })
             /* v8 ignore next -- The strict result parser retains the explicit root_captured discriminant above. */
             if (result.kind !== 'root_captured') throw new HostAuthorityError('unavailable')
@@ -2987,7 +2998,7 @@ export class HostControlAuthority {
                     actualPeer: { installationId: identity.installationId, publicKey: identity.installationPublicKey,
                       hostInstanceId: identity.hostInstanceId, processNonce: identity.processNonce } }), signal)
                   if (captured !== null && this.options.createProjectOperationMemoryNativeSource
-                    && this.options.runtimeEntryOrigins && this.options.runtimeEntryKeyrings?.length
+                    && await this.runtimeEntryOrigins(profile) && this.options.runtimeEntryKeyrings?.length
                     && this.options.runtimeEntryReceiver && this.options.runtimeEntryProfileRoot) {
                     const receiver = this.options.runtimeEntryReceiver(profile),
                       profileRoot = this.options.runtimeEntryProfileRoot(profile)
@@ -3379,6 +3390,10 @@ export class HostControlAuthority {
           ...(this.options.collaborationAnalysis && this.options.rootLiveResumeSupported ? ['profile.root_live_resume'] : []),
           ...(this.options.collaborationAnalysis && this.options.rootFeedbackSupported ? ['profile.root_feedback'] : []),
           ...(this.options.collaborationAnalysis && this.options.projectOperationOriginSupported ? ['profile.project_operation_origin'] : []),
+          ...(this.options.collaborationAnalysis && this.options.projectOperationMemoryEnvironments?.length
+            && this.options.createProjectOperationMemoryMetadata && this.options.createProjectOperationMemorySourceExports
+            && this.options.createProjectOperationMemoryRecipientImports && this.options.createTwinBindingReceiptStore
+            && this.options.resolveBotIdentity ? ['profile.project_operation_memory'] : []),
           ...(this.options.runtimeEntryOrigins && this.options.runtimeEntryReceiver && this.options.runtimeEntryProfileRoot
             && this.options.runtimeEntryKeyrings?.length ? ['profile.runtime_entry'] : []),
           ...(this.options.collaborationAnalysis && this.options.rootFeedbackSupported && this.options.rootContinuationSupported ? ['profile.root_continuation'] : []),
@@ -5024,7 +5039,7 @@ export class UnixHostClient {
     if (command.action === 'reconcile_root' && !this.inspection.capabilities.includes('profile.root_pending_lookup' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
     if (command.action === 'recover_root' && !this.inspection.capabilities.includes('profile.root_lookup' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
     if (command.action === 'prepare_root' && !this.inspection.capabilities.includes('profile.root_analysis' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
-    if ((command.action === 'capture_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
+    if ((command.action === 'capture_root' || command.action === 'capture_group_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root')
       && !this.inspection.capabilities.includes('profile.root_capture' as HostControlCapability)) throw new HostAuthorityError('upgrade_required')
     const request: ProfileCollaborationAnalysisRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.collaboration_analysis', params: {
@@ -5032,7 +5047,7 @@ export class UnixHostClient {
       } }
     const frame = await this.callCurrentPeer(request, active)
     const result = parseHostCollaborationAnalysisResult(frame.result)
-    if (command.action === 'capture_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root') {
+    if (command.action === 'capture_root' || command.action === 'capture_group_root' || command.action === 'start_captured_root' || command.action === 'release_captured_root') {
       const row = result.kind === 'root_captured' ? result.capture : result.kind === 'root_prepared' ? result.preparation : undefined
       const root = result.kind === 'root_capture_released' ? result.root : row && typeof row === 'object' && !Array.isArray(row)
         && 'root' in row ? parseHostRootSubmissionDescriptor(row.root) : undefined
@@ -5056,7 +5071,7 @@ export class UnixHostClient {
             Buffer.from(receipt.signature, 'base64url'))) throw new HostAuthorityError('unauthorized')
       }
     }
-    const expected = command.action === 'task_coordination' ? 'task_coordination' : command.action === 'capture_root' ? 'root_captured' : command.action === 'release_captured_root' ? 'root_capture_released' : command.action === 'start_captured_root' ? 'root_prepared' : command.action === 'read_source_output' ? 'source_output' : command.action === 'project_operation_memory' ? 'project_operation_memory' : command.action === 'root_operation_origin' ? 'root_operation_origin' : command.action === 'root_feedback' ? 'root_feedback' : command.action === 'root_execution_journal' ? 'root_execution_journal' : command.action === 'read_root_attempt' ? 'root_attempt_evidence' : command.action === 'prepare_root_attempt' ? 'root_attempt_prepared' : command.action === 'read_root_diagnostic' ? 'root_diagnostic' : command.action === 'read_root_output' ? 'root_output' : (command.action === 'prepare_root' || command.action === 'recover_root' || command.action === 'reconcile_root' || command.action === 'resume_root') ? 'root_prepared' : command.action === 'capture_reply' ? 'reply_source' : (command.action === 'prepare' || command.action === 'resume_source' || command.action === 'prepare_clarification') ? 'prepared' : 'output'
+    const expected = command.action === 'task_coordination' ? 'task_coordination' : (command.action === 'capture_root' || command.action === 'capture_group_root') ? 'root_captured' : command.action === 'release_captured_root' ? 'root_capture_released' : command.action === 'start_captured_root' ? 'root_prepared' : command.action === 'read_source_output' ? 'source_output' : command.action === 'project_operation_memory' ? 'project_operation_memory' : command.action === 'root_operation_origin' ? 'root_operation_origin' : command.action === 'root_feedback' ? 'root_feedback' : command.action === 'root_execution_journal' ? 'root_execution_journal' : command.action === 'read_root_attempt' ? 'root_attempt_evidence' : command.action === 'prepare_root_attempt' ? 'root_attempt_prepared' : command.action === 'read_root_diagnostic' ? 'root_diagnostic' : command.action === 'read_root_output' ? 'root_output' : (command.action === 'prepare_root' || command.action === 'recover_root' || command.action === 'reconcile_root' || command.action === 'resume_root') ? 'root_prepared' : command.action === 'capture_reply' ? 'reply_source' : (command.action === 'prepare' || command.action === 'resume_source' || command.action === 'prepare_clarification') ? 'prepared' : 'output'
     if (command.action === 'resume_source' && (result.kind !== 'prepared' || !result.preparation || typeof result.preparation !== 'object' ||
       Array.isArray(result.preparation) || !('kind' in result.preparation) || result.preparation.kind !== 'prepared')) throw new HostAuthorityError('unavailable')
     if (command.action === 'resume_root' && (result.kind !== 'root_prepared' || !result.preparation || typeof result.preparation !== 'object' || Array.isArray(result.preparation) || !('kind' in result.preparation) || result.preparation.kind !== 'prepared')) throw new HostAuthorityError('unavailable')

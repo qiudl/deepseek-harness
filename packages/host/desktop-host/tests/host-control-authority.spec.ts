@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import {
   decodeHostControlFrame,
   encodeHostControlFrame,
+  parseHostProjectMemoryEnvironment,
   type HostControlFrame,
   type HostInspectRequest,
 } from '@deepseek-ai/dsh-host-control-protocol'
@@ -80,6 +81,26 @@ describe('transport-neutral Host control authority', () => {
       expect(nextProcess.type === 'result' && nextProcess.method === 'host.inspect'
         && nextProcess.result.boot_nonce).not.toBe(inspection.result.boot_nonce)
       expect(inspection.result.capabilities).not.toContain('profile.model_claim_inventory')
+      expect(inspection.result.capabilities).not.toContain('profile.project_operation_memory')
+      const unexpected = () => { throw Error('inspect must not open a Profile worker or store') }
+      const memory = {
+        identity, host, now: () => now, profilePersistenceGeneration: () => 1, collaborationAnalysis: unexpected,
+        createProjectOperationMemoryMetadata: unexpected,
+        createProjectOperationMemorySourceExports: unexpected,
+        createProjectOperationMemoryRecipientImports: unexpected,
+        createTwinBindingReceiptStore: unexpected,
+        resolveBotIdentity: unexpected,
+      }
+      const policy = parseHostProjectMemoryEnvironment({
+        audience: 'urn:slark:project-memory:v1', environmentKey: 'test',
+        keyring: { version: 1, environmentId: hostInstanceId, issuer: 'https://cloud.example',
+          keys: [{ kid: 'dsh-assertion-memory-test', publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+            validFrom: 1, validUntil: 100000 }] },
+      })
+      const configured = new HostControlAuthority({ ...memory, projectOperationMemoryEnvironments: [policy] })
+      const signed = await configured.openSession(randomUUID(), new AbortController().signal).handleRequest(inspect)
+      expect(signed.type === 'result' && signed.method === 'host.inspect' && signed.result.capabilities)
+        .toContain('profile.project_operation_memory')
       expect(inspection.result.capabilities).not.toContain('profile.recovery_materials.describe')
       expect(inspection.result.capabilities).not.toContain('profile.recovery_materials.validate')
     }

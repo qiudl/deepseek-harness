@@ -6,6 +6,8 @@ export interface HostRuntimeEntryOriginsConfiguration {
   readonly schemaVersion: 1
   readonly implementationDigest: string
   readonly compositionDigest: string
+  /** Explicit installation policy for metadata-only reads of older compositions of this same implementation. */
+  readonly historicalCompositionDigests?: readonly string[]
   readonly artifactPins: readonly Readonly<{ path: string; sha256: string }>[]
 }
 /** Parse a closed nonsecret startup projection. File identities and hashes are independently checked by Main and the worker.
@@ -13,7 +15,9 @@ export interface HostRuntimeEntryOriginsConfiguration {
  * @returns Detached immutable artifact projection, without supplying a registry generation or execution authority.
  */
 export function parseHostRuntimeEntryOriginsConfiguration(value: unknown): HostRuntimeEntryOriginsConfiguration {
-  const c = record(value, ['schemaVersion', 'implementationDigest', 'compositionDigest', 'artifactPins'])
+  const keys = ['schemaVersion', 'implementationDigest', 'compositionDigest', 'artifactPins']
+  const hasHistory = value !== null && typeof value === 'object' && Object.hasOwn(value, 'historicalCompositionDigests')
+  const c = record(value, hasHistory ? [...keys, 'historicalCompositionDigests'] : keys)
   if (c.schemaVersion !== 1) throw Error('invalid_runtime_entry_bootstrap')
   const pins = array(c.artifactPins, 64, (value) => {
     const p = record(value, ['path', 'sha256'])
@@ -26,8 +30,13 @@ export function parseHostRuntimeEntryOriginsConfiguration(value: unknown): HostR
     || !pins.some(p => p.path.replaceAll('\\', '/').endsWith('/project-operation-native-entry.js'))
     || !pins.some(p => p.path.replaceAll('\\', '/').endsWith('/project-operation-journal.js')))
     throw Error('invalid_runtime_entry_bootstrap')
+  const compositionDigest = digest(c.compositionDigest)
+  const history = hasHistory ? array(c.historicalCompositionDigests, 32, digest) : undefined
+  if (history && (history.length === 0 || history.includes(compositionDigest) || new Set(history).size !== history.length))
+    throw Error('invalid_runtime_entry_bootstrap')
   const result = Object.freeze({ schemaVersion: 1 as const, implementationDigest: digest(c.implementationDigest),
-    compositionDigest: digest(c.compositionDigest), artifactPins: Object.freeze(pins) })
+    compositionDigest, artifactPins: Object.freeze(pins),
+    ...(history ? { historicalCompositionDigests: Object.freeze(history) } : {}) })
   if (Buffer.byteLength(JSON.stringify(result)) > 65536) throw Error('invalid_runtime_entry_bootstrap')
   return result
 }
