@@ -16,6 +16,8 @@ Scope-only parents expose no execution methods. A parent advertising exactly `wo
 
 The parent can also advertise `conversations` and `archive` separately. `archive` accepts only a Workspace ID, Session ID and `archive` or `restore` action. The parent forwards it through the encrypted Daemon connection; the Daemon owns the durable token, current Account lease, Native phase proof and cloud challenge. The child never receives the token or proof. An uncertain result remains retryable with the original Native intent.
 
+The carrier also reads `/__bot_browse__` before loading Client plugins. The parent must advertise exactly `bot/roster`, `bot/chat`, `bot/rooms` and `bot/room-history` in `dsh-bot-browse/v1`. The resulting `__DSH_BOT_BROWSE__` bridge scopes each read to the authenticated port. A missing or invalid offer leaves the bridge unavailable, and closing the carrier aborts pending reads and removes it.
+
 ## Verification
 
 The [remote carrier tests](tests/remote-boot.spec.ts) exercise the authenticated handshake and installation order. The [scope consumer tests](tests/remote-collaboration.spec.ts) use the real WorkerTunnel and MessagePorts, including refusal, cancellation and deadlines. These isolated tests do not establish live Account, provider or independent Agent execution acceptance.
