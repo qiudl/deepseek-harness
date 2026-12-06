@@ -127,6 +127,11 @@ describe('existing plugin recovery input and resource boundaries', () => {
     await value.save({ a: missingArchive })
     await expect(inspectExistingPluginClosure({ ...value.options, dependencies: { a: missingArchive } }))
       .rejects.toMatchObject({ code: 'runtime_incompatible' })
+    const noncanonicalArchive = 'file:local-src.tgz'
+    await writeFile(join(value.web, 'local-src.tgz'), 'not a verified archive')
+    await value.save({ a: noncanonicalArchive })
+    await expect(inspectExistingPluginClosure({ ...value.options, dependencies: { a: noncanonicalArchive } }))
+      .rejects.toMatchObject({ code: 'runtime_incompatible' })
   })
 
   it.each(['entries', 'bytes'])('bounds aggregate closure %s', async (kind) => {
