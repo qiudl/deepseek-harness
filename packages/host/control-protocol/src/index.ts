@@ -465,6 +465,8 @@ export { parseHostBotDuplicateRequest, parseHostBotDuplicateReceipt } from './bo
 export type { HostBotDuplicateRequest, HostBotDuplicateReceipt } from './bot-duplicate.ts'
 export { parseHostBotCreateRequest, parseHostBotCreateReceipt } from './bot-create.ts'
 export type { HostBotCreateRequest, HostBotCreateReceipt } from './bot-create.ts'
-export { parseHostPrivateTwinCommand, parseHostPrivateTwinResult, PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
-  PRIVATE_TWIN_CONTROL_REQUEST_BYTES, PRIVATE_TWIN_CONTROL_RESULT_BYTES } from './private-twin.ts'
-export type { HostPrivateTwinCommand, HostPrivateTwinResult } from './private-twin.ts'
+export { parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole, parseHostPrivateTwinResult,
+  PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES, PRIVATE_TWIN_WORKBENCH_PRESET,
+  PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
+  PRIVATE_TWIN_CONTROL_REQUEST_BYTES, PRIVATE_TWIN_CONTROL_RESULT_BYTES, PRIVATE_TWIN_EXECUTION_RESULT_BYTES } from './private-twin.ts'
+export type { HostPrivateTwinCommand, HostPrivateTwinMainBot, HostPrivateTwinProjectRole, HostPrivateTwinResult } from './private-twin.ts'
