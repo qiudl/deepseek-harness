@@ -77,6 +77,9 @@ export async function inspectExistingPluginClosure(options: ExistingPluginRecove
         throw new HostAuthorityError('runtime_incompatible')
       } else if (spec.startsWith('file:')) {
         const archive = relative(webRoot, resolve(webRoot, spec.slice(5))).split(sep).join('/')
+        // A directory-form local dependency is unsupported by rollback archive verification.
+        // Keep the candidate blocked without treating the declaration itself as a corrupt archive.
+        if (!/^\.bundled-plugins\/[a-f0-9]{64}\.tgz$/u.test(archive)) return undefined
         await verifyProfileRollbackArchive(webRoot, `file:${archive}`, name, expectedUid, true)
       } else if (!EXACT_VERSION.test(spec)) {
         return undefined
