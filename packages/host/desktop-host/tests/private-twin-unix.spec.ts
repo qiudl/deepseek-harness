@@ -9,7 +9,8 @@ import { PrivateTwinTransfer } from '../src/private-twin-transfer.ts'
 import { ProfileRegistry } from '../src/profile-registry.ts'
 import { ProfileWorkerSupervisor } from '../src/worker-supervisor.ts'
 import { UnixHostClient, UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
-import type { PrivateTwinWorkerCommand, PrivateTwinWorkerReply } from '../src/private-twin-worker-protocol.ts'
+import { privateTwinFile, privateTwinKnowledge, type PrivateTwinWorkerCommand,
+  type PrivateTwinWorkerReply } from '../src/private-twin-worker-protocol.ts'
 import { registryFileFixture } from './registry-file-fixture.ts'
 
 it.skipIf(process.platform === 'win32')('chunks both directions through the signed Account peer and revokes the replaced worker', async () => {
@@ -29,8 +30,27 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   const content = '"'.repeat(32_000), answer = '"'.repeat(128 * 1024)
   const mainBot = { revision: 2, botId: 'chief', sessionId: 'chief-private' }
   const projectRole = { botId: 'bot', isHome: false, lastHomeAssignmentId: randomUUID() }
+  const workbenchReceipt = randomUUID()
+  const bind = { receipt: workbenchReceipt, presetId: 'private-workbench-turn', allowFile: true }
+  const tool = { ticket: Buffer.alloc(32, 79).toString('base64url'), name: privateTwinFile,
+    arguments: { name: 'result.txt', content: '\r'.repeat(12_000) } } as const
+  const toolResult = { outcome: 'created', details: 'x'.repeat(40_000) }
+  const nativeAnswer = 'receipt reply '.repeat(6500)
+  const transcript = { type: 'snapshot', header: { id: workbenchReceipt, agentPreset: bind.presetId, isSeeded: false },
+    hasMore: false, records: [{ type: 'event', event: { type: 'assistant/message', seq: 7,
+      data: { turn: 1, message: { content: [{ type: 'text', text: nativeAnswer }] } } } }] }
+  let nativePrompted = false
   let first = true
   const operate = vi.fn(async (command: PrivateTwinWorkerCommand): Promise<PrivateTwinWorkerReply> => {
+    if (command.operation === 'execution-session-prepare') return { sessionId: command.receipt, presetId: 'private-workbench-turn' }
+    if (command.operation === 'execution-session-prompt') {
+      nativePrompted = true
+      return { accepted: true }
+    }
+    if (command.operation === 'execution-session-snapshot') return { snapshot: nativePrompted ? transcript : null }
+    if (command.operation === 'execution-bind') return { bound: true, tools: [privateTwinKnowledge, privateTwinFile] }
+    if (command.operation === 'execution-claim') return { request: tool }
+    if (command.operation === 'execution-release') return { released: true }
     if (command.operation === 'main-bot') return mainBot
     if (command.operation === 'project-role') return projectRole
     if (command.operation === 'claim') {
@@ -38,7 +58,7 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
       first = false
       return { request: { ...source, operation: 'send', content } }
     }
-    if (command.operation === 'check') return { current: true }
+    if (command.operation === 'check' || command.operation === 'execution-check') return { current: true }
     return { completed: true }
   })
   const workers = new ProfileWorkerSupervisor(async () => ({ operatePrivateTwin: operate,
@@ -85,6 +105,29 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   await expect(client.openPrivateTwinChannel({ ...account, profileId: randomUUID() }).readMainBot(signal))
     .rejects.toMatchObject({ code: 'stale' })
   await expect(channel.claim(signal)).resolves.toEqual({ request: { ...source, operation: 'send', content } })
+  await expect(client.openPrivateTwinChannel({ ...account, profileId: randomUUID(), signal }).bindExecution(bind, signal))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.some(([command]) => command.operation === 'execution-bind')).toBe(false)
+  await expect(channel.prepareExecutionSession(workbenchReceipt, signal))
+    .resolves.toEqual({ sessionId: workbenchReceipt, presetId: bind.presetId })
+  await expect(channel.readExecutionSnapshot(workbenchReceipt, signal)).resolves.toBeNull()
+  await expect(channel.promptExecutionSession(workbenchReceipt, 'still unbound', signal))
+    .rejects.toMatchObject({ code: 'stale' })
+  await expect(channel.bindExecution(bind, signal)).resolves.toBeUndefined()
+  const prompt = '"'.repeat(32_000)
+  await expect(channel.promptExecutionSession(workbenchReceipt, prompt, signal)).resolves.toEqual({ accepted: true })
+  expect(operate).toHaveBeenCalledWith({ operation: 'execution-session-prompt', receipt: workbenchReceipt, content: prompt },
+    expect.any(AbortSignal))
+  await expect(channel.readExecutionSnapshot(workbenchReceipt, signal)).resolves.toEqual(transcript)
+  await expect(channel.claimExecution(workbenchReceipt, signal)).resolves.toEqual(tool)
+  await expect(channel.finishExecution(randomUUID(), tool.ticket, toolResult, signal)).rejects.toMatchObject({ code: 'stale' })
+  await expect(channel.finishExecution(workbenchReceipt, tool.ticket, toolResult, signal)).resolves.toBeUndefined()
+  expect(operate).toHaveBeenCalledWith({ operation: 'execution-finish', receipt: workbenchReceipt,
+    ticket: tool.ticket, result: toolResult }, expect.any(AbortSignal))
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-check').length).toBeGreaterThan(1)
+  await expect(channel.releaseExecution(workbenchReceipt, signal)).resolves.toBeUndefined()
+  await expect(channel.readExecutionSnapshot(workbenchReceipt, signal)).resolves.toEqual(transcript)
+  await expect(channel.claimExecution(workbenchReceipt, signal)).rejects.toMatchObject({ code: 'stale' })
   await expect(channel.check(ticket, signal)).resolves.toEqual({ current: true })
   await expect(channel.finish(ticket, { state: 'accepted', receipt }, signal)).resolves.toEqual({ completed: true })
   await expect(channel.claim(signal)).resolves.toEqual({ request: { ...source, operation: 'read', receipt } })
@@ -104,7 +147,12 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   try { await expect(channel.claim(signal)).rejects.toMatchObject({ code: 'stale' }) }
   finally { raced.mockRestore() }
   await expect(channel.claim(signal)).resolves.toMatchObject({ request: { ticket } })
+  const orphan = randomUUID()
+  await channel.bindExecution({ ...bind, receipt: orphan }, signal)
+  await channel.claimExecution(orphan, signal)
   await workers.dispose(profileId)
+  await expect(channel.finishExecution(orphan, tool.ticket, toolResult, signal)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-finish')).toHaveLength(1)
   await expect(channel.finish(ticket, { state: 'replied', answer }, signal)).rejects.toMatchObject({ code: 'stale' })
   expect(operate.mock.calls.filter(([command]) => command.operation === 'finish')).toHaveLength(2)
   expect(() => capturePrivateTwin(profileId)).toThrow(expect.objectContaining({ code: 'unavailable' }))

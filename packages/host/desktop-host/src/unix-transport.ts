@@ -2914,6 +2914,8 @@ export class HostControlAuthority {
           const account = commandReadAccount(frame.params, ownerId)
           const authorize = collaborationReadAuthorizer(this.options.host, account, frame.params.expires_at, context.signal, clock)
           const originalProfile = authorize()
+          if (frame.params.expected_profile_id !== undefined && frame.params.expected_profile_id !== originalProfile)
+            throw new HostAuthorityError('stale')
           const result = await privateTwin.execute(frame.params.command, {
             key: JSON.stringify(account), signal: context.signal, authorize, capture,
           })
@@ -5348,7 +5350,8 @@ export class UnixHostClient {
       assertCurrent: () => { account.signal?.throwIfAborted(); this.requireCurrentPeer(peer) },
       call: async (command, signal) => {
         const request: ProfilePrivateTwinRequest = { version: 1, type: 'request', request_id: requestId(),
-          method: 'profile.private_twin', params: { ...this.collaborationAccountRequestParams(account), command } }
+          method: 'profile.private_twin', params: { ...this.collaborationAccountRequestParams(account), command,
+            ...(command.operation.startsWith('execution-') ? { expected_profile_id: account.profileId } : {}) } }
         const active = account.signal ? AbortSignal.any([account.signal, signal]) : signal
         return (await this.callCurrentPeer(request, active, peer)).result
       },
