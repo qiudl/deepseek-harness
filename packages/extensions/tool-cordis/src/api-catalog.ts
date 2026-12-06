@@ -143,7 +143,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
-        signature: 'async readOriginalInvocationEntrySession(agent: Agent, options?: { allowResumed: boolean }): Promise<OriginalInvocationEntrySessionWitness | undefined>',
+        signature: 'async readOriginalInvocationEntrySession( agent: Agent, options?: { allowResumed: boolean }, ): Promise<OriginalInvocationEntrySessionWitness | undefined>',
         description: 'Read the factory-owned writer after its own durability barrier.',
         parameters: [{ name: 'agent', description: 'Exact Agent published by this factory.' }, { name: 'options', description: 'Whether the authenticated consumer accepts an originally persisted, resumed Session.' }],
         returns: 'Header-only original birth and current ownership metadata.',

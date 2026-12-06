@@ -554,7 +554,7 @@ Concrete agent factory and driver service.
  * @param options - Whether the authenticated consumer accepts an originally persisted, resumed Session.
  * @returns Header-only original birth and current ownership metadata.
  */
-async readOriginalInvocationEntrySession(agent: Agent, options?: { allowResumed: boolean }): Promise<OriginalInvocationEntrySessionWitness | undefined>
+async readOriginalInvocationEntrySession( agent: Agent, options?: { allowResumed: boolean }, ): Promise<OriginalInvocationEntrySessionWitness | undefined>
 
 /**
  * Create an agent and session under one caller-supplied identity, owned by
