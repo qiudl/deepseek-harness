@@ -264,6 +264,28 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     expect(directoryState(home)).toEqual(before)
     expect(h.cloudCalls()).toBe(0)
   })
+  it('reads a checkpointed candidate when the live SQLite WAL index confirms the empty WAL', async () => {
+    const h = await harness()
+    const db = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
+    try { expect(db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()).toMatchObject({ busy: 0, log: 0, checkpointed: 0 }) }
+    finally { db.close() }
+    const before = directoryState(h.pluginHome)
+    expect(before.find(file => file.name.endsWith('-wal'))?.size).toBe(0)
+    const observation = await new AccountRuntimeEntryOrigin(h.options).observeCandidate(h.candidate.entryId, h.signal)
+    expect(observation.receipt.entryId).toBe(h.candidate.entryId)
+    expect(directoryState(h.pluginHome)).toEqual(before)
+  })
+
+  it('refuses an empty WAL when its intact index still records live frames', async () => {
+    const h = await harness()
+    const home = copySource(h)
+    writeFileSync(join(home, 'project-operations.sqlite-wal'), Buffer.alloc(0))
+    const before = directoryState(home)
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome: home })
+    await expect(main.observeCandidate(h.candidate.entryId, h.signal)).rejects.toThrow('runtime_entry_publication_unavailable')
+    expect(directoryState(home)).toEqual(before)
+  })
+
   it('reads an uncheckpointed live DSBot WAL without changing its files or retaining snapshots', async () => {
     const h = await harness(), before = directoryState(h.pluginHome), snapshots = trackSnapshots()
     expect(lstatSync(join(h.pluginHome, 'project-operations.sqlite-wal')).size).toBeGreaterThan(0)
