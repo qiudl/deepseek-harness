@@ -361,7 +361,9 @@ describe('dsh web Profile worker', () => {
     const executable = fixture(`
       import { writeFileSync } from 'node:fs'
       writeFileSync('worker-env.json', JSON.stringify({ pnpm: process.env.DSH_PROFILE_PNPM_ENTRYPOINT,
-        embedded: process.env.DSH_SLARK_EMBEDDED, path: process.env.PATH }))
+        embedded: process.env.DSH_SLARK_EMBEDDED, path: process.env.PATH,
+        recoveryCoreOnly: process.env.DSH_PROFILE_RECOVERY_CORE_ONLY,
+        pluginRoots: JSON.parse(process.env.DSH_PROFILE_PLUGIN_ROOTS) }))
     `)
     const factory = new DshWebProfileWorkerFactory({
       nodeExecutablePath: process.execPath, dshEntrypointPath: executable,
@@ -369,7 +371,11 @@ describe('dsh web Profile worker', () => {
     })
     await expect(factory.create(spec(root))).rejects.toMatchObject({ code: 'unavailable' })
     expect(JSON.parse(readFileSync(join(root, 'worker-env.json'), 'utf8'))).toEqual({
-      pnpm: join(root, 'pnpm.mjs'), embedded: '1',
+      pnpm: join(root, 'pnpm.mjs'), embedded: '1', recoveryCoreOnly: '0', pluginRoots: [join(root, 'plugins')],
+    })
+    await expect(factory.create({ ...spec(root), recoveryCoreOnly: true })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(JSON.parse(readFileSync(join(root, 'worker-env.json'), 'utf8'))).toEqual({
+      pnpm: join(root, 'pnpm.mjs'), embedded: '1', recoveryCoreOnly: '1', pluginRoots: [],
     })
   })
 
@@ -401,6 +407,15 @@ describe('dsh web Profile worker', () => {
       readyTimeoutMs: 250,
     })
     await expect(malformed.create(spec(root))).rejects.toMatchObject({ code: 'unavailable' })
+
+    const missingCoreAck = new DshWebProfileWorkerFactory({
+      nodeExecutablePath: process.execPath,
+      dshEntrypointPath: fixture("console.log('dsh web: http://127.0.0.1:4123/?token=fixture'); setInterval(() => {}, 1000)"),
+      attestListener: async () => undefined,
+      readyTimeoutMs: 250,
+    })
+    await expect(missingCoreAck.create({ ...spec(root), recoveryCoreOnly: true }))
+      .rejects.toMatchObject({ code: 'unavailable' })
 
     const oversized = new DshWebProfileWorkerFactory({
       nodeExecutablePath: process.execPath,
@@ -757,6 +772,9 @@ describe('dsh web Profile worker', () => {
       server.listen(0, '127.0.0.1', () => {
         const { port } = server.address()
         console.log('dsh web: http://127.0.0.1:' + port + '/?token=must-stay-owner-only')
+        if (process.env.DSH_PROFILE_RECOVERY_CORE_ONLY === '1') {
+          console.log('dsh recovery core ready: ' + process.env.DSH_PROFILE_WORKER_ID)
+        }
       })
       process.on('SIGTERM', () => server.close(() => process.exit(0)))
     `)
@@ -770,6 +788,9 @@ describe('dsh web Profile worker', () => {
     })
     const worker = await factory.create(spec(root))
     onTestFinished(async () => { worker.closeNotifications(); worker.abort(); await worker.done })
+    const coreWorker = await factory.create({ ...spec(root), recoveryCoreOnly: true })
+    onTestFinished(async () => { coreWorker.closeNotifications(); coreWorker.abort(); await coreWorker.done })
+    expect(coreWorker.viewOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
     expect(worker.viewOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
     expect(worker.viewOrigin).not.toContain('access_key')
     expect(JSON.stringify(worker)).not.toContain('must-stay-owner-only')

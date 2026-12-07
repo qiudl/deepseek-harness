@@ -568,6 +568,17 @@ it('correlates diagnostic operation starts with persisted toggle results', async
   expect(facts[2]!.id).not.toBe(facts[0]!.id)
 })
 
+it('refuses Profile plugin changes during recovery core mode without writing the manifest', async () => {
+  const { manager, ctx, dir } = await fixture('startup')
+  Object.assign(ctx.profileContext, { recoveryCoreOnly: true })
+  const before = readFileSync(join(dir, 'package.json'), 'utf8')
+  expect(await manager.setBundleEnabled('extra', false)).toMatchObject({ changed: false,
+    application: 'failed', error: { code: 'operation-error', diagnostic: 'Recovery core mode is read-only' } })
+  expect(await manager.installBundle('new-bundle@1.0.0')).toMatchObject({ changed: false,
+    application: 'failed', error: { code: 'operation-error', diagnostic: 'Recovery core mode is read-only' } })
+  expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
+})
+
 it.each(['{', ...[null, 12, {}, 'x'.repeat(129)].map(version => JSON.stringify({ version, dsh: { bundle: { patch: './cordis.patch.yml' } } }))])('retains an observed version for a refused removal and leaves damaged metadata unknown: %s', async (manifest) => {
   const { manager, ctx, dir } = await fixture('startup')
   const facts: PluginOperation[] = []

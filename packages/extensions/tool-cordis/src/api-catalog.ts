@@ -2437,6 +2437,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'readonly recoveryCoreOnly?: boolean',
+        description: 'Recovery loads only installation-owned Web bundles, including after a composition refresh.',
+        parameters: [],
+      },
+      {
         signature: 'readonly startedBundles: readonly string[]',
         description: 'Bundle packages used to start this process, before any persisted edits.',
         parameters: [],

@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
+  boot,
   composeEntries,
   createRuntimeResolution,
   getDshRuntimeVersion,
@@ -23,6 +24,7 @@ import {
   PROFILE_PATCH_FILENAME,
   readProfileManifest,
   readProfilePatches,
+  reconcileProfilePatches,
   removeLinkProjections,
   reportSkippedBundles,
   resolveBundleDir,
@@ -516,6 +518,98 @@ describe('loadProfile', () => {
     expect(loadProfileDirectory('t', dir, anchor, { userLayer: false }).layers).toEqual([])
     writeFileSync(join(dir, 'package.json'), '{')
     expect(() => loadProfileDirectory('t', dir, anchor)).toThrow()
+  })
+
+  it('loads recovery core bundles only from the installation before reading optional layers', async () => {
+    const anchor = stageInstallation({
+      '@deepseek-ai/dsh-base': { patch: '- insert: [{ id: base, name: base-plugin }]\n' },
+      '@deepseek-ai/dsh-web-app': { patch: '- insert: [{ id: web, name: web-plugin }]\n' },
+    })
+    const home = tmp()
+    const dir = resolveProfileDir('web', home)
+    initProfile(dir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'broken-optional'])
+    const manifestPath = join(dir, 'package.json')
+    const originalManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+    writeFileSync(manifestPath, JSON.stringify({ ...originalManifest, dependencies: { 'broken-optional': '1.0.0' } }))
+    const optionalDir = join(dir, 'node_modules', 'broken-optional')
+    mkdirSync(optionalDir, { recursive: true })
+    writeFileSync(join(optionalDir, 'package.json'), '{"name":"broken-optional","version":"1.0.0"}')
+    writeFileSync(join(dir, PROFILE_PATCH_FILENAME), '[invalid')
+    writeFileSync(join(home, PROFILE_PATCH_FILENAME), '- insert: [{ id: rogue, name: rogue-plugin }]\n')
+    const before = readFileSync(join(dir, 'package.json'), 'utf8')
+    const profile = loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true })
+    expect(profile.layers.map(layer => layer.packageName)).toEqual(PROFILE_TEMPLATES.web?.bundles)
+    expect(profile.layers.every(layer => layer.packageDir.startsWith(dirname(anchor)))).toBe(true)
+    expect(profile.patches).toEqual([])
+    expect(profile.skippedBundles).toEqual([])
+    expect(composeEntries(profile.layers.map(layer => layer.patches)).map(entry => entry.id)).toEqual(['base', 'web'])
+    const context = { name: 'web', dir, patchPath: join(dir, PROFILE_PATCH_FILENAME), installAnchor: anchor,
+      home, cwd: home, startedBundles: profile.layers.map(layer => layer.packageName),
+      overlays: [{ insert: [{ id: 'overlay', name: 'overlay-plugin' }] }], telemetryDisabledEnv: undefined,
+      recoveryCoreOnly: true }
+    expect(composeEntries([readProfilePatches('dsh', context, profile)]).map(entry => entry.id)).toEqual(['base', 'web'])
+    expect(composeEntries([readProfilePatches('dsh', context)]).map(entry => entry.id)).toEqual(['base', 'web'])
+    const resolution = await createRuntimeResolution({ installAnchor: anchor, profile, home,
+      recoveryCoreOnly: true })
+    const normalResolution = await createRuntimeResolution({ installAnchor: anchor, profile, home })
+    expect(normalResolution.localPackageNames).toContain('broken-optional')
+    expect(resolution.entries.every(entry => entry.scope === 'installation')).toBe(true)
+    expect(resolution.localPackageNames).toEqual([])
+    expect(resolution.linkedRoots).toEqual([])
+    const refreshed = await resolution.computeLatestResolution()
+    expect(refreshed.entries.every(entry => entry.scope === 'installation')).toBe(true)
+    expect(refreshed.localPackageNames).toEqual([])
+    expect(refreshed.linkedRoots).toEqual([])
+    expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
+    const nestedAnchor = join(dirname(anchor), 'node_modules', '@deepseek-ai/dsh', 'package.json')
+    mkdirSync(dirname(nestedAnchor), { recursive: true })
+    writeFileSync(nestedAnchor, '{"name":"@deepseek-ai/dsh"}')
+    expect(loadProfileDirectory('dsh', dir, nestedAnchor, { recoveryCoreOnly: true })
+      .layers.map(layer => layer.packageName)).toEqual(PROFILE_TEMPLATES.web?.bundles)
+    expect(() => loadProfileDirectory('dsh', dir, stageInstallation({}), { recoveryCoreOnly: true }))
+      .toThrow('missing installation-owned recovery bundle')
+    const webBundle = join(dirname(anchor), 'node_modules', '@deepseek-ai/dsh-web-app')
+    const other = stageInstallation({ '@deepseek-ai/dsh-web-app': { patch: '- insert: []\n' } })
+    rmSync(webBundle, { recursive: true })
+    symlinkSync(join(dirname(other), 'node_modules', '@deepseek-ai/dsh-web-app'), webBundle)
+    expect(() => loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true }))
+      .toThrow('recovery bundle escapes installation')
+  })
+
+  it('does not evaluate a Profile plugin during a recovery core boot', async () => {
+    const home = tmp()
+    const anchor = stageInstallation({
+      '@deepseek-ai/dsh-base': { patch: '[]\n' },
+      '@deepseek-ai/dsh-web-app': { patch: '[]\n' },
+    })
+    const core = join(dirname(anchor), 'core.mjs')
+    const optional = join(home, 'optional.mjs')
+    const coreMarker = join(home, 'core-loaded')
+    const optionalMarker = join(home, 'optional-loaded')
+    writeFileSync(core, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(coreMarker)}, '1'); export function apply() {}\n`)
+    writeFileSync(optional, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(optionalMarker)}, '1'); export function apply() {}\n`)
+    writeFileSync(join(dirname(anchor), 'node_modules', '@deepseek-ai/dsh-base', 'cordis.patch.yml'),
+      `- insert: [{ id: core, name: ${JSON.stringify(pathToFileURL(core).href)} }]\n`)
+    const dir = resolveProfileDir('web', home)
+    initProfile(dir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
+    writeFileSync(join(dir, PROFILE_PATCH_FILENAME),
+      `- insert: [{ id: optional, name: ${JSON.stringify(pathToFileURL(optional).href)} }]\n`)
+    writeFileSync(join(home, PROFILE_PATCH_FILENAME),
+      `- insert: [{ id: home-optional, name: ${JSON.stringify(pathToFileURL(optional).href)} }]\n`)
+    writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+    const profile = loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true })
+    const context = { name: 'web', dir, patchPath: join(dir, PROFILE_PATCH_FILENAME), installAnchor: anchor,
+      home, cwd: home, startedBundles: profile.layers.map(layer => layer.packageName),
+      overlays: [], telemetryDisabledEnv: undefined, recoveryCoreOnly: true }
+    const ctx = await boot('dsh', join(dir, 'cordis.yml'), readProfilePatches('dsh', context, profile))
+    try {
+      expect(existsSync(coreMarker)).toBe(true)
+      expect(existsSync(optionalMarker)).toBe(false)
+      await reconcileProfilePatches(ctx, readProfilePatches('dsh', context), 'dsh')
+      expect(existsSync(optionalMarker)).toBe(false)
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 

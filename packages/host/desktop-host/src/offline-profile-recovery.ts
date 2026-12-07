@@ -398,16 +398,38 @@ export class OfflineProfileRecoveryInspector {
       const existingNames = Object.keys(dependencies).filter(dependency => !verifiedDependencies.has(dependency))
       const existingRuntimeRoots = [...new Set([...runtimeRoots,
         ...(this.options.currentRuntimeAppRoot === undefined ? [] : [this.options.currentRuntimeAppRoot])])]
-      const existingDigest = existingNames.length === 0 ? undefined : await inspectExistingPluginClosure({
+      const isolatedNames: string[] = []
+      for (const name of existingNames) {
+        const spec = (dependencies as Record<string, unknown>)[name]
+        if (typeof spec !== 'string' || !spec.startsWith('file:')) continue
+        const source = resolve(webComposition, spec.slice(5))
+        const archive = relative(webComposition, source).split(sep).join('/')
+        if (/^\.bundled-plugins\/[a-f0-9]{64}\.tgz$/u.test(archive)) continue
+        await inspectExistingPluginClosure({
+          webRoot: webComposition, expectedUid: this.options.expectedUid,
+          dependencies: dependencies as Record<string, unknown>, names: [name], runtimeRoots: existingRuntimeRoots,
+          digestTree: (root, runtimeOwned) => runtimeTreeDigest(root, this.options.expectedUid, runtimeOwned),
+          onDirectoryDependency: async (candidate, directory) => {
+            const canonical = await checkedDirectory(directory, this.options.expectedUid)
+            if (canonical !== directory || !contained(profileRoot, directory)) {
+              throw new HostAuthorityError('runtime_incompatible')
+            }
+            isolatedNames.push(candidate)
+          },
+        })
+      }
+      const retainedNames = existingNames.filter(name => !isolatedNames.includes(name))
+      const existingDigest = retainedNames.length === 0 ? undefined : await inspectExistingPluginClosure({
         webRoot: webComposition, expectedUid: this.options.expectedUid,
-        dependencies: dependencies as Record<string, unknown>, names: existingNames, runtimeRoots: existingRuntimeRoots,
+        dependencies: dependencies as Record<string, unknown>, names: retainedNames, runtimeRoots: existingRuntimeRoots,
         digestTree: (root, runtimeOwned) => runtimeTreeDigest(root, this.options.expectedUid, runtimeOwned),
       })
-      const hasUnverifiedDependencies = existingNames.length > 0 && existingDigest === undefined
-      const compatibility = hasUnverifiedDependencies
+      const hasUnverifiedDependencies = retainedNames.length > 0 && existingDigest === undefined
+      const degraded = isolatedNames.length > 0 && !hasUnverifiedDependencies
+      const compatibility = degraded ? 'core_only' : hasUnverifiedDependencies
         ? 'read_only_export_only'
         : legacyRuntimeRoots.size === 0 ? 'current' : 'legacy_runtime_required'
-      const state = hasUnverifiedDependencies ? 'compatibility_blocked' : 'recoverable'
+      const state = degraded ? 'degraded' : hasUnverifiedDependencies ? 'compatibility_blocked' : 'recoverable'
       const runtimeClosures: Array<Readonly<{ kind: 'current' | 'legacy' | 'published'; digest: string; bytes: number }>> = []
       let sourceRuntimeDigest: string | undefined
       for (const runtimeRoot of [...runtimeRoots].sort()) {
@@ -442,6 +464,7 @@ export class OfflineProfileRecoveryInspector {
         runtimeClosures,
         bundledPlugins: bundledPlugins.map(({ plugin }) => ({ name: plugin.name, version: plugin.version, digest: plugin.sha256 })),
         ...(existingDigest === undefined ? {} : { existingPluginClosureDigest: existingDigest }),
+        isolatedNames,
         state,
         compatibility,
       }))
@@ -454,7 +477,7 @@ export class OfflineProfileRecoveryInspector {
         links,
         bundledPlugins,
         ...(existingDigest === undefined ? {} : { existingPlugins: {
-          names: existingNames, dependencies: dependencies as Record<string, unknown>, runtimeRoots: existingRuntimeRoots,
+          names: retainedNames, dependencies: dependencies as Record<string, unknown>, runtimeRoots: existingRuntimeRoots,
           digest: existingDigest,
         } }),
       })
@@ -462,7 +485,8 @@ export class OfflineProfileRecoveryInspector {
       return {
         state, persistenceGeneration: persistence.generation,
         sessionCount, pluginCount, compatibility, preflightDigest,
-        ...(hasUnverifiedDependencies ? { reasonCode: 'dsh_recovery_runtime_incompatible' } : {}),
+        ...(degraded ? { reasonCode: 'dsh_recovery_plugins_isolated' }
+          : hasUnverifiedDependencies ? { reasonCode: 'dsh_recovery_runtime_incompatible' } : {}),
       }
     } catch (error) {
       if (error instanceof HostAuthorityError) throw error
@@ -499,7 +523,7 @@ export class OfflineProfileRecoveryInspector {
         await verifyCopiedBundledPlugin(catalog, plugin, join(plan.profileRoot, 'profiles', 'web'), this.options.expectedUid)
       } catch { throw new HostAuthorityError('recovery_preflight_stale') }
     }
-    if (!plan.sourceRuntimeRoot) return
+    if (preflight.state === 'degraded' || !plan.sourceRuntimeRoot) return
 
     const source = await runtimeTreeDigest(plan.sourceRuntimeRoot, this.options.expectedUid, true)
     if (source.digest !== plan.sourceRuntimeDigest) throw new HostAuthorityError('recovery_preflight_stale')

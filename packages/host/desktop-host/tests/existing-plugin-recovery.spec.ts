@@ -115,6 +115,25 @@ describe('existing plugin recovery input and resource boundaries', () => {
     await expect(inspectExistingPluginClosure(value.options)).rejects.toMatchObject({ code: 'runtime_incompatible' })
   })
 
+  it('reports a directory-form file dependency as unsupported without accepting its code', async () => {
+    const value = await fixture()
+    const spec = 'file:local-src'
+    await value.save({ a: spec })
+    await mkdir(join(value.web, 'local-src'))
+    await writeFile(join(value.web, 'local-src/package.json'), '{"name":"a","version":"1.0.0"}')
+    await expect(inspectExistingPluginClosure({ ...value.options, dependencies: { a: spec } }))
+      .resolves.toBeUndefined()
+    const missingArchive = `file:.bundled-plugins/${'a'.repeat(64)}.tgz`
+    await value.save({ a: missingArchive })
+    await expect(inspectExistingPluginClosure({ ...value.options, dependencies: { a: missingArchive } }))
+      .rejects.toMatchObject({ code: 'runtime_incompatible' })
+    const noncanonicalArchive = 'file:local-src.tgz'
+    await writeFile(join(value.web, 'local-src.tgz'), 'not a verified archive')
+    await value.save({ a: noncanonicalArchive })
+    await expect(inspectExistingPluginClosure({ ...value.options, dependencies: { a: noncanonicalArchive } }))
+      .rejects.toMatchObject({ code: 'runtime_incompatible' })
+  })
+
   it.each(['entries', 'bytes'])('bounds aggregate closure %s', async (kind) => {
     const value = await fixture()
     await expect(inspectExistingPluginClosure({ ...value.options, digestTree: async () => ({ digest: 'a'.repeat(64),

@@ -474,7 +474,7 @@ export class DesktopHost {
       throw new HostAuthorityError('recovery_proof_mismatch')
     }
     const inspect = candidate.inspect
-    if (candidate.preflight.state !== 'recoverable') throw new HostAuthorityError('runtime_incompatible')
+    if (candidate.preflight.state === 'compatibility_blocked') throw new HostAuthorityError('runtime_incompatible')
     const ensureWorker = this.options.ensureRecoveredProfileWorker
     if (!ensureWorker) throw new HostAuthorityError('unavailable')
     const existingGrant = this.ownerGrants.get(input.ownerId)?.get(current.profileId)
@@ -916,8 +916,9 @@ export class DesktopHost {
   }
 
   private validateRecoveryPreflight(preflight: OfflineProfileRecoveryPreflight): void {
-    if (!['recoverable', 'compatibility_blocked'].includes(preflight.state)
-      || !['current', 'legacy_runtime_required', 'read_only_export_only'].includes(preflight.compatibility)
+    if (!['recoverable', 'degraded', 'compatibility_blocked'].includes(preflight.state)
+      || !['current', 'legacy_runtime_required', 'core_only', 'read_only_export_only'].includes(preflight.compatibility)
+      || (preflight.state === 'degraded') !== (preflight.compatibility === 'core_only')
       || !Number.isSafeInteger(preflight.persistenceGeneration) || preflight.persistenceGeneration < 0
       || !Number.isSafeInteger(preflight.sessionCount) || preflight.sessionCount < 0
       || !Number.isSafeInteger(preflight.pluginCount) || preflight.pluginCount < 0

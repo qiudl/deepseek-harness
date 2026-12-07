@@ -23,7 +23,7 @@
 
 import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
@@ -376,6 +376,8 @@ export interface RuntimeResolutionOptions {
   profile?: Profile
   /** Harness home; defaults to {@link resolveDshHome}. */
   home?: string
+  /** Exclude every Profile-owned package from resolution during offline core recovery. */
+  recoveryCoreOnly?: boolean
 }
 
 /**
@@ -386,21 +388,21 @@ export interface RuntimeResolutionOptions {
 export async function createRuntimeResolution(
   options: RuntimeResolutionOptions,
 ): Promise<ProfileRuntimeResolution> {
-  const { installAnchor, profile, home = resolveDshHome() } = options
+  const { installAnchor, profile, home = resolveDshHome(), recoveryCoreOnly = false } = options
   const profilesDir = join(home, PROFILES_DIR)
-  const manifest = readOptionalProfileManifest(profile)
+  const manifest = recoveryCoreOnly ? undefined : readOptionalProfileManifest(profile)
   const { packageNames, packageDirs, declarers, versions } = collectInstallationScopePackages(
     installAnchor, new Set(profile?.skippedBundles.map(skipped => skipped.packageName)),
   )
   const profileDeclarers = new Map<string, string>()
   const profileVersions = new Map<string, string | undefined>()
-  const localPackageNames = profile === undefined ? [] : installedProfilePackageNames(profile, manifest)
-  const profilePackages: ReadonlyMap<string, string> = profile === undefined
+  const localPackageNames = profile === undefined || recoveryCoreOnly ? [] : installedProfilePackageNames(profile, manifest)
+  const profilePackages: ReadonlyMap<string, string> = profile === undefined || recoveryCoreOnly
     ? new Map<string, string>()
     : collectProfileScopePackages(profile, packageNames, profileDeclarers, profileVersions)
-  const linkedRoots = profile === undefined ? [] : linkedProfileRoots(profile, profilesDir)
+  const linkedRoots = profile === undefined || recoveryCoreOnly ? [] : linkedProfileRoots(profile, profilesDir)
   // The Promise return type is the pre-stable API; construction has no asynchronous step.
-  return await Promise.resolve(new ProfileRuntimeResolution({ installAnchor, profileDir: profile?.dir, home }, {
+  return await Promise.resolve(new ProfileRuntimeResolution({ installAnchor, profileDir: profile?.dir, home, recoveryCoreOnly }, {
     profilesDir,
     profileDir: profile?.dir,
     localPackageNames: Object.freeze(localPackageNames),
@@ -423,6 +425,7 @@ interface ResolutionSource {
   installAnchor: string
   home: string
   profileDir: string | undefined
+  recoveryCoreOnly?: boolean
 }
 
 /**
@@ -459,9 +462,11 @@ export class ProfileRuntimeResolution implements RuntimeResolution {
    */
   computeLatestResolution(): Promise<ProfileRuntimeResolution> {
     const { installAnchor, home, profileDir } = this.#source
+    const recoveryCoreOnly = this.#source.recoveryCoreOnly ?? false
     return createRuntimeResolution({
-      installAnchor, home,
-      ...profileDir === undefined ? {} : { profile: loadProfileDirectory('dsh', profileDir, installAnchor) },
+      installAnchor, home, recoveryCoreOnly,
+      ...profileDir === undefined ? {} : { profile: loadProfileDirectory('dsh', profileDir, installAnchor,
+        recoveryCoreOnly ? { recoveryCoreOnly: true } : {}) },
     })
   }
 }
@@ -669,6 +674,9 @@ export function resolveBundleDir(
  * manifest when it listed one. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
  * the profile does not exempt are skipped
  * without changing the manifest and listed in `skippedBundles`; nothing is printed.
+ * `recoveryCoreOnly` reads the existing manifest but selects only the shipped Web core
+ * bundles from the installation, skips the user patch and fails if a core bundle is missing.
+ * It does not write the Profile manifest or execute any plugin.
  * @param binName - the diagnostic prefix on thrown errors.
  * @param dir - absolute profile package directory.
  * @param installAnchor - absolute path of the owning dsh app's package.json.
@@ -679,20 +687,44 @@ export function resolveBundleDir(
  * pass it, because the default reads `../package.json` next to this module.
  * @returns the successfully loaded bundle layers and optional user patch layer.
  */
+function installationRootForAnchor(anchorPath: string): string {
+  const anchor = resolve(anchorPath)
+  const marker = `${sep}node_modules${sep}`
+  const offset = anchor.indexOf(marker)
+  return offset < 0 ? dirname(anchor) : anchor.slice(0, offset)
+}
+
 export function loadProfileDirectory(
   binName: string,
   dir: string,
   installAnchor: string,
-  options: { userLayer?: boolean; runtimeVersion?: string } = {},
+  options: { userLayer?: boolean; runtimeVersion?: string; recoveryCoreOnly?: boolean } = {},
 ): Profile {
-  const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
-  const bundles = manifest.dsh?.profile?.bundles ?? []
+  if (options.recoveryCoreOnly && basename(dir) !== 'web') throw new Error('recovery core mode requires the web profile')
+  const manifest = options.recoveryCoreOnly
+    ? readProfileManifest(binName, dir)
+    : dropRetiredBundles(dir, readProfileManifest(binName, dir))
+  const bundles = options.recoveryCoreOnly
+    ? PROFILE_TEMPLATES.web?.bundles ?? []
+    : manifest.dsh?.profile?.bundles ?? []
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []
-  const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir)
+  const exemptions = bundles.length === 0 || options.recoveryCoreOnly ? {} : readProfileVersionExemptions(dir)
+  const installationRoot = installationRootForAnchor(installAnchor)
   for (const packageName of bundles) {
     try {
-      const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
+      const packageDir = options.recoveryCoreOnly
+        ? join(installationRoot, 'node_modules', packageName)
+        : resolveBundleDir(binName, packageName, installAnchor, dir)
+      if (options.recoveryCoreOnly && !existsSync(join(packageDir, 'package.json'))) {
+        throw new Error(`missing installation-owned recovery bundle ${packageName}`)
+      }
+      if (options.recoveryCoreOnly) {
+        const fromInstallation = relative(realpathSync(installationRoot), realpathSync(packageDir))
+        if (fromInstallation === '..' || fromInstallation.startsWith(`..${sep}`) || isAbsolute(fromInstallation)) {
+          throw new Error(`recovery bundle escapes installation ${packageName}`)
+        }
+      }
       const bundleManifest = readProfileManifest(binName, packageDir)
       const bundle = bundleManifest.dsh?.bundle
       if (bundle === undefined) {
@@ -706,11 +738,12 @@ export function loadProfileDirectory(
       const patches = patchPaths.flatMap(patchPath => loadOverlayPatches(binName, patchPath))
       layers.push({ packageName, packageDir, patchPaths, patches })
     } catch (error) {
+      if (options.recoveryCoreOnly) throw error
       skippedBundles.push({ packageName, reason: String(error) })
     }
   }
   const patchPath = join(dir, PROFILE_PATCH_FILENAME)
-  const patches = options.userLayer !== false && existsSync(patchPath)
+  const patches = !options.recoveryCoreOnly && options.userLayer !== false && existsSync(patchPath)
     ? loadOverlayPatches(binName, patchPath)
     : []
   return { name: basename(dir), dir, layers, patchPath, patches, skippedBundles }

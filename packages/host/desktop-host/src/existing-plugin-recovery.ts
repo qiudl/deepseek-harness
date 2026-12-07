@@ -25,6 +25,8 @@ export interface ExistingPluginRecoveryOptions {
   readonly dependencies: Readonly<Record<string, unknown>>
   readonly names: readonly string[]
   readonly runtimeRoots: readonly string[]
+  /** Called only after a declared directory-style file dependency passes manifest, lock, and installed-root checks. */
+  readonly onDirectoryDependency?: (name: string, source: string) => Promise<void>
   readonly digestTree: (root: string, runtimeOwned: boolean) => Promise<{
     readonly digest: string
     readonly bytes: number
@@ -76,7 +78,18 @@ export async function inspectExistingPluginClosure(options: ExistingPluginRecove
       } else if (!allowed(root)) {
         throw new HostAuthorityError('runtime_incompatible')
       } else if (spec.startsWith('file:')) {
-        const archive = relative(webRoot, resolve(webRoot, spec.slice(5))).split(sep).join('/')
+        const source = resolve(webRoot, spec.slice(5))
+        const archive = relative(webRoot, source).split(sep).join('/')
+        // A directory-form local dependency is unsupported by rollback archive verification.
+        // Other noncanonical archive paths still fail as unsafe declarations.
+        if (!/^\.bundled-plugins\/[a-f0-9]{64}\.tgz$/u.test(archive)) {
+          const sourceMetadata = await lstat(source).catch(() => undefined)
+          if (!sourceMetadata?.isDirectory() || sourceMetadata.isSymbolicLink()) {
+            throw new HostAuthorityError('runtime_incompatible')
+          }
+          await options.onDirectoryDependency?.(name, source)
+          return undefined
+        }
         await verifyProfileRollbackArchive(webRoot, `file:${archive}`, name, expectedUid, true)
       } else if (!EXACT_VERSION.test(spec)) {
         return undefined

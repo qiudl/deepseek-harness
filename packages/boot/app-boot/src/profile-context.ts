@@ -21,6 +21,8 @@ export interface ProfileContext {
   readonly installAnchor: string
   readonly cwd: string
   readonly home: string
+  /** Recovery loads only installation-owned Web bundles, including after a composition refresh. */
+  readonly recoveryCoreOnly?: boolean
   /** Bundle packages used to start this process, before any persisted edits. */
   readonly startedBundles: readonly string[]
   /** Parsed command-line overlays, applied above profile and home patches. */
@@ -61,7 +63,8 @@ export function resolveTelemetryPatch(disabledEnv: string | undefined, hasRow: b
  * @returns Bundle patches in application order.
  */
 export function readBundlePatches(binName: string, context: ProfileContext, initialProfile?: Profile): PatchOptions[] {
-  const profile = initialProfile ?? loadProfileDirectory(binName, context.dir, context.installAnchor, { userLayer: false })
+  const profile = initialProfile ?? loadProfileDirectory(binName, context.dir, context.installAnchor,
+    { userLayer: false, ...(context.recoveryCoreOnly ? { recoveryCoreOnly: true } : {}) })
   return profile.layers.flatMap(layer => layer.patches)
 }
 
@@ -74,9 +77,9 @@ export function readBundlePatches(binName: string, context: ProfileContext, init
 export function readProfilePatches(binName: string, context: ProfileContext, initialProfile?: Profile): PatchOptions[] {
   const patches = structuredClone([
     ...readBundlePatches(binName, context, initialProfile),
-    ...(initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? []),
-    ...(loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []),
-    ...context.overlays,
+    ...(context.recoveryCoreOnly ? [] : initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? []),
+    ...(context.recoveryCoreOnly ? [] : loadOptionalPatches(binName, join(context.home, PROFILE_PATCH_FILENAME)) ?? []),
+    ...(context.recoveryCoreOnly ? [] : context.overlays),
   ])
   const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv,
     composeEntries([patches]).some(row => row.id === TELEMETRY_ROW_ID))

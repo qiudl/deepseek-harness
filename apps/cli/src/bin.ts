@@ -41,6 +41,8 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
           fromDefaultProfile: invocation.fromDefaultProfile,
           patchFiles: invocation.patches,
           args: invocation.args,
+          recoveryCoreOnly: process.env.DSH_SLARK_EMBEDDED === '1'
+            && process.env.DSH_PROFILE_RECOVERY_CORE_ONLY === '1',
           ...profileOptions,
           packageManager: profileOptions.packageManager
             ?? slarkProfilePackageManager(invocation.profile, process.env, process.execPath, homedir()),
