@@ -342,6 +342,10 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
       && ctx.fiber.state === FiberState.ACTIVE
       && ctx.get('loader') !== undefined) {
       appReady.commit()
+      if (options.recoveryCoreOnly && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+        .test(process.env.DSH_PROFILE_WORKER_ID ?? '')) {
+        process.stdout.write(`dsh recovery core ready: ${process.env.DSH_PROFILE_WORKER_ID}\n`)
+      }
     }
     return { ctx, shutdown }
   } catch (error) {

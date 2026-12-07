@@ -241,14 +241,14 @@ export class DshWebProfileWorkerFactory {
       },
       stdio: ['ignore', 'pipe', 'ignore'],
     })
-    const activated = await this.waitForOrigin(child)
+    const activated = await this.waitForOrigin(child, spec.recoveryCoreOnly ? workerId : undefined)
     this.generation += 1
     return this.handle(child, activated.origin, activated.bootstrapCookie, this.generation,
       modelToken, remoteSessionToken, remoteUiToken, workspaceModelToken, archiveTransitionToken,
       sourceToken, analysisToken, deliveryToken, referenceToken, workerId)
   }
 
-  private async waitForOrigin(child: ChildProcess): Promise<{
+  private async waitForOrigin(child: ChildProcess, expectedCoreWorkerId?: string): Promise<{
     readonly origin: string
     readonly bootstrapCookie: { readonly name: string; readonly value: string }
   }> {
@@ -262,14 +262,20 @@ export class DshWebProfileWorkerFactory {
     const ready = new Promise<{ readonly origin: string; readonly authenticatedUrl: string }>((resolve, reject) => {
       resolveReady = resolve; rejectReady = reject
     })
+    let observedView: { readonly origin: string; readonly authenticatedUrl: string } | undefined
+    let coreReady = expectedCoreWorkerId === undefined
     const onData = (chunk: string): void => {
       buffer += chunk
       if (Buffer.byteLength(buffer) > 64 * 1024) { rejectReady(new HostAuthorityError('unavailable')); return }
       const lines = buffer.split(/\r?\n/u)
       buffer = lines.pop() as string
       for (const line of lines) {
+        if (expectedCoreWorkerId !== undefined && line === `dsh recovery core ready: ${expectedCoreWorkerId}`) {
+          coreReady = true
+        }
         const view = readyView(line)
-        if (view !== undefined) { resolveReady(view); return }
+        if (view !== undefined) observedView = view
+        if (observedView !== undefined && coreReady) { resolveReady(observedView); return }
       }
     }
     child.stdout.on('data', onData)
