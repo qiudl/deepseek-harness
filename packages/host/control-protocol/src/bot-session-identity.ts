@@ -11,6 +11,7 @@ export type HostBotSessionId = Branded<'HostBotSessionId'>
 export interface HostBotSessionCoordinates {
   readonly bot_id: HostBotSessionBotId
   readonly session_id: HostBotSessionId
+  readonly private_chat?: true
 }
 
 /** Coordinates observed in the local Profile selected by the authenticated Parent. */
@@ -25,13 +26,15 @@ export interface HostAccountBotSessionIdentity extends HostBotSessionCoordinates
  */
 export function parseHostAccountBotSessionIdentity(value: unknown): HostAccountBotSessionIdentity | null {
   if (value === null) return null
-  const item = record(value, ['bot_id', 'session_id', 'host_profile_id'])
+  const privateChat = typeof value === 'object' && Object.hasOwn(value, 'private_chat')
+  const item = record(value, ['bot_id', 'session_id', 'host_profile_id', ...(privateChat ? ['private_chat'] : [])])
   if (typeof item.host_profile_id !== 'string'
     || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.exec(item.host_profile_id)?.[0]
       !== item.host_profile_id)
     throw Error('invalid_account_bot_session_identity')
-  return { ...parseHostBotSessionTarget({ bot_id: item.bot_id, session_id: item.session_id }),
-    host_profile_id: item.host_profile_id as HostProfileId }
+  return { ...parseHostBotSessionTarget({ bot_id: item.bot_id, session_id: item.session_id,
+    ...(privateChat ? { private_chat: item.private_chat } : {}) }),
+  host_profile_id: item.host_profile_id as HostProfileId }
 }
 
 /**
@@ -40,12 +43,15 @@ export function parseHostAccountBotSessionIdentity(value: unknown): HostAccountB
  * @returns Detached, bounded selectors; the producer must verify their association.
  */
 export function parseHostBotSessionTarget(value: unknown): HostBotSessionCoordinates {
-  const item = record(value, ['bot_id', 'session_id'])
+  const privateChat = value !== null && typeof value === 'object' && Object.hasOwn(value, 'private_chat')
+  const item = record(value, ['bot_id', 'session_id', ...(privateChat ? ['private_chat'] : [])])
   if (typeof item.bot_id !== 'string' || /^[A-Za-z0-9_-]{1,200}$/u.exec(item.bot_id)?.[0] !== item.bot_id
     || typeof item.session_id !== 'string' || /^[!-~]{1,256}$/u.exec(item.session_id)?.[0] !== item.session_id
-    || /[/\\]/u.test(item.session_id) || item.session_id === '.' || item.session_id === '..')
+    || /[/\\]/u.test(item.session_id) || item.session_id === '.' || item.session_id === '..'
+    || (privateChat && item.private_chat !== true))
     throw Error('invalid_bot_session_identity')
-  return { bot_id: item.bot_id as HostBotSessionBotId, session_id: item.session_id as HostBotSessionId }
+  return { bot_id: item.bot_id as HostBotSessionBotId, session_id: item.session_id as HostBotSessionId,
+    ...(privateChat ? { private_chat: true as const } : {}) }
 }
 
 /**

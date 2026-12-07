@@ -26,10 +26,12 @@ it.skipIf(process.platform === 'win32')('observes the original association over 
     issuer: 'https://accounts.example.test', subject: randomUUID(), keyHandle: 'keychain:session',
     unlockMaterial: Buffer.alloc(32, 9).toString('base64url'), accountAccessToken: 'fixture-token' }
   const target = parseHostBotSessionTarget({ bot_id: 'bot_1', session_id: 'session_1' })
-  let replace = false, profileId = ''
-  const read = vi.fn(async (botId: string, sessionId: string) => {
+  let replace = false, profileId = '', legacyWorker = false
+  const read = vi.fn(async (botId: string, sessionId: string, _signal: AbortSignal, privateChat?: true) => {
     if (replace) await workers.dispose(profileId)
-    return botId === target.bot_id && sessionId === target.session_id ? target : null
+    return botId === target.bot_id && sessionId === target.session_id
+      ? { ...target, ...(privateChat && !legacyWorker ? { private_chat: privateChat } : {}) }
+      : null
   })
   const workers = new ProfileWorkerSupervisor(async () => ({ resolveBotSessionIdentity: read,
     closeNotifications() {}, abort() {}, done: Promise.resolve() }))
@@ -64,6 +66,13 @@ it.skipIf(process.platform === 'win32')('observes the original association over 
   profileId = ready.profileId
   expect(await client.resolveBotSessionIdentity(input)).toEqual({ ...target, host_profile_id: profileId })
   expect(await client.resolveBotSessionIdentity({ ...input, sessionId: 'missing' })).toBeNull()
+  const privateInput = { ...input, privateChat: true as const }
+  expect(await client.resolveBotSessionIdentity(privateInput)).toEqual({
+    ...target, host_profile_id: profileId, private_chat: true,
+  })
+  legacyWorker = true
+  await expect(client.resolveBotSessionIdentity(privateInput)).rejects.toMatchObject({ code: 'profile_mismatch' })
+  legacyWorker = false
   await expect(client.resolveBotSessionIdentity({ ...input, subject: randomUUID() })).rejects.toThrow()
   replace = true
   await expect(client.resolveBotSessionIdentity(input)).rejects.toMatchObject({ code: 'stale' })

@@ -104,14 +104,18 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
         ),
       ) as { wire: { value: unknown }[] }
     const d = parseHostProjectMemoryDirective(values.wire[0]!.value)
-    f.store.rememberPlan(d, '12', 'epoch_1', () => {}, '7')
+    f.store.rememberPlan(d, '12', 'epoch_1', () => {}, '7', '8')
     expect(f.reopen().plan(d)).toMatchObject({
       sourceAuthorityVersion: '12',
       journalEpoch: 'epoch_1',
       syncStartSequence: '7',
+      selectedSequence: '8',
     })
     f.reopen().rememberPlan(d, '12', 'epoch_1', () => {})
-    expect(f.store.plan(d)?.syncStartSequence).toBe('7')
+    expect(f.store.plan(d)).toMatchObject({ syncStartSequence: '7', selectedSequence: '8' })
+    expect(() => {
+      f.store.rememberPlan(d, '12', 'epoch_1', () => {}, '7', '9')
+    }).toThrow()
     expect(() => {
       f.store.rememberPlan(d, '12', 'epoch_1', () => {}, '8')
     }).toThrow()

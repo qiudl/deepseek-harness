@@ -787,6 +787,12 @@ export type SessionProjectionFrame =
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /**
+     * Explicit deletion committed to workspace storage, before the command acknowledges the user.
+     * @mode parallel
+     * @param sessionId - Session whose source was deleted.
+     */
+    'api-session/source-deleted'(sessionId: SessionId): Promise<void> | void
+    /**
      * A Session became visible or its Agent was created or disposed.
      * Consumers upsert the summary and replace its current running and availability state.
      * @mode emit

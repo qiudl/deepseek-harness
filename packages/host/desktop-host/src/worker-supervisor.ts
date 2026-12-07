@@ -80,9 +80,10 @@ export class ProfileWorkerSupervisor {
     const assertCurrent = () => { this.assertCurrentWorker(profileId, worker) }
     return { assertCurrent, read: async (target, signal) => {
       signal.throwIfAborted(); assertCurrent()
-      const result = parseHostBotSessionIdentity(await read(target.bot_id, target.session_id, signal))
+      const result = parseHostBotSessionIdentity(await read(target.bot_id, target.session_id, signal, target.private_chat))
       signal.throwIfAborted(); assertCurrent()
-      if (result !== null && (result.bot_id !== target.bot_id || result.session_id !== target.session_id))
+      if (result !== null && (result.bot_id !== target.bot_id || result.session_id !== target.session_id ||
+        result.private_chat !== target.private_chat))
         throw new HostAuthorityError('profile_mismatch')
       return result
     } }

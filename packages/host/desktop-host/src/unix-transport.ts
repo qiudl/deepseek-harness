@@ -2907,7 +2907,8 @@ export class HostControlAuthority {
           if (!receiver) throw new HostAuthorityError('upgrade_required')
           const observed = await resolveAccountBotSessionIdentity(this.options.host,
             { botSessionIdentityReceiver: receiver }, commandReadAccount(frame.params, ownerId),
-            { bot_id: frame.params.bot_id, session_id: frame.params.session_id }, context.signal)
+            { bot_id: frame.params.bot_id, session_id: frame.params.session_id,
+              ...(frame.params.private_chat ? { private_chat: frame.params.private_chat } : {}) }, context.signal)
           observed.assertCurrent()
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
             result: { identity: observed.identity } })
@@ -5355,18 +5356,20 @@ export class UnixHostClient {
    */
   async resolveBotSessionIdentity(input: Parameters<UnixHostClient['resolveBotIdentity']>[0] & {
     readonly sessionId: string
+    readonly privateChat?: true
   }): Promise<HostAccountBotSessionIdentity | null> {
     input.signal?.throwIfAborted()
     const peer = this.currentPeerFingerprint()
     if (!this.inspection.capabilities.includes('profile.bot_session_identity' as HostControlCapability))
       throw new HostAuthorityError('upgrade_required')
-    const target = parseHostBotSessionTarget({ bot_id: input.botId, session_id: input.sessionId })
+    const target = parseHostBotSessionTarget({ bot_id: input.botId, session_id: input.sessionId,
+      ...(input.privateChat ? { private_chat: input.privateChat } : {}) })
     const request: ProfileBotSessionIdentityRequest = { version: 1, type: 'request', request_id: requestId(),
       method: 'profile.bot_session_identity', params: { ...this.collaborationAccountRequestParams(input), ...target } }
     const frame = await this.callCurrentPeer(request, input.signal, peer)
     const identity = parseHostAccountBotSessionIdentity(frame.result.identity)
-    if (identity !== null && (identity.bot_id !== target.bot_id || identity.session_id !== target.session_id))
-      throw new HostAuthorityError('profile_mismatch')
+    if (identity !== null && (identity.bot_id !== target.bot_id || identity.session_id !== target.session_id ||
+      identity.private_chat !== target.private_chat)) throw new HostAuthorityError('profile_mismatch')
     input.signal?.throwIfAborted()
     this.requireCurrentPeer(peer)
     return identity

@@ -140,6 +140,8 @@ export interface ArchiveSessionOptions {
    * a provider failure is logged without undoing the archive.
    */
   readonly stopActivity?: boolean
+  /** Only the explicit Session delete command sets this. */
+  readonly sourceDeleted?: true
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -393,6 +395,11 @@ export class WorkspaceRegistry extends Service {
    */
   get archivedSessionIds(): readonly SessionId[] {
     return this.requireState().archivedSessionIds
+  }
+
+  /** Explicitly deleted Sessions, including those later restored to user-visible listings. */
+  get sourceDeletedSessionIds(): readonly SessionId[] {
+    return this.requireState().sourceDeletedSessionIds ?? []
   }
 
   /** Session ids created expressly for collaboration. */
@@ -707,7 +714,14 @@ export class WorkspaceRegistry extends Service {
     return this.enqueueOperation(async () => {
       // The chain slot serializes against every other registry write, so this
       // check-then-write pair cannot interleave with another archive.
-      if (this.requireState().archivedSessionIds.includes(sessionId)) return
+      const prior = this.requireState()
+      const deleted = prior.sourceDeletedSessionIds ?? []
+      const sourceDeleted = options.sourceDeleted === true && !deleted.includes(sessionId)
+        ? { sourceDeletedSessionIds: [...deleted, sessionId] } : {}
+      if (prior.archivedSessionIds.includes(sessionId)) {
+        if (sourceDeleted.sourceDeletedSessionIds) await this.setState({ ...prior, ...sourceDeleted })
+        return
+      }
       if (this.isGroupInputBlocked(sessionId)) throw new WorkspaceGroupInputFenceConflictError(sessionId)
       if (!(await this.sessionKnown(sessionId))) {
         throw new WorkspaceUnknownSessionError(sessionId, 'archive')
@@ -730,6 +744,7 @@ export class WorkspaceRegistry extends Service {
         ...state,
         archivedSessionIds: [...state.archivedSessionIds, sessionId],
         pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
+        ...sourceDeleted,
       })
       if (options.stopActivity === true) await this.stopSessionActivity(sessionId)
     })

@@ -1678,6 +1678,25 @@ Types: [SessionId](core.zh.md)
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
 
+<a id="api-sessionsource-deleted--parallel"></a>
+
+#### `api-session/source-deleted` — parallel
+
+Explicit deletion committed to workspace storage, before the command acknowledges the user.
+
+```ts cordis-catalog
+/**
+ * Explicit deletion committed to workspace storage, before the command acknowledges the user.
+ * @mode parallel
+ * @param sessionId - Session whose source was deleted.
+ */
+'api-session/source-deleted'(sessionId: SessionId): Promise<void> | void
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
 <a id="api-sessionstatus--emit"></a>
 
 #### `api-session/status` — emit

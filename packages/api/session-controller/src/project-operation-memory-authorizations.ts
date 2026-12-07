@@ -150,6 +150,7 @@ type Prepare = Readonly<{
   requestId: ProjectOperationMemoryId
   expectedScopeVersion: ProjectOperationMemoryVersion
   mode: 'history' | 'delta'
+  selectedSequence?: ProjectOperationMemorySequence
 }>
 type Resume = Readonly<{
   requestId: ProjectOperationMemoryId
@@ -172,8 +173,8 @@ type Page = Readonly<{
 /** Strictly parsed semantic commands; no callback, key, mode override, delivery mutation or body export. */
 export type ProjectOperationMemoryReadCommands = Readonly<{
   prepare_snapshot: Prepare | Resume
-  history_page: Page & Readonly<{ snapshotId: ProjectOperationMemoryId }>
-  delta_page: Page
+  history_page: Page & Readonly<{ snapshotId: ProjectOperationMemoryId; selectedSequence?: ProjectOperationMemorySequence }>
+  delta_page: Page & Readonly<{ skipThroughSequence?: ProjectOperationMemorySequence }>
   search: Readonly<{
     query: string
     queryDigest: ProjectOperationMemoryDigest
@@ -182,6 +183,10 @@ export type ProjectOperationMemoryReadCommands = Readonly<{
     cursor: ProjectOperationMemoryId | null
   }>
   evidence: Readonly<{
+    mode: 'source_controls'
+    journalEpoch: ProjectOperationMemoryId | null
+    afterSequence: ProjectOperationMemorySequence
+  }> | Readonly<{
     sourceEventId: ProjectOperationMemoryId
     sourceRevision: ProjectOperationMemoryVersion
     rightId: ProjectOperationMemoryId | null
@@ -387,13 +392,24 @@ type Searched = Readonly<{
   coverage: ProjectOperationMemoryCoverage
   materialVersions: readonly []
 }>
-/** Reference-only source results: search matches exact event IDs and has empty snippets; evidence honestly reports missing. */
+/** Source reads expose search references and signed invalidation metadata. Only approved delivery lanes can return facts. */
 export type ProjectOperationMemorySourceResults = Readonly<{
   prepare_snapshot: Prepared
   history_page: Paged
   delta_page: Paged
   search: Searched
-  evidence: Readonly<{ status: 'missing' }>
+  evidence: Readonly<{ status: 'missing' }> | Readonly<{
+    status: 'source_controls'
+    journalEpoch: ProjectOperationMemoryId
+    fromSequence: ProjectOperationMemorySequence
+    scannedThroughSequence: ProjectOperationMemorySequence
+    controls: readonly Readonly<{
+      sequence: ProjectOperationMemorySequence
+      sourceEventId: ProjectOperationMemoryId
+      revision: ProjectOperationMemoryVersion
+      kind: 'corrected' | 'deleted'
+    }>[]
+  }>
 }>
 /** Captured actual producer metadata plus bounded results, signed only by the Host after independent validation and publication fencing. */
 export type ProjectOperationMemorySourceReply = Readonly<{

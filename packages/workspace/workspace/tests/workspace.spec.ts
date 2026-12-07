@@ -1384,6 +1384,27 @@ describe('registry-global session archive', () => {
     expect(result.registry.archivedSessionIds).toEqual(['known'])
   })
 
+  it('persists explicit source deletions with archives and never treats an ordinary archive as a deletion', async () => {
+    const ordinary = header('ordinary-archive')
+    const deleted = header('explicit-source-delete')
+    const first = await harness({ sessions:[ordinary,deleted] })
+    expect(first.registry.sourceDeletedSessionIds).toEqual([])
+    await first.registry.archiveSession(ordinary.id)
+    await first.registry.archiveSession(deleted.id,{ sourceDeleted:true })
+    await first.registry.archiveSession(deleted.id,{ sourceDeleted:true })
+    expect(first.registry.sourceDeletedSessionIds).toEqual([deleted.id])
+    await first.ctx.fiber.dispose()
+
+    const restored = await harness({ pool:first.pool,sessions:[ordinary,deleted] })
+    expect(restored.registry.archivedSessionIds).toEqual([ordinary.id,deleted.id])
+    expect(restored.registry.sourceDeletedSessionIds).toEqual([deleted.id])
+    await restored.registry.unarchiveSession(deleted.id)
+    expect(restored.registry.sourceDeletedSessionIds).toEqual([deleted.id])
+    await restored.registry.archiveSession(ordinary.id,{ sourceDeleted:true })
+    expect(restored.registry.sourceDeletedSessionIds).toEqual([deleted.id,ordinary.id])
+    await restored.ctx.fiber.dispose()
+  })
+
   it('restores the archive set across restarts and defaults it for pre-field media', async () => {
     const dir = await makeDir('archive-restart')
     const pool = new MemoryMediaPool()

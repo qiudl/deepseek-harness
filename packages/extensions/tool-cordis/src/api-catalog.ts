@@ -5156,6 +5156,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'removed Session identity.' }],
   },
   {
+    name: 'api-session/source-deleted',
+    mode: 'parallel',
+    signature: '\'api-session/source-deleted\'(sessionId: SessionId): Promise<void> | void',
+    summary: 'Explicit deletion committed to workspace storage, before the command acknowledges the user.',
+    description: 'Explicit deletion committed to workspace storage, before the command acknowledges the user.',
+    parameters: [{ name: 'sessionId', description: 'Session whose source was deleted.' }],
+  },
+  {
     name: 'api-session/status',
     mode: 'emit',
     signature: '\'api-session/status\'(sessionId: SessionId, running: boolean): void',
@@ -5957,7 +5965,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ArchiveSessionOptions',
-    declaration: 'export interface ArchiveSessionOptions {\n    readonly stopActivity?: boolean;\n}',
+    declaration: 'export interface ArchiveSessionOptions {\n    readonly stopActivity?: boolean;\n    readonly sourceDeleted?: true;\n}',
   },
   {
     name: 'AskOptions',
@@ -8233,7 +8241,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ProjectOperationMemoryReadCommands',
-    declaration: 'export type ProjectOperationMemoryReadCommands = Readonly<{\n    prepare_snapshot: Prepare | Resume;\n    history_page: Page & Readonly<{\n        snapshotId: ProjectOperationMemoryId;\n    }>;\n    delta_page: Page;\n    search: Readonly<{\n        query: string;\n        queryDigest: ProjectOperationMemoryDigest;\n        limit: number;\n        maxBytes: number;\n        cursor: ProjectOperationMemoryId | null;\n    }>;\n    evidence: Readonly<{\n        sourceEventId: ProjectOperationMemoryId;\n        sourceRevision: ProjectOperationMemoryVersion;\n        rightId: ProjectOperationMemoryId | null;\n        rightGeneration: ProjectOperationMemoryVersion | null;\n        offset: number;\n        maxBytes: number;\n    }>;\n}>;',
+    declaration: 'export type ProjectOperationMemoryReadCommands = Readonly<{\n    prepare_snapshot: Prepare | Resume;\n    history_page: Page & Readonly<{\n        snapshotId: ProjectOperationMemoryId;\n        selectedSequence?: ProjectOperationMemorySequence;\n    }>;\n    delta_page: Page & Readonly<{\n        skipThroughSequence?: ProjectOperationMemorySequence;\n    }>;\n    search: Readonly<{\n        query: string;\n        queryDigest: ProjectOperationMemoryDigest;\n        limit: number;\n        maxBytes: number;\n        cursor: ProjectOperationMemoryId | null;\n    }>;\n    evidence: Readonly<{\n        mode: \'source_controls\';\n        journalEpoch: ProjectOperationMemoryId | null;\n        afterSequence: ProjectOperationMemorySequence;\n    }> | Readonly<{\n        sourceEventId: ProjectOperationMemoryId;\n        sourceRevision: ProjectOperationMemoryVersion;\n        rightId: ProjectOperationMemoryId | null;\n        rightGeneration: ProjectOperationMemoryVersion | null;\n        offset: number;\n        maxBytes: number;\n    }>;\n}>;',
   },
   {
     name: 'ProjectOperationMemoryReadOperation',
