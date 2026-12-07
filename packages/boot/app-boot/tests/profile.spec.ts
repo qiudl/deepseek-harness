@@ -517,6 +517,32 @@ describe('loadProfile', () => {
     writeFileSync(join(dir, 'package.json'), '{')
     expect(() => loadProfileDirectory('t', dir, anchor)).toThrow()
   })
+
+  it('loads recovery core bundles only from the installation before reading optional layers', () => {
+    const anchor = stageInstallation({
+      '@deepseek-ai/dsh-base': { patch: '- insert: [{ id: base, name: base-plugin }]\n' },
+      '@deepseek-ai/dsh-web-app': { patch: '- insert: [{ id: web, name: web-plugin }]\n' },
+    })
+    const dir = resolveProfileDir('web', tmp())
+    initProfile(dir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'broken-optional'])
+    writeFileSync(join(dir, PROFILE_PATCH_FILENAME), '[invalid')
+    const before = readFileSync(join(dir, 'package.json'), 'utf8')
+    const profile = loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true })
+    expect(profile.layers.map(layer => layer.packageName)).toEqual(PROFILE_TEMPLATES.web?.bundles)
+    expect(profile.layers.every(layer => layer.packageDir.startsWith(dirname(anchor)))).toBe(true)
+    expect(profile.patches).toEqual([])
+    expect(profile.skippedBundles).toEqual([])
+    expect(composeEntries(profile.layers.map(layer => layer.patches)).map(entry => entry.id)).toEqual(['base', 'web'])
+    expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
+    expect(() => loadProfileDirectory('dsh', dir, stageInstallation({}), { recoveryCoreOnly: true }))
+      .toThrow('missing installation-owned recovery bundle')
+    const webBundle = join(dirname(anchor), 'node_modules', '@deepseek-ai/dsh-web-app')
+    const other = stageInstallation({ '@deepseek-ai/dsh-web-app': { patch: '- insert: []\n' } })
+    rmSync(webBundle, { recursive: true })
+    symlinkSync(join(dirname(other), 'node_modules', '@deepseek-ai/dsh-web-app'), webBundle)
+    expect(() => loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true }))
+      .toThrow('recovery bundle escapes installation')
+  })
 })
 
 describe('composeEntries', () => {

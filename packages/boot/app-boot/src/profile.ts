@@ -23,7 +23,7 @@
 
 import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
@@ -669,6 +669,9 @@ export function resolveBundleDir(
  * manifest when it listed one. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
  * the profile does not exempt are skipped
  * without changing the manifest and listed in `skippedBundles`; nothing is printed.
+ * `recoveryCoreOnly` reads the existing manifest but selects only the shipped Web core
+ * bundles from the installation, skips the user patch and fails if a core bundle is missing.
+ * It does not write the Profile manifest or execute any plugin.
  * @param binName - the diagnostic prefix on thrown errors.
  * @param dir - absolute profile package directory.
  * @param installAnchor - absolute path of the owning dsh app's package.json.
@@ -683,16 +686,32 @@ export function loadProfileDirectory(
   binName: string,
   dir: string,
   installAnchor: string,
-  options: { userLayer?: boolean; runtimeVersion?: string } = {},
+  options: { userLayer?: boolean; runtimeVersion?: string; recoveryCoreOnly?: boolean } = {},
 ): Profile {
-  const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
-  const bundles = manifest.dsh?.profile?.bundles ?? []
+  if (options.recoveryCoreOnly && basename(dir) !== 'web') throw new Error('recovery core mode requires the web profile')
+  const manifest = options.recoveryCoreOnly
+    ? readProfileManifest(binName, dir)
+    : dropRetiredBundles(dir, readProfileManifest(binName, dir))
+  const bundles = options.recoveryCoreOnly
+    ? PROFILE_TEMPLATES.web?.bundles ?? []
+    : manifest.dsh?.profile?.bundles ?? []
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []
-  const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir)
+  const exemptions = bundles.length === 0 || options.recoveryCoreOnly ? {} : readProfileVersionExemptions(dir)
   for (const packageName of bundles) {
     try {
-      const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
+      const packageDir = options.recoveryCoreOnly
+        ? join(dirname(installAnchor), 'node_modules', packageName)
+        : resolveBundleDir(binName, packageName, installAnchor, dir)
+      if (options.recoveryCoreOnly && !existsSync(join(packageDir, 'package.json'))) {
+        throw new Error(`missing installation-owned recovery bundle ${packageName}`)
+      }
+      if (options.recoveryCoreOnly) {
+        const fromInstallation = relative(realpathSync(dirname(installAnchor)), realpathSync(packageDir))
+        if (fromInstallation === '..' || fromInstallation.startsWith(`..${sep}`) || isAbsolute(fromInstallation)) {
+          throw new Error(`recovery bundle escapes installation ${packageName}`)
+        }
+      }
       const bundleManifest = readProfileManifest(binName, packageDir)
       const bundle = bundleManifest.dsh?.bundle
       if (bundle === undefined) {
@@ -706,11 +725,12 @@ export function loadProfileDirectory(
       const patches = patchPaths.flatMap(patchPath => loadOverlayPatches(binName, patchPath))
       layers.push({ packageName, packageDir, patchPaths, patches })
     } catch (error) {
+      if (options.recoveryCoreOnly) throw error
       skippedBundles.push({ packageName, reason: String(error) })
     }
   }
   const patchPath = join(dir, PROFILE_PATCH_FILENAME)
-  const patches = options.userLayer !== false && existsSync(patchPath)
+  const patches = !options.recoveryCoreOnly && options.userLayer !== false && existsSync(patchPath)
     ? loadOverlayPatches(binName, patchPath)
     : []
   return { name: basename(dir), dir, layers, patchPath, patches, skippedBundles }
