@@ -682,6 +682,13 @@ export function resolveBundleDir(
  * pass it, because the default reads `../package.json` next to this module.
  * @returns the successfully loaded bundle layers and optional user patch layer.
  */
+function installationRootForAnchor(anchorPath: string): string {
+  const anchor = resolve(anchorPath)
+  const marker = `${sep}node_modules${sep}`
+  const offset = anchor.indexOf(marker)
+  return offset < 0 ? dirname(anchor) : anchor.slice(0, offset)
+}
+
 export function loadProfileDirectory(
   binName: string,
   dir: string,
@@ -698,16 +705,17 @@ export function loadProfileDirectory(
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []
   const exemptions = bundles.length === 0 || options.recoveryCoreOnly ? {} : readProfileVersionExemptions(dir)
+  const installationRoot = installationRootForAnchor(installAnchor)
   for (const packageName of bundles) {
     try {
       const packageDir = options.recoveryCoreOnly
-        ? join(dirname(installAnchor), 'node_modules', packageName)
+        ? join(installationRoot, 'node_modules', packageName)
         : resolveBundleDir(binName, packageName, installAnchor, dir)
       if (options.recoveryCoreOnly && !existsSync(join(packageDir, 'package.json'))) {
         throw new Error(`missing installation-owned recovery bundle ${packageName}`)
       }
       if (options.recoveryCoreOnly) {
-        const fromInstallation = relative(realpathSync(dirname(installAnchor)), realpathSync(packageDir))
+        const fromInstallation = relative(realpathSync(installationRoot), realpathSync(packageDir))
         if (fromInstallation === '..' || fromInstallation.startsWith(`..${sep}`) || isAbsolute(fromInstallation)) {
           throw new Error(`recovery bundle escapes installation ${packageName}`)
         }
