@@ -1,5 +1,4 @@
-import { assertRuntimeEntryOriginArtifacts } from './account-runtime-entry-origin.ts'
-import { parseHostRuntimeEntryOriginsJson } from '@deepseek-ai/dsh-host-control-protocol'
+import { installedRuntimeEntryOrigins } from './installed-runtime-entry-origins.ts'
 import type { ProjectOperationMemoryDatabases } from './project-operation-memory-databases.ts'
 import { ProjectOperationMemoryDatabaseFiles } from './project-operation-memory-database-files.ts'
 import { projectOperationMemoryDatabases, projectOperationMemoryStoreLayout } from './project-operation-memory-stores.ts'
@@ -500,11 +499,11 @@ export async function startDesktopHostApplication(
   executableArtifact(config.nodeExecutablePath, uid)
   executableArtifact(config.dshEntrypointPath, uid)
   if (config.pnpmEntrypointPath !== undefined) executableArtifact(config.pnpmEntrypointPath, uid)
-  const runtimeEntryOrigins = parseHostRuntimeEntryOriginsJson(config.runtimeEntryOriginsJson)
-  if (runtimeEntryOrigins) assertRuntimeEntryOriginArtifacts(runtimeEntryOrigins.artifactPins)
+  const runtimeEntryOrigins = installedRuntimeEntryOrigins(config.runtimeEntryOriginsJson, uid)
+  const workerOrigins = runtimeEntryOrigins.static ?? runtimeEntryOrigins.forProfile
   const workerFactory = new DshWebProfileWorkerFactory({
     ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
-    ...(runtimeEntryOrigins ? { runtimeEntryOrigins } : {}),
+    ...(workerOrigins ? { runtimeEntryOrigins: workerOrigins } : {}),
     taskCoordinationEnvironments: parseHostTaskCoordinationEnvironments(config.taskCoordinationEnvironmentsJson),
     operationOriginKeyrings: trustedBotGroupKeyrings(config.botGroupPublicKeyringsJson),
     projectOperationMemoryEnvironments: parseHostProjectMemoryEnvironments(config.projectOperationMemoryEnvironmentsJson),
@@ -993,9 +992,14 @@ export async function startDesktopHostApplication(
       }),
       taskCoordinationEnvironments: parseHostTaskCoordinationEnvironments(config.taskCoordinationEnvironmentsJson),
       taskCoordinationReceiver: profileId => workers.taskCoordinationReceiver(profileId),
-      ...(runtimeEntryOrigins ? { runtimeEntryOrigins,
+      ...(workerOrigins ? {
+        runtimeEntryOrigins: runtimeEntryOrigins.static ?? ((profileId: string) => {
+          requiredProfile(registry, profileId)
+          return runtimeEntryOrigins.forProfile?.(join(root, 'profiles', profileId)) ?? Promise.resolve(undefined)
+        }),
         runtimeEntryKeyrings: trustedBotGroupKeyrings(config.botGroupPublicKeyringsJson),
         runtimeEntryReceiver: (profileId: string) => workers.taskCoordinationReceiver(profileId),
+        runtimeEntryPluginHome: (profileId: string) => botUpgrades.runtimeEntryHome(profileId),
         runtimeEntryProfileRoot: (profileId: string) => {
           if (!registry.resolveProfile(profileId as never)) throw new HostAuthorityError('stale')
           const profileRoot = join(root, 'profiles', profileId); ownerDirectory(profileRoot, uid); return profileRoot

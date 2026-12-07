@@ -64,6 +64,32 @@ describe('canonical V4 integration', () => {
     expect(() => reopen(invalid)).toThrow()
   })
 
+  it('reopens the first system prompt appended after an ordinary seed without reordering the surface log', () => {
+    const system = migrated().events.find(event => event.type === 'system/message')!
+    const seed = { type: 'user/message', surfaceOp: 'append', data: {
+      id: 'seed', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'seed input' }],
+    } }
+    const endSeed = { type: 'session/end-seed', data: {} }
+    const rows = [
+      seed, endSeed,
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'step/start', data: { turn: 1, step: 1 } },
+      { ...system, data: { ...system.data as object, turn: 1, step: 1 } },
+      { type: 'step/end', data: { turn: 1, step: 1 } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    const artifact = (events: typeof rows): SessionFormatArtifact => ({
+      header: { version: 4, id: 'ordinary-seed', createdAt: 1, isSeeded: false, delegationDepth: 0 },
+      inheritedEventCount: 0,
+      events: events.map((event, seq) => ({ ...event, seq, time: seq + 1 })) as SessionFormatEvent[],
+    })
+    const seeded = artifact(rows)
+    expect(reopen(seeded)).toEqual(seeded)
+    expect(() => reopen(artifact(rows.filter(event => event !== endSeed)))).toThrow(/protected first surface head/)
+    const later = { ...seed, data: { ...seed.data, id: 'after-seed' } }
+    expect(() => reopen(artifact([...rows.slice(0, 2), later, ...rows.slice(2)]))).toThrow(/protected first surface head/)
+  })
+
   it('leaves common event and message validation to current Session restoration', () => {
     const decoder = releasedV4SessionFormatCodec.createDecoder({ ...header, version: 4, isSeeded: false }, 'recoverable')
     const output = new SessionFormatEventCollector()

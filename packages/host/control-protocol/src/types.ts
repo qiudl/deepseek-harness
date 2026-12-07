@@ -1460,6 +1460,7 @@ export type HostCollaborationAnalysisCommand =
   | Readonly<{ action: 'read_root_diagnostic'; target: HostRootSubmissionTarget }>
   | Readonly<{ action: 'prepare_root'; input: HostRootAnalysisInput }>
   | Readonly<{ action: 'capture_root'; input: HostRootAnalysisInput }>
+  | Readonly<{ action: 'capture_group_root'; input: HostRootAnalysisInput }>
   | Readonly<{ action: 'start_captured_root'; input: HostRootAnalysisInput }>
   | Readonly<{ action: 'release_captured_root'; input: HostRootAnalysisInput }>
   | Readonly<{ action: 'recover_root'; input: HostRootAnalysisInput }>

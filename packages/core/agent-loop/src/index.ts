@@ -163,7 +163,7 @@ function assertAgentOptions(options: AgentOptions): void {
 interface StoredSession {
   readonly handle: SessionHandle
   storedCount: number
-  readonly startupPersistence?: SessionPersistence
+  readonly persistence?: SessionPersistence
 }
 
 /** Acquired Session resources and composition inputs for one Agent initialization. */
@@ -322,19 +322,25 @@ export class AgentLoop extends Service implements AgentFactory {
     readonly stored: StoredSession
     readonly persistence: SessionPersistence
     readonly generation: string
+    readonly source: 'startup' | 'resume'
     isLive(): boolean
   }>()
 
-  /** Read only the actual startup handle after its own durability barrier; resume and unknown backends are unsupported.
-   * @param agent - Exact actual Agent published by this factory, not a reconstructed ID or caller object.
-   * @returns Header-only original birth/ownership metadata with a current synchronous lease fence.
+  /** Read the factory-owned writer after its own durability barrier.
+   * @param agent - Exact Agent published by this factory.
+   * @param options - Whether the authenticated consumer accepts an originally persisted, resumed Session.
+   * @returns Header-only original birth and current ownership metadata.
    */
-  async readOriginalInvocationEntrySession(agent: Agent): Promise<OriginalInvocationEntrySessionWitness | undefined> {
+  async readOriginalInvocationEntrySession(
+    agent: Agent,
+    options?: { allowResumed: boolean },
+  ): Promise<OriginalInvocationEntrySessionWitness | undefined> {
     const owned = this.runtimeEntrySessions.get(agent)
     const isOwner = () => owned !== undefined && owned.isLive() && this.ownership.isActive()
       && this.runtime.ctx.get('sessionPersistence')?.identity === owned.persistence.identity
       && this.runtime.ctx.agents.get(agent.id) === agent
-    if (owned === undefined || !isOwner() || owned.stored.handle.runtimeEntrySnapshot === undefined) return undefined
+    if (owned === undefined || (owned.source === 'resume' && options?.allowResumed !== true)
+      || !isOwner() || owned.stored.handle.runtimeEntrySnapshot === undefined) return undefined
     const durable = await owned.stored.handle.runtimeEntrySnapshot()
     const metadata = await owned.persistence.stat(agent.id)
     // Current header decoding materializes the released default delegationDepth=0.
@@ -346,7 +352,7 @@ export class AgentLoop extends Service implements AgentFactory {
     const logOffset = durable.eventCount, surfaceGeneration = agent.session.surface.contentGeneration
     const hash = (purpose: string, fields: readonly unknown[]) => createHash('sha256')
       .update('dsh.runtime-entry.session/' + purpose + '/v1\0' + JSON.stringify(fields)).digest('hex')
-    // The header comes from the original create() handle, now independently materialized via flush()+stat().
+    // A write lease binds the unchanged original header across create and reopen.
     const birthReceiptDigest = hash('birth', ['startup', createdHeader])
     return Object.freeze({ session: agent.session, birthReceiptDigest, instanceGeneration: owned.generation,
       sessionAuthorityDigest: hash('ownership', [birthReceiptDigest, owned.generation, metadata.revision, logOffset, surfaceGeneration]),
@@ -678,10 +684,11 @@ export class AgentLoop extends Service implements AgentFactory {
           detachAgent = loopCtx.agents.enter(agent, parentAgent)
           await loopCtx.agents.announce(agent, source, abort.signal)
           assertLive()
-          if (source === 'startup' && stored?.startupPersistence !== undefined && parentAgent === undefined
+          if ((source === 'startup' || source === 'resume') && stored?.persistence !== undefined
+            && stored.handle.access === 'write' && parentAgent === undefined
             && session.header.parentSession === undefined && !session.header.isSeeded && session.header.origin === undefined
             && session.inheritedEventCount === 0 && stored.handle.inheritedEventCount === 0) {
-            this.runtimeEntrySessions.set(agent, { stored, persistence: stored.startupPersistence,
+            this.runtimeEntrySessions.set(agent, { stored, persistence: stored.persistence, source,
               generation: (++this.runtimeEntryGeneration).toString(),
               isLive: () => ready && disposing === undefined && !abort.signal.aborted,
             })
@@ -742,7 +749,7 @@ export class AgentLoop extends Service implements AgentFactory {
       inheritedEventCount: session.inheritedEventCount,
       ...signal === undefined ? {} : { signal },
     })
-    return { handle, storedCount: 0, startupPersistence: persistence }
+    return { handle, storedCount: 0, persistence }
   }
 
   /**
@@ -857,7 +864,7 @@ export class AgentLoop extends Service implements AgentFactory {
             inheritedEventCount: handle.inheritedEventCount,
             eventState: coldRead.eventState,
           }))
-          stored = { handle, storedCount: persisted.length + closers.length }
+          stored = { handle, storedCount: persisted.length + closers.length, persistence }
           await this.appendUnstoredSuffix(stored, preparation.session)
         } finally {
           await unfollowOwner()
