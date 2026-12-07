@@ -1,5 +1,5 @@
 /** Real private stores and signatures; source-page inputs are controlled. No whole-chain or Right activation positive. */
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,6 +9,7 @@ import {
   readRuntimeEntryFrontier,
 } from '../../../api/session-controller/src/runtime-entry-journal.ts'
 import { twinBindingFixture } from '../../control-protocol/tests/twin-binding-fixture.ts'
+import { hostTwinBindingScopeFields } from '../../control-protocol/src/twin-binding-offer.ts'
 import {
   parseHostProjectMemoryDirective,
   parseHostProjectMemoryReadResult,
@@ -25,6 +26,12 @@ import {
   hostProjectMemorySourceProofDigest,
   hostProjectMemoryBatchDigest,
   hostProjectMemoryHostAckDigest,
+  hostProjectMemoryRecipientDigest,
+  parseRuntimeEntryObservation,
+  parseRuntimeEntryAttribution,
+  encodeRuntimeEntryObservation,
+  encodeRuntimeEntryAttribution,
+  runtimeEntryObservationDigest,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import type {
   HostProjectMemoryDirective,
@@ -34,6 +41,7 @@ import type {
 import { ProjectOperationMemoryDatabaseFiles } from '../src/project-operation-memory-database-files.ts'
 import { ProjectOperationMemoryNativeDatabase } from '../src/project-operation-memory-native-database.ts'
 import { ProjectOperationMemoryNativeSource } from '../src/project-operation-memory-native-source.ts'
+import { ProjectOperationMemoryNativeQualifier } from '../src/project-operation-memory-native-qualification.ts'
 import {
   ProjectOperationMemoryMetadata,
   projectOperationMemoryEventsDigest,
@@ -46,6 +54,89 @@ const data = JSON.parse(
     'utf8',
   ),
 ) as { wire: { value: HostProjectMemoryDirective }[] }
+
+it('qualifies a signed out-of-history native Event only for the selected post-cut sequence', () => {
+  const { values } = JSON.parse(readFileSync(
+    new URL('../../control-protocol/tests/fixtures/project-operation-runtime-entry-v1.json', import.meta.url), 'utf8',
+  )) as { values: { observation: unknown; attribution: unknown } }
+  const initialObservation = parseRuntimeEntryObservation(values.observation)
+  const initialAttribution = parseRuntimeEntryAttribution(values.attribution)
+  const { receipt } = initialObservation
+  const { binding } = receipt
+  const initialMapping = initialObservation.sourceEventMapping
+  if (!initialMapping) throw Error('missing fixture mapping')
+  const installation = generateKeyPairSync('ed25519'), cloud = generateKeyPairSync('ed25519')
+  const publicKey = installation.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64url')
+  const template = data.wire[0]!.value, { ownerUserId, authorityEnvironmentId } = binding
+  const peer = { ...template.peer!, publicKey }
+  const digest = (domain: string, fields: unknown[]) =>
+    createHash('sha256').update(domain + '\0' + JSON.stringify(fields)).digest('hex')
+  const event = createHostProjectOperationEvent({
+    originSide: 'dsh', originActorRef: 'deepseek-bot:' + binding.botId,
+    sourceEventId: initialMapping.sourceEventId, sourceRevision: '1', sourceSequence: initialMapping.sourceSequence,
+    projectId: initialAttribution.projectId, occurredAt: receipt.entryEffectAt, kind: 'operation', taskRef: null,
+    stepRef: null, invocationRef: binding.invocationId, evidenceRef: 'runtime-entry:' + receipt.entryId,
+    sourcePolicy: 'owner_native_operation_fact_v1', sourceLocator: null, materialDependencies: [],
+    content: {
+      goalSummary: 'Handle original invocation feedback.',
+      operationSummary: 'Start handling feedback in the DSH Bot runtime.', // Legacy protocol bytes.
+      outcome: 'succeeded', resultSummary: 'Runtime entry for the original invocation feedback was durably recorded.',
+      failureCode: null, unfinishedRefs: [], verification: 'observed_receipt',
+    },
+  })
+  const recipient = { ...template.scope.recipientRef, audienceRef: ownerUserId,
+    audienceDigest: digest('slark.twin-binding-owner-audience/v1', [ownerUserId, '1']) }
+  const scope = { ...template.scope, projectId: event.projectId,
+    sourceRef: { ...template.scope.sourceRef, actorRef: event.originActorRef, hostProfileId: binding.hostProfileId,
+      botRootId: binding.botId, providerId: initialMapping.providerId, providerVersion: initialMapping.providerVersion },
+    recipientRef: recipient,
+    twinAuthorityDigest: digest('slark.bot-binding-twin-authority/v1',
+      [event.projectId, template.scope.twinAgentId, ownerUserId, 'digital_twin']),
+  }
+  const fields = [recipient.side, recipient.botRef, recipient.audienceKind, recipient.audienceRef,
+    recipient.audienceVersion, recipient.audienceDigest]
+  scope.retentionConsentRef = { ...scope.retentionConsentRef,
+    consentDigest: digest('slark.project-operation-memory-retention-offer/v1',
+      [scope.retentionConsentRef.presentationVersion, ownerUserId, authorityEnvironmentId, event.projectId,
+        scope.bindingId, scope.bindingGeneration, event.originActorRef, fields, scope.materialKinds,
+        'owner_native_operation_fact_v1', true]) }
+  scope.scopeDigest = digest('slark.project-operation-memory-confirmed-scope/v1', hostTwinBindingScopeFields(scope))
+  const directive = parseHostProjectMemoryDirective({ ...template, ownerUserId, authorityEnvironmentId, peer,
+    accountIssuer: initialObservation.accountIssuer, accountSubject: initialObservation.accountSubject,
+    accountBindingId: initialObservation.accountBindingId, accountBindingVersion: initialObservation.accountBindingVersion,
+    scope, operation: 'history_page' })
+  const observationFields = { ...initialObservation, issuer: directive.accountIssuer, keyId: peer.installationId, peer,
+    sourceEventMapping: { ...initialMapping, journalId: 'dsh-project-operation:' + initialMapping.journalEpoch,
+      payloadDigest: event.payloadDigest } }
+  const observation = parseRuntimeEntryObservation({ ...observationFields,
+    signature: sign(null, Buffer.from(encodeRuntimeEntryObservation(observationFields)), installation.privateKey)
+      .toString('base64url') })
+  const claim = { ...initialAttribution, keyId: 'dsh-assertion-native-backfill-test', installationId: peer.installationId, publicKey,
+    observationDigest: runtimeEntryObservationDigest(observation), payloadDigest: event.payloadDigest }
+  const attribution = parseRuntimeEntryAttribution({ ...claim,
+    signature: sign(null, Buffer.from(encodeRuntimeEntryAttribution(claim)), cloud.privateKey).toString('base64url') })
+  const environment = parseHostProjectMemoryEnvironment({
+    audience: 'urn:slark:project-memory:v1', environmentKey: directive.environmentKey,
+    keyring: { version: 1, environmentId: authorityEnvironmentId, issuer: attribution.issuer, keys: [{
+      kid: attribution.keyId, publicKeyPem: cloud.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      validFrom: attribution.issuedAt - 1, validUntil: attribution.expiresAt + 1,
+    }] },
+  })
+  const witness = { observation, originalPair: { observation, attribution }, assertCurrent: () => {} }
+  const cut = { journalId: receipt.journalId, journalEpoch: receipt.journalEpoch, effectHead: '0',
+    anchorId: randomUUID(), confirmationDigest: 'a'.repeat(64), sourceJournalEpoch: initialMapping.journalEpoch,
+    activationSequence: '0', scopeDigest: directive.scope.scopeDigest, recipientDigest: hostProjectMemoryRecipientDigest(directive) }
+  const qualifier = new ProjectOperationMemoryNativeQualifier()
+  const qualify = (selected?: string, frontier = cut) =>
+    qualifier.qualify(witness, event, directive, frontier, [environment], attribution.issuedAt, selected)
+  expect(() => qualify()).toThrow()
+  expect(() => qualify((BigInt(event.sourceSequence) + 1n).toString())).toThrow()
+  expect(() => qualify(event.sourceSequence, { ...cut, effectHead: receipt.entryEffectSeq })).toThrow()
+  expect(qualify(event.sourceSequence)).toMatchObject({
+    sourceEventId: event.sourceEventId, payloadDigest: event.payloadDigest,
+  })
+})
+
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'req0006-native-source-')),
     installation = generateKeyPairSync('ed25519'),

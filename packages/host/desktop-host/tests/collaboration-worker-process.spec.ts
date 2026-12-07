@@ -64,7 +64,7 @@ const capsule = parseHostCollaborationDeliveryCapsule({ namespace_id: 'namespace
 async function harness(selectionRedirect?: string, archiveStagePhase = 'staged',
   fenceValue: typeof groupValue = groupValue, botIdentity: { bot_id: string; actor_ref: string; display_name: string } | null = null,
   botGroupReply: unknown = { state: 'missing' }, boundRoomsReply: unknown = { state: 'bot_unavailable' }, retirementReply: unknown = { state: 'left', left_room_seq: 0 },
-  botSessionIdentity: { bot_id: string; session_id: string } | null = null,
+  botSessionIdentity: { bot_id: string; session_id: string; private_chat?: true } | null = null,
   operationOriginKeyrings: readonly HostBotGroupPublicKeyring[] = [],
   taskCoordinationEnvironments: readonly HostTaskCoordinationEnvironment[] = []) {
   const root = mkdtempSync(join(tmpdir(), 'req-collaboration-worker-'))
@@ -126,6 +126,7 @@ async function harness(selectionRedirect?: string, archiveStagePhase = 'staged',
         const chunks = []; for await (const chunk of request) chunks.push(chunk)
         const input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         if (url.pathname.endsWith('native-room-retirement')) writeFileSync(${JSON.stringify(join(root, 'retirement-request.json'))}, JSON.stringify(input))
+        if (url.pathname.endsWith('bot-session-identity')) writeFileSync(${JSON.stringify(join(root, 'bot-session-request.json'))}, JSON.stringify(input))
         const value = url.pathname.endsWith('reference-capture') ? { untrusted_selection: input,
             independent_reference_capability: process.env.DSH_PROFILE_REFERENCE_TOKEN !== process.env.DSH_PROFILE_SOURCE_TOKEN }
           : url.pathname.endsWith('reference-content') ? { descriptor, reference_request_digest: input.reference_request_digest,
@@ -676,6 +677,17 @@ it('reads exact Bot/Session coordinates through the actual child and rejects tok
     await expect(resolve(coordinates.bot_id, coordinates.session_id, signal)).rejects.toMatchObject({ code: 'unavailable' })
     expect(cancel).toHaveBeenCalledOnce()
   } finally { response.mockRestore() }
+})
+
+it('carries an explicit private-chat selector through the actual child and binds the reply to it', async () => {
+  const identity = { bot_id: 'bot_1', session_id: 'session_1', private_chat: true as const }
+  const h = await harness(undefined, undefined, undefined, null, undefined, undefined, undefined, identity)
+  const resolve = h.worker.resolveBotSessionIdentity
+  if (!resolve) throw Error('missing Bot/Session reader')
+  const signal = new AbortController().signal
+  expect(await resolve(identity.bot_id, identity.session_id, signal, true)).toEqual(identity)
+  expect(JSON.parse(readFileSync(join(h.root, 'bot-session-request.json'), 'utf8'))).toEqual(identity)
+  await expect(resolve(identity.bot_id, identity.session_id, signal)).rejects.toMatchObject({ code: 'profile_mismatch' })
 })
 
 it.each([null, { bot_id: 'bot_1', session_id: 'session_1' }])('retains the Bot/Session deadline through response cleanup for %j', async (identity) => {

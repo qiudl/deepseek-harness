@@ -1342,6 +1342,15 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     expect(await f.call(f.signed('delta_page', body))).toMatchObject({ status: 'ok', operation: 'delta_page' })
     expect(f.counts().signatures).toBe(before + 1)
     expect(f.views.at(-1)).toMatchObject({ command: { skipThroughSequence: '1' } })
+
+    f.state.sourceMutation = output => replaceFixtureValue(output, ['previousCheckpoint', 'sequence'], '1')
+    f.state.prepareResult = { ...empty, coverage: {
+      state: 'complete', fromSequence: '1', scannedThroughSequence: '1', throughSequence: '1', gaps: [],
+    } }
+    expect(await f.call(f.signed('delta_page', body))).toMatchObject({
+      status: 'ok', operation: 'delta_page', result: f.state.prepareResult,
+    })
+    expect(f.counts().signatures).toBe(before + 2)
   })
 
   it('signs metadata-only controls after binding them to the requested journal epoch and cursor', async () => {
