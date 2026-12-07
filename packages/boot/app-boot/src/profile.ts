@@ -425,7 +425,7 @@ interface ResolutionSource {
   installAnchor: string
   home: string
   profileDir: string | undefined
-  recoveryCoreOnly: boolean
+  recoveryCoreOnly?: boolean
 }
 
 /**
@@ -461,7 +461,8 @@ export class ProfileRuntimeResolution implements RuntimeResolution {
    * @returns a new resolution for the latest generation.
    */
   computeLatestResolution(): Promise<ProfileRuntimeResolution> {
-    const { installAnchor, home, profileDir, recoveryCoreOnly } = this.#source
+    const { installAnchor, home, profileDir } = this.#source
+    const recoveryCoreOnly = this.#source.recoveryCoreOnly ?? false
     return createRuntimeResolution({
       installAnchor, home, recoveryCoreOnly,
       ...profileDir === undefined ? {} : { profile: loadProfileDirectory('dsh', profileDir, installAnchor,
