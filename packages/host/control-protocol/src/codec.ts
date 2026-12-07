@@ -3209,13 +3209,12 @@ function decodeProfileResult(frame: Record<string, unknown>):
         'session_count', 'plugin_count', 'compatibility', 'preflight_digest',
         ...(withReason ? ['reason_code'] : []),
       ])
-      if ((candidate.state !== 'recoverable' && candidate.state !== 'compatibility_blocked')
+      if ((candidate.state !== 'recoverable' && candidate.state !== 'degraded' && candidate.state !== 'compatibility_blocked')
         || candidate.profile_kind !== 'account'
         || typeof candidate.compatibility !== 'string'
-        || !['current', 'legacy_runtime_required', 'read_only_export_only'].includes(candidate.compatibility)) reject()
-      const state: 'recoverable' | 'compatibility_blocked' = candidate.state === 'recoverable'
-        ? 'recoverable'
-        : 'compatibility_blocked'
+        || !['current', 'legacy_runtime_required', 'core_only', 'read_only_export_only'].includes(candidate.compatibility)) reject()
+      const state: 'recoverable' | 'degraded' | 'compatibility_blocked' = candidate.state === 'recoverable'
+        ? 'recoverable' : candidate.state === 'degraded' ? 'degraded' : 'compatibility_blocked'
       return {
         state,
         candidate_id: uuid(candidate.candidate_id) as HostRecoveryCandidateId,
@@ -3224,7 +3223,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
         persistence_generation: nonnegative(candidate.persistence_generation),
         session_count: nonnegative(candidate.session_count),
         plugin_count: nonnegative(candidate.plugin_count),
-        compatibility: candidate.compatibility as 'current' | 'legacy_runtime_required' | 'read_only_export_only',
+        compatibility: candidate.compatibility as 'current' | 'legacy_runtime_required' | 'core_only' | 'read_only_export_only',
         preflight_digest: digest(candidate.preflight_digest),
         ...(withReason ? { reason_code: boundedText(candidate.reason_code, 128) } : {}),
       }

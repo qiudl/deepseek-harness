@@ -384,14 +384,14 @@ export interface ProfileRecoveryInspectResult {
   readonly method: 'profile.recovery_inspect'
   readonly result: {
     readonly candidates: readonly {
-      readonly state: 'recoverable' | 'compatibility_blocked'
+      readonly state: 'recoverable' | 'degraded' | 'compatibility_blocked'
       readonly candidate_id: HostRecoveryCandidateId
       readonly profile_kind: 'account'
       readonly binding_count: number
       readonly persistence_generation: number
       readonly session_count: number
       readonly plugin_count: number
-      readonly compatibility: 'current' | 'legacy_runtime_required' | 'read_only_export_only'
+      readonly compatibility: 'current' | 'legacy_runtime_required' | 'core_only' | 'read_only_export_only'
       readonly preflight_digest: HostControlSha256
       readonly reason_code?: string
     }[]

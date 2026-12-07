@@ -542,7 +542,9 @@ export async function startDesktopHostApplication(
       targets.set(profileId, target)
       return target
     }
+    const coreOnlyRecoveryProfiles = new Set<string>()
     const ensureWorker = async (profile: PersonProfileRecord, claimRestart = false): Promise<void> => {
+      if (coreOnlyRecoveryProfiles.has(profile.profileId)) throw new HostAuthorityError('runtime_incompatible')
       const profilesRoot = join(root, 'profiles')
       ownerDirectory(profilesRoot, uid)
       const profileRoot = join(profilesRoot, profile.profileId)
@@ -598,12 +600,17 @@ export async function startDesktopHostApplication(
       claimWorkerGate.assertOpen(profile.profileId)
       await recoveryInspector.prepareConfirmedProfile(profile, preflight)
       try {
-        await claimWorkerGate.start(profile.profileId, () => workers.ensure({
+        await claimWorkerGate.start(profile.profileId, () => (preflight.state === 'degraded' ? workers.start({
+          profileId: profile.profileId,
+          profileRoot: join(root, 'profiles', profile.profileId),
+          credentialHandle: profile.keyHandle,
+          pluginRoots: [], recoveryCoreOnly: true,
+        }) : workers.ensure({
           profileId: profile.profileId,
           profileRoot: join(root, 'profiles', profile.profileId),
           credentialHandle: profile.keyHandle,
           pluginRoots: [join(root, 'profiles', profile.profileId, 'plugins')],
-        }),
+        })),
         /* v8 ignore next -- the claim gate's startup-race test covers disposal; offline recovery needs packaged artifacts. */
         () => workers.dispose(profile.profileId))
         // `dsh --profile web` may refresh pnpm links to the packaged App while booting.
@@ -613,7 +620,11 @@ export async function startDesktopHostApplication(
           runtimeGeneration: config.runtimeGeneration,
           schemaGeneration: config.schemaGeneration,
         })
+        if (stabilized.state !== preflight.state || stabilized.compatibility !== preflight.compatibility) {
+          throw new HostAuthorityError('recovery_preflight_stale')
+        }
         await recoveryInspector.prepareConfirmedProfile(profile, stabilized)
+        if (preflight.state === 'degraded') coreOnlyRecoveryProfiles.add(profile.profileId)
       } catch (error) {
         await workers.dispose(profile.profileId).catch(() => undefined)
         throw error

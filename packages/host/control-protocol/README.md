@@ -148,6 +148,8 @@ The public key in an answer is not trust by itself. The Desktop broker must matc
 
 Offline Account recovery requests `profile.recovery_inspect`, `profile.recover_offline_account`, and `profile.open_offline_account` require `expected_environment_id` (authority UUID). Clients require the `profile.offline_environment_guard` capability before sending these requests. The Host may return `profile_environment_mismatch` or `profile_environment_unproven` without opening a view.
 
+`profile.recovery_inspect` returns `degraded` with `core_only` compatibility and the bounded `dsh_recovery_plugins_isolated` reason when a Profile-contained directory `file:` plugin requires loading only the installation-owned Web core. The candidate and its digest must be confirmed through the normal owner-bound proof; clients must show that Profile plugins will be unavailable and must not silently confirm a degraded candidate from a cached selector.
+
 ## API
 
 `createHostProjectOperationEvent` validates the exact v3 source fields and computes the event digest; `parseHostProjectOperationEvent` verifies the complete event, and `encodeHostProjectOperationEventPayload` returns its domain-separated canonical digest preimage. Events are limited to 8192 UTF-8 bytes, with three summaries of at most 2000 bytes each and at most 20 material dependencies. Revisions and sequences preserve int64 decimal strings; dependencies sort by right ID and then numeric generation/revision. Live references contain only their locator, version and original digest, including during staging. Parsing establishes neither source attribution nor a right to export or retain material.

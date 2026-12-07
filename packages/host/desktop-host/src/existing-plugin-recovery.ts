@@ -25,6 +25,8 @@ export interface ExistingPluginRecoveryOptions {
   readonly dependencies: Readonly<Record<string, unknown>>
   readonly names: readonly string[]
   readonly runtimeRoots: readonly string[]
+  /** Called only after a declared directory-style file dependency passes manifest, lock, and installed-root checks. */
+  readonly onDirectoryDependency?: (name: string, source: string) => Promise<void>
   readonly digestTree: (root: string, runtimeOwned: boolean) => Promise<{
     readonly digest: string
     readonly bytes: number
@@ -85,6 +87,7 @@ export async function inspectExistingPluginClosure(options: ExistingPluginRecove
           if (!sourceMetadata?.isDirectory() || sourceMetadata.isSymbolicLink()) {
             throw new HostAuthorityError('runtime_incompatible')
           }
+          await options.onDirectoryDependency?.(name, source)
           return undefined
         }
         await verifyProfileRollbackArchive(webRoot, `file:${archive}`, name, expectedUid, true)

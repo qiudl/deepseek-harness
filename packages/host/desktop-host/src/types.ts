@@ -286,14 +286,14 @@ export interface ProfileOpenResult {
 
 /** Safe, non-identifying facts returned by an offline Account Profile preflight. */
 export interface OfflineProfileRecoveryCandidate {
-  readonly state: 'recoverable' | 'compatibility_blocked'
+  readonly state: 'recoverable' | 'degraded' | 'compatibility_blocked'
   readonly candidateId: OfflineProfileRecoveryCandidateId
   readonly profileKind: 'account'
   readonly bindingCount: number
   readonly persistenceGeneration: number
   readonly sessionCount: number
   readonly pluginCount: number
-  readonly compatibility: 'current' | 'legacy_runtime_required' | 'read_only_export_only'
+  readonly compatibility: 'current' | 'legacy_runtime_required' | 'core_only' | 'read_only_export_only'
   readonly preflightDigest: string
   readonly reasonCode?: string
 }

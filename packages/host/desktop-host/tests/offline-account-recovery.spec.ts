@@ -202,6 +202,33 @@ describe('offline Account Profile recovery', () => {
     })).rejects.toMatchObject({ code: 'profile_locked' })
   })
 
+  it('confirms a core-only candidate only with the same rechecked preflight', async () => {
+    const clock = { now: () => 1_000 }
+    const registry = new ProfileRegistry({ root: fixtureRoot(), deviceIndexKey: Buffer.alloc(32, 7), clock })
+    await account(registry, { subject: 'degraded', keyHandle: 'keychain:degraded', bindingHandle: 'binding:degraded' })
+    let workerStarts = 0
+    const preflight = { state: 'degraded' as const, compatibility: 'core_only' as const,
+      persistenceGeneration: 11, sessionCount: 86, pluginCount: 6, preflightDigest,
+      reasonCode: 'dsh_recovery_plugins_isolated' }
+    const host = new DesktopHost({ registry, clock, runtimeGeneration: 5,
+      inspectOfflineAccountProfile: async () => preflight,
+      ensureRecoveredProfileWorker: async (_profile, checked) => {
+        expect(checked).toEqual(preflight)
+        workerStarts++
+      },
+    })
+    const candidate = (await host.inspectOfflineAccountProfiles({ expectedEnvironmentId: environmentId,
+      keyHandles: ['keychain:degraded'], expectedRuntimeGeneration: 5,
+      expectedSchemaGeneration: 3, ownerId: 'connection-1',
+    })).candidates[0]!
+    expect(workerStarts).toBe(0)
+    await expect(host.recoverOfflineAccountProfile({ expectedEnvironmentId: environmentId,
+      candidateId: candidate.candidateId, preflightDigest, keyHandle: 'keychain:degraded',
+      unlockMaterial, operationId: randomUUID(), ownerId: 'connection-1',
+    })).resolves.toMatchObject({ state: 'offline_ready', accessScope: 'offline_local' })
+    expect(workerStarts).toBe(1)
+  })
+
   it('does not grant or start a worker for a mismatched proof or stale preflight', async () => {
     const clock = { now: () => 1_000 }
     const registry = new ProfileRegistry({ root: fixtureRoot(), deviceIndexKey: Buffer.alloc(32, 7), clock })

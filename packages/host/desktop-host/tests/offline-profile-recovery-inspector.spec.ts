@@ -165,7 +165,7 @@ describe('declared existing plugin recovery (REQ-20261031-0005)', () => {
       .resolves.toMatchObject({ state: 'compatibility_blocked' })
   })
 
-  it('returns a blocked candidate for a directory-form file dependency without executing it', async () => {
+  it('isolates a directory-form file dependency without executing it', async () => {
     const value = await declaredPluginFixture()
     const spec = 'file:local-plugin'
     await mkdir(join(value.web, 'local-plugin'), { mode: 0o700 })
@@ -174,7 +174,7 @@ describe('declared existing plugin recovery (REQ-20261031-0005)', () => {
     await writeFile(join(value.web, 'pnpm-lock.yaml'), JSON.stringify({ lockfileVersion: '9.0',
       importers: { '.': { dependencies: { 'fixture-plugin': { specifier: spec, version: spec } } } } }))
     await expect(value.inspector.inspect(profile(), { runtimeGeneration: 5, schemaGeneration: 1 }))
-      .resolves.toMatchObject({ state: 'compatibility_blocked', reasonCode: 'dsh_recovery_runtime_incompatible' })
+      .resolves.toMatchObject({ state: 'degraded', compatibility: 'core_only', reasonCode: 'dsh_recovery_plugins_isolated' })
   })
 
   it.each(['manifest', 'lock', 'link'])('rejects changed %s evidence after confirmation', async (kind) => {
