@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
+  boot,
   composeEntries,
   createRuntimeResolution,
   getDshRuntimeVersion,
@@ -23,6 +24,7 @@ import {
   PROFILE_PATCH_FILENAME,
   readProfileManifest,
   readProfilePatches,
+  reconcileProfilePatches,
   removeLinkProjections,
   reportSkippedBundles,
   resolveBundleDir,
@@ -572,6 +574,42 @@ describe('loadProfile', () => {
     symlinkSync(join(dirname(other), 'node_modules', '@deepseek-ai/dsh-web-app'), webBundle)
     expect(() => loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true }))
       .toThrow('recovery bundle escapes installation')
+  })
+
+  it('does not evaluate a Profile plugin during a recovery core boot', async () => {
+    const home = tmp()
+    const anchor = stageInstallation({
+      '@deepseek-ai/dsh-base': { patch: '[]\n' },
+      '@deepseek-ai/dsh-web-app': { patch: '[]\n' },
+    })
+    const core = join(dirname(anchor), 'core.mjs')
+    const optional = join(home, 'optional.mjs')
+    const coreMarker = join(home, 'core-loaded')
+    const optionalMarker = join(home, 'optional-loaded')
+    writeFileSync(core, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(coreMarker)}, '1'); export function apply() {}\n`)
+    writeFileSync(optional, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(optionalMarker)}, '1'); export function apply() {}\n`)
+    writeFileSync(join(dirname(anchor), 'node_modules', '@deepseek-ai/dsh-base', 'cordis.patch.yml'),
+      `- insert: [{ id: core, name: ${JSON.stringify(pathToFileURL(core).href)} }]\n`)
+    const dir = resolveProfileDir('web', home)
+    initProfile(dir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
+    writeFileSync(join(dir, PROFILE_PATCH_FILENAME),
+      `- insert: [{ id: optional, name: ${JSON.stringify(pathToFileURL(optional).href)} }]\n`)
+    writeFileSync(join(home, PROFILE_PATCH_FILENAME),
+      `- insert: [{ id: home-optional, name: ${JSON.stringify(pathToFileURL(optional).href)} }]\n`)
+    writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+    const profile = loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true })
+    const context = { name: 'web', dir, patchPath: join(dir, PROFILE_PATCH_FILENAME), installAnchor: anchor,
+      home, cwd: home, startedBundles: profile.layers.map(layer => layer.packageName),
+      overlays: [], telemetryDisabledEnv: undefined, recoveryCoreOnly: true }
+    const ctx = await boot('dsh', join(dir, 'cordis.yml'), readProfilePatches('dsh', context, profile))
+    try {
+      expect(existsSync(coreMarker)).toBe(true)
+      expect(existsSync(optionalMarker)).toBe(false)
+      await reconcileProfilePatches(ctx, readProfilePatches('dsh', context), 'dsh')
+      expect(existsSync(optionalMarker)).toBe(false)
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 
