@@ -33,6 +33,19 @@ afterEach(() => {
 })
 
 describe('runProfile with an application-owned profile', () => {
+  it('rejects recovery core mode for other profiles, overlays, and preloaded application profiles', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-recovery-core-policy-'))
+    homes.push(home)
+    const profile: Profile = { name: 'web', dir: home, patchPath: join(home, 'cordis.patch.yml'),
+      patches: [], layers: [], skippedBundles: [] }
+    const common = { environment: createLaunchEnvironmentSnapshot([]),
+      profile: 'web', patchFiles: [] as string[], args: [] as string[], recoveryCoreOnly: true }
+    await expect(runProfile({ ...common, profile: 'desktop' })).rejects.toThrow('requires an existing web profile')
+    await expect(runProfile({ ...common, patchFiles: ['extra.patch.yml'] })).rejects.toThrow('requires an existing web profile')
+    await expect(runProfile({ ...common, resolvedProfile: { profile, installAnchor: join(home, 'package.json') } }))
+      .rejects.toThrow('requires an existing web profile')
+    expect(boot).not.toHaveBeenCalled()
+  })
   it.each(
     ['composition', 'boot', 'watch', 'cleanup', 'tree-cleanup', 'both-cleanups'] as const,
   )('releases startup resources after a %s failure', async (stage) => {

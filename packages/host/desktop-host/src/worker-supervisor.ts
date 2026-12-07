@@ -28,6 +28,7 @@ interface StartProfileWorkerInput {
   readonly profileRoot: string
   readonly credentialHandle: string
   readonly pluginRoots: readonly string[]
+  readonly recoveryCoreOnly?: boolean
 }
 
 /** Owns one isolated child per unlocked Profile and awaits quiescence on disposal. */

@@ -134,6 +134,8 @@ export interface ProfileWorkerSpec {
   readonly profileRoot: string
   readonly credentialHandle: string
   readonly pluginRoots: readonly string[]
+  /** Host-selected startup without Profile optional plugins. */
+  readonly recoveryCoreOnly?: boolean
   readonly env: Readonly<Record<string, string>>
 }
 

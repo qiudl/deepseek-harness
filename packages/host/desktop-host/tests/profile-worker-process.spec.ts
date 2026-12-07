@@ -361,7 +361,9 @@ describe('dsh web Profile worker', () => {
     const executable = fixture(`
       import { writeFileSync } from 'node:fs'
       writeFileSync('worker-env.json', JSON.stringify({ pnpm: process.env.DSH_PROFILE_PNPM_ENTRYPOINT,
-        embedded: process.env.DSH_SLARK_EMBEDDED, path: process.env.PATH }))
+        embedded: process.env.DSH_SLARK_EMBEDDED, path: process.env.PATH,
+        recoveryCoreOnly: process.env.DSH_PROFILE_RECOVERY_CORE_ONLY,
+        pluginRoots: JSON.parse(process.env.DSH_PROFILE_PLUGIN_ROOTS) }))
     `)
     const factory = new DshWebProfileWorkerFactory({
       nodeExecutablePath: process.execPath, dshEntrypointPath: executable,
@@ -369,7 +371,11 @@ describe('dsh web Profile worker', () => {
     })
     await expect(factory.create(spec(root))).rejects.toMatchObject({ code: 'unavailable' })
     expect(JSON.parse(readFileSync(join(root, 'worker-env.json'), 'utf8'))).toEqual({
-      pnpm: join(root, 'pnpm.mjs'), embedded: '1',
+      pnpm: join(root, 'pnpm.mjs'), embedded: '1', recoveryCoreOnly: '0', pluginRoots: [join(root, 'plugins')],
+    })
+    await expect(factory.create({ ...spec(root), recoveryCoreOnly: true })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(JSON.parse(readFileSync(join(root, 'worker-env.json'), 'utf8'))).toEqual({
+      pnpm: join(root, 'pnpm.mjs'), embedded: '1', recoveryCoreOnly: '1', pluginRoots: [],
     })
   })
 

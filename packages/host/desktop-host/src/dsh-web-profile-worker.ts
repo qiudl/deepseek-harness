@@ -73,6 +73,7 @@ const RESERVED_ENV = new Set([
   'DSH_PROFILE_REMOTE_UI_TOKEN',
   'DSH_PROFILE_PNPM_ENTRYPOINT',
   'DSH_SLARK_EMBEDDED',
+  'DSH_PROFILE_RECOVERY_CORE_ONLY',
 ])
 
 /** Classified failure from the authenticated worker model endpoint. */
@@ -223,7 +224,8 @@ export class DshWebProfileWorkerFactory {
         DSH_PROFILE_RUNTIME_ENTRY_ORIGINS: this.runtimeEntryOrigins === undefined ? '' : JSON.stringify(this.runtimeEntryOrigins),
         DSH_PROFILE_OPERATION_ORIGIN_KEYRINGS: JSON.stringify(this.operationOriginKeyrings),
         DSH_PROFILE_CREDENTIAL_HANDLE: spec.credentialHandle,
-        DSH_PROFILE_PLUGIN_ROOTS: JSON.stringify(spec.pluginRoots),
+        DSH_PROFILE_PLUGIN_ROOTS: JSON.stringify(spec.recoveryCoreOnly ? [] : spec.pluginRoots),
+        DSH_PROFILE_RECOVERY_CORE_ONLY: spec.recoveryCoreOnly ? '1' : '0',
         DSH_PROFILE_MODEL_TOKEN: modelToken,
         DSH_PROFILE_WORKSPACE_MODEL_TOKEN: workspaceModelToken,
         DSH_PROFILE_ARCHIVE_TRANSITION_TOKEN: archiveTransitionToken,
