@@ -376,6 +376,8 @@ export interface RuntimeResolutionOptions {
   profile?: Profile
   /** Harness home; defaults to {@link resolveDshHome}. */
   home?: string
+  /** Exclude every Profile-owned package from resolution during offline core recovery. */
+  recoveryCoreOnly?: boolean
 }
 
 /**
@@ -386,21 +388,21 @@ export interface RuntimeResolutionOptions {
 export async function createRuntimeResolution(
   options: RuntimeResolutionOptions,
 ): Promise<ProfileRuntimeResolution> {
-  const { installAnchor, profile, home = resolveDshHome() } = options
+  const { installAnchor, profile, home = resolveDshHome(), recoveryCoreOnly = false } = options
   const profilesDir = join(home, PROFILES_DIR)
-  const manifest = readOptionalProfileManifest(profile)
+  const manifest = recoveryCoreOnly ? undefined : readOptionalProfileManifest(profile)
   const { packageNames, packageDirs, declarers, versions } = collectInstallationScopePackages(
     installAnchor, new Set(profile?.skippedBundles.map(skipped => skipped.packageName)),
   )
   const profileDeclarers = new Map<string, string>()
   const profileVersions = new Map<string, string | undefined>()
-  const localPackageNames = profile === undefined ? [] : installedProfilePackageNames(profile, manifest)
-  const profilePackages: ReadonlyMap<string, string> = profile === undefined
+  const localPackageNames = profile === undefined || recoveryCoreOnly ? [] : installedProfilePackageNames(profile, manifest)
+  const profilePackages: ReadonlyMap<string, string> = profile === undefined || recoveryCoreOnly
     ? new Map<string, string>()
     : collectProfileScopePackages(profile, packageNames, profileDeclarers, profileVersions)
-  const linkedRoots = profile === undefined ? [] : linkedProfileRoots(profile, profilesDir)
+  const linkedRoots = profile === undefined || recoveryCoreOnly ? [] : linkedProfileRoots(profile, profilesDir)
   // The Promise return type is the pre-stable API; construction has no asynchronous step.
-  return await Promise.resolve(new ProfileRuntimeResolution({ installAnchor, profileDir: profile?.dir, home }, {
+  return await Promise.resolve(new ProfileRuntimeResolution({ installAnchor, profileDir: profile?.dir, home, recoveryCoreOnly }, {
     profilesDir,
     profileDir: profile?.dir,
     localPackageNames: Object.freeze(localPackageNames),
@@ -423,6 +425,7 @@ interface ResolutionSource {
   installAnchor: string
   home: string
   profileDir: string | undefined
+  recoveryCoreOnly: boolean
 }
 
 /**
@@ -458,10 +461,11 @@ export class ProfileRuntimeResolution implements RuntimeResolution {
    * @returns a new resolution for the latest generation.
    */
   computeLatestResolution(): Promise<ProfileRuntimeResolution> {
-    const { installAnchor, home, profileDir } = this.#source
+    const { installAnchor, home, profileDir, recoveryCoreOnly } = this.#source
     return createRuntimeResolution({
-      installAnchor, home,
-      ...profileDir === undefined ? {} : { profile: loadProfileDirectory('dsh', profileDir, installAnchor) },
+      installAnchor, home, recoveryCoreOnly,
+      ...profileDir === undefined ? {} : { profile: loadProfileDirectory('dsh', profileDir, installAnchor,
+        recoveryCoreOnly ? { recoveryCoreOnly: true } : {}) },
     })
   }
 }

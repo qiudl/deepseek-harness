@@ -518,14 +518,22 @@ describe('loadProfile', () => {
     expect(() => loadProfileDirectory('t', dir, anchor)).toThrow()
   })
 
-  it('loads recovery core bundles only from the installation before reading optional layers', () => {
+  it('loads recovery core bundles only from the installation before reading optional layers', async () => {
     const anchor = stageInstallation({
       '@deepseek-ai/dsh-base': { patch: '- insert: [{ id: base, name: base-plugin }]\n' },
       '@deepseek-ai/dsh-web-app': { patch: '- insert: [{ id: web, name: web-plugin }]\n' },
     })
-    const dir = resolveProfileDir('web', tmp())
+    const home = tmp()
+    const dir = resolveProfileDir('web', home)
     initProfile(dir, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'broken-optional'])
+    const manifestPath = join(dir, 'package.json')
+    const originalManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+    writeFileSync(manifestPath, JSON.stringify({ ...originalManifest, dependencies: { 'broken-optional': '1.0.0' } }))
+    const optionalDir = join(dir, 'node_modules', 'broken-optional')
+    mkdirSync(optionalDir, { recursive: true })
+    writeFileSync(join(optionalDir, 'package.json'), '{"name":"broken-optional","version":"1.0.0"}')
     writeFileSync(join(dir, PROFILE_PATCH_FILENAME), '[invalid')
+    writeFileSync(join(home, PROFILE_PATCH_FILENAME), '- insert: [{ id: rogue, name: rogue-plugin }]\n')
     const before = readFileSync(join(dir, 'package.json'), 'utf8')
     const profile = loadProfileDirectory('dsh', dir, anchor, { recoveryCoreOnly: true })
     expect(profile.layers.map(layer => layer.packageName)).toEqual(PROFILE_TEMPLATES.web?.bundles)
@@ -533,6 +541,23 @@ describe('loadProfile', () => {
     expect(profile.patches).toEqual([])
     expect(profile.skippedBundles).toEqual([])
     expect(composeEntries(profile.layers.map(layer => layer.patches)).map(entry => entry.id)).toEqual(['base', 'web'])
+    const context = { name: 'web', dir, patchPath: join(dir, PROFILE_PATCH_FILENAME), installAnchor: anchor,
+      home, cwd: home, startedBundles: profile.layers.map(layer => layer.packageName),
+      overlays: [{ insert: [{ id: 'overlay', name: 'overlay-plugin' }] }], telemetryDisabledEnv: undefined,
+      recoveryCoreOnly: true }
+    expect(composeEntries([readProfilePatches('dsh', context, profile)]).map(entry => entry.id)).toEqual(['base', 'web'])
+    expect(composeEntries([readProfilePatches('dsh', context)]).map(entry => entry.id)).toEqual(['base', 'web'])
+    const resolution = await createRuntimeResolution({ installAnchor: anchor, profile, home,
+      recoveryCoreOnly: true })
+    const normalResolution = await createRuntimeResolution({ installAnchor: anchor, profile, home })
+    expect(normalResolution.localPackageNames).toContain('broken-optional')
+    expect(resolution.entries.every(entry => entry.scope === 'installation')).toBe(true)
+    expect(resolution.localPackageNames).toEqual([])
+    expect(resolution.linkedRoots).toEqual([])
+    const refreshed = await resolution.computeLatestResolution()
+    expect(refreshed.entries.every(entry => entry.scope === 'installation')).toBe(true)
+    expect(refreshed.localPackageNames).toEqual([])
+    expect(refreshed.linkedRoots).toEqual([])
     expect(readFileSync(join(dir, 'package.json'), 'utf8')).toBe(before)
     const nestedAnchor = join(dirname(anchor), 'node_modules', '@deepseek-ai/dsh', 'package.json')
     mkdirSync(dirname(nestedAnchor), { recursive: true })
