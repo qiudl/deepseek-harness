@@ -1251,6 +1251,10 @@ export class PluginManager extends TypertRemoteService {
     reason: PluginChange['reason'],
     identity?: Pick<PluginOperation, 'target' | 'version'>,
   ): Promise<ChangeResult> {
+    if (this.profile.recoveryCoreOnly) {
+      return { ...request, changed: false, application: 'failed',
+        error: { code: 'operation-error', diagnostic: 'Recovery core mode is read-only' } }
+    }
     const id = randomUUID() as PluginOperationId
     const target = identity === undefined ? this.operationTarget(reason, request.target) : identity.target
     const version = identity === undefined ? this.operationVersion(reason, reason === 'plugin' ? request.target : target) : identity.version

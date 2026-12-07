@@ -96,7 +96,8 @@ export class ConfigEditor extends Service {
    */
   configuration(): Array<{ entry: Entry; inherited: Record<string, unknown>; override: Record<string, unknown> }> {
     const profile = this.ownerContext.profileContext
-    const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
+    const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor,
+      profile.recoveryCoreOnly ? { recoveryCoreOnly: true } : {})
     const entries = this.entries()
     if (this.options.ownerSettingsPath !== undefined) {
       const { sections } = readOwnerSettings(this.options.ownerSettingsPath)
@@ -144,6 +145,9 @@ export class ConfigEditor extends Service {
     entry: Entry,
     change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
   ): Promise<void> {
+    if (this.ownerContext.profileContext.recoveryCoreOnly) {
+      throw new Error('Recovery core mode is read-only')
+    }
     const run = async (): Promise<void> => {
       const path = this.documentPath
       await withFileLock(join(this.ownerContext.profileContext.dir, 'package.json'), async () => {
