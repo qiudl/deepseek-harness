@@ -20,7 +20,7 @@ interface PrivateTwinTransfer {
 
 /** Main requests one claim, ticket check, request chunk, or result upload. */
 export type HostPrivateTwinCommand =
-  | { readonly operation: 'claim' }
+  | { readonly operation: 'claim'; readonly slarkRead?: true }
   | { readonly operation: 'execution-bind'; readonly receipt: string; readonly presetId: string; readonly allowFile: boolean }
   | { readonly operation: 'execution-claim'; readonly receipt: string }
   | { readonly operation: 'execution-release'; readonly receipt: string }
@@ -132,7 +132,15 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
   const row = record(value)
   const { operation } = row
   switch (operation) {
-    case 'claim': case 'main-bot':
+    case 'claim':
+      if (Object.hasOwn(row, 'slarkRead')) {
+        record(row, ['operation', 'slarkRead'])
+        if (row.slarkRead !== true) return invalid()
+        return { operation, slarkRead: true }
+      }
+      record(row, ['operation'])
+      return { operation }
+    case 'main-bot':
       record(row, ['operation'])
       return { operation }
     case 'execution-bind': {
