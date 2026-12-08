@@ -6,6 +6,10 @@ import { PRIVATE_TWIN_EXECUTION_RESULT_BYTES, parseHostPrivateTwinCommand, parse
 export const PRIVATE_TWIN_WORKER_PATH = '/internal/slark-private-twin'
 export const PRIVATE_TWIN_MAX_ANSWER_BYTES = 128 * 1024
 const maxQuestionBytes = 32_000
+const slarkReadMethods = ['channels.list', 'thread.messages.list', 'thread.executions.list', 'tasks.list'] as const
+type SlarkReadMethod = typeof slarkReadMethods[number]
+const maxSlarkReadArgumentsBytes = 2048
+const maxSlarkReadResultBytes = 64 * 1024
 export const PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES = 6 * maxQuestionBytes + 8192
 
 interface PrivateTwinSource {
@@ -20,11 +24,13 @@ interface PrivateTwinSource {
 export type PrivateTwinWorkerRequest = PrivateTwinSource & (
   | { readonly operation: 'send'; readonly content: string }
   | { readonly operation: 'read'; readonly receipt: string }
+  | { readonly operation: 'slark-read'; readonly name: SlarkReadMethod; readonly arguments: Record<string, unknown> }
 )
 
 export type PrivateTwinWorkerResult =
   | { readonly state: 'unavailable' | 'pending' | 'failed' | 'unconfirmed' }
   | { readonly state: 'replied'; readonly answer: string | null }
+  | { readonly state: 'slark-read-result'; readonly result: Record<string, unknown> }
   | { readonly state: 'accepted'; readonly receipt: string }
   | { readonly state: 'outcome_unknown'; readonly receipt?: string }
 
@@ -56,7 +62,7 @@ export type PrivateTwinWorkerCommand =
   | { readonly operation: 'execution-session-prompt'; readonly receipt: string; readonly content: string }
   | { readonly operation: 'execution-session-snapshot'; readonly receipt: string }
   | PrivateTwinExecutionFinish
-  | { readonly operation: 'claim' }
+  | { readonly operation: 'claim'; readonly slarkRead?: true }
   | { readonly operation: 'main-bot' }
   | { readonly operation: 'project-role'; readonly botId: string }
   | { readonly operation: 'check'; readonly ticket: string }
@@ -136,6 +142,12 @@ export function parsePrivateTwinWorkerResult(value: unknown): PrivateTwinWorkerR
     case 'replied':
       record(input, ['state', 'answer'])
       return { state: input.state, answer: input.answer === null ? null : text(input.answer, PRIVATE_TWIN_MAX_ANSWER_BYTES) }
+    case 'slark-read-result': {
+      record(input, ['state', 'result'])
+      const result = record(input.result)
+      if (Buffer.byteLength(JSON.stringify(input)) > maxSlarkReadResultBytes) return invalid()
+      return { state: input.state, result }
+    }
     case 'accepted':
       record(input, ['state', 'receipt'])
       return { state: input.state, receipt: opaque(input.receipt) }
@@ -155,7 +167,9 @@ export function parsePrivateTwinWorkerResult(value: unknown): PrivateTwinWorkerR
 export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorkerCommand {
   const input = record(value)
   switch (input.operation) {
-    case 'claim': case 'main-bot':
+    case 'claim':
+      return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: 'claim' }>
+    case 'main-bot':
       record(input, ['operation'])
       return { operation: input.operation }
     case 'execution-bind': case 'execution-claim': case 'execution-release':
@@ -254,11 +268,19 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
   if (request === null) return { request: null }
   const fields = record(request)
   const op = fields.operation
-  if (op !== 'read' && op !== 'send') return invalid()
-  record(fields, ['operation', 'ticket', 'botId', 'sessionId', 'callId', 'rootCallId', 'sourceMessageId',
-    op === 'send' ? 'content' : 'receipt'])
+  if (op !== 'read' && op !== 'send' && op !== 'slark-read') return invalid()
+  const sourceFields = ['operation', 'ticket', 'botId', 'sessionId', 'callId', 'rootCallId', 'sourceMessageId']
   const base = { ticket: opaque(fields.ticket), botId: id(fields.botId), sessionId: id(fields.sessionId),
     callId: id(fields.callId), rootCallId: id(fields.rootCallId), sourceMessageId: id(fields.sourceMessageId) }
+  if (op === 'slark-read') {
+    if (command.operation !== 'claim' || command.slarkRead !== true) return invalid()
+    record(fields, [...sourceFields, 'name', 'arguments'])
+    const method = slarkReadMethods.find(name => name === fields.name)
+    const args = record(fields.arguments)
+    if (!method || Buffer.byteLength(JSON.stringify(args)) > maxSlarkReadArgumentsBytes) return invalid()
+    return { request: { ...base, operation: op, name: method, arguments: args } }
+  }
+  record(fields, [...sourceFields, op === 'send' ? 'content' : 'receipt'])
   return { request: op === 'send'
     ? { ...base, operation: op, content: text(fields.content, maxQuestionBytes) }
     : { ...base, operation: op, receipt: opaque(fields.receipt) } }

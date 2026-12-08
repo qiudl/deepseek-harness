@@ -108,7 +108,7 @@ export class PrivateTwinTransfer {
         if (command.offset + bytes.length === lease.request.length) this.snapshots.delete(scope)
         return { state: 'chunk', ticket: lease.ticket, offset: command.offset, bytes: bytes.toString('base64url') }
       }
-      if (command.operation === 'claim') return await this.claim(authority, profile)
+      if (command.operation === 'claim') return await this.claim(authority, profile, command)
       if (command.operation === 'main-bot' || command.operation === 'project-role') {
         const signal = AbortSignal.any([authority.signal, this.connection, AbortSignal.timeout(6000)])
         const receiver = authority.capture(profile)
@@ -288,13 +288,13 @@ export class PrivateTwinTransfer {
     }
   }
 
-  private async claim(authority: TransferAuthority, profile: string): Promise<HostPrivateTwinResult> {
+  private async claim(authority: TransferAuthority, profile: string,
+    command: Extract<HostPrivateTwinCommand, { operation: 'claim' }>): Promise<HostPrivateTwinResult> {
     if (this.lease) throw new HostAuthorityError('busy')
     const lifetime = AbortSignal.timeout(20_000)
     const signal = AbortSignal.any([this.connection, authority.signal, lifetime])
     const receiver = authority.capture(profile)
     receiver.assertCurrent()
-    const command = { operation: 'claim' } as const
     const response = parsePrivateTwinWorkerReply(command, await receiver.operate(command, signal))
     signal.throwIfAborted()
     if (authority.authorize() !== profile) return stale()
