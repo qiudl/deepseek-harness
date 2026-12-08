@@ -250,6 +250,27 @@ describe('Windows Desktop Host startup', () => {
     expect(captured?.taskCoordinationEnvironments).toEqual([policy])
     expect(typeof captured?.taskCoordinationReceiver).toBe('function')
   })
+  it('wires the private twin worker option and Host receiver only when the Windows pilot is enabled', async () => {
+    for (const enabled of [true, false]) {
+      const state = fixture(), Original = hostControl.HostControlAuthority
+      let captured: ConstructorParameters<typeof Original>[0] | undefined
+      const spy = vi.spyOn(hostControl, 'HostControlAuthority').mockImplementation(class extends Original {
+        constructor(options: ConstructorParameters<typeof Original>[0]) { super(options); captured = options }
+      })
+      const app = await startWindowsDesktopHostApplication({
+        ...state.options, ...(enabled ? { enablePrivateTwin: true } : {}),
+      }, undefined, state.dependencies)
+      onTestFinished(async () => { await app.close() })
+      // The worker only mints a twin token when the factory option and the Account spec agree.
+      expect(state.dependencies.createProfileWorkerFactory).toHaveBeenCalledWith(enabled
+        ? expect.objectContaining({ enablePrivateTwin: true })
+        : expect.not.objectContaining({ enablePrivateTwin: expect.anything() }))
+      // HostControlAuthority advertises profile.private_twin exactly when this receiver exists.
+      if (enabled) expect(typeof captured?.privateTwinWorkerReceiver).toBe('function')
+      else expect(captured?.privateTwinWorkerReceiver).toBeUndefined()
+      spy.mockRestore()
+    }
+  })
   it('rejects ambiguous, cross-purpose, unknown or private task policy before starting a Windows transport or worker', async () => {
     for (const input of [
       { taskCoordinationEnvironmentsJson: '[]', taskCoordinationEnvironments: [] },

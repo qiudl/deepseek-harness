@@ -320,6 +320,9 @@ export function windowsDesktopHostConfig(config: Config): WindowsDesktopHostPriv
     ...(config.botGroupPublicKeyringsJson === undefined ? {} : { botGroupPublicKeyringsJson: config.botGroupPublicKeyringsJson }),
     ...(config.taskCoordinationEnvironmentsJson === undefined ? {}
       : { taskCoordinationEnvironmentsJson: config.taskCoordinationEnvironmentsJson }),
+    // REQ-20261208-0002: the Cordis patch sets this for both platforms; dropping it here would
+    // silently leave the Windows Host without the twin receiver even when the pilot is enabled.
+    ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
     ...(config.projectOperationMemoryEnvironmentsJson === undefined ? {}
       : { projectOperationMemoryEnvironmentsJson: config.projectOperationMemoryEnvironmentsJson }),
     installationPrivateKeyPath: config.installationPrivateKeyPath,
