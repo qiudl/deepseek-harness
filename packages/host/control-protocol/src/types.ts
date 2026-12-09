@@ -227,6 +227,24 @@ export interface ProfileStatusResult {
     | { readonly state: 'unbound' | 'locked' }
 }
 
+/** Recheck a local Session source for the connection's verified Workbench Account. */
+export interface ProfileWorkbenchSessionSourceRequest {
+  readonly version: 1
+  readonly type: 'request'
+  readonly request_id: HostControlRequestId
+  readonly method: 'profile.workbench_session_source'
+  readonly params: ProfileStatusRequest['params'] & { readonly source_profile_selector: string }
+}
+
+/** Only the opaque fingerprint of the source leaves the Host. */
+export interface ProfileWorkbenchSessionSourceResult {
+  readonly version: 1
+  readonly type: 'result'
+  readonly request_id: HostControlRequestId
+  readonly method: 'profile.workbench_session_source'
+  readonly result: { readonly source_fingerprint: HostControlSha256 }
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2638,6 +2656,8 @@ export type HostControlFrame =
   | HostInspectResult
   | ProfileStatusRequest
   | ProfileStatusResult
+  | ProfileWorkbenchSessionSourceRequest
+  | ProfileWorkbenchSessionSourceResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest

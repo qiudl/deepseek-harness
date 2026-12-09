@@ -117,6 +117,15 @@ const binding = {
   accountBindingHandle: 'binding:opaque',
   authorityBindingVersion: 1,
 }
+
+it('keeps older Host connections available without sending an unsupported Workbench request', async () => {
+  const respond = vi.fn<(_frame: HostControlFrame) => HostControlFrame>(() => { throw new Error('unexpected request') })
+  const { client } = await makeClient(respond)
+  await expect(client.inspectWorkbenchSessionSource({ ...binding, sourceProfileSelector: profileSelector }))
+    .rejects.toMatchObject({ code: 'upgrade_required' })
+  expect(respond).not.toHaveBeenCalled()
+  expect(client.isConnected()).toBe(true)
+})
 const lease = {
   profileId: 'profile-1',
   viewLeaseId: 'lease-1',

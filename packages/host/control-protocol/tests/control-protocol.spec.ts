@@ -28,6 +28,25 @@ function expectMutationsRejected(source: string, path: readonly string[], values
 }
 
 describe('Host control protocol golden vectors', () => {
+  it('requires both Workbench Session bindings and permits only the source fingerprint in the result', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_session_source'
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'source_profile_selector'], [undefined, '/local/session'])
+    expectMutationsRejected(wire(frame), ['params', 'account_binding_handle'], [undefined, ''])
+    expectMutationsRejected(wire(frame), ['params', 'authority_binding_version'], [undefined, 0])
+    const reply = { version: 1, type: 'result', request_id: requestId, method, result: { source_fingerprint: 'c'.repeat(64) } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(reply)))).toBe(wire(reply))
+    expectMutationsRejected(wire(reply), ['result', 'source_fingerprint'], [undefined, 'c'.repeat(63)])
+    expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private/session'])
+  })
+
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',
       method: 'profile.extensions', result: { state: 'inventory', kind: 'plugin',

@@ -205,6 +205,7 @@ import type {
   ProfileModelTextRequest,
   ProfileModelTextResult,
   ProfileStatusRequest,
+  ProfileWorkbenchSessionSourceRequest,
   ProfileRecoveryInspectRequest,
   ProfileRecoverOfflineAccountRequest,
   ProfileOpenOfflineAccountRequest,
@@ -631,6 +632,13 @@ export interface UnixHostServerOptions {
     targetProfileId: string,
   ) => MigrationExportService | Promise<MigrationExportService>
   readonly createMigrationImport?: (ownerId: string, profileId: string) => MigrationImportService
+  /** Workbench preview fingerprint from the current read-only Session source. */
+  readonly workbenchSessionSource?: (scope: {
+    readonly sourceProfileId: string
+    readonly targetProfileId: string
+    readonly sourceBindingGeneration: number
+    readonly targetBindingVersion: number
+  }, signal: AbortSignal) => Promise<string>
   /** Existing-only inspection: must not provision directories, owner state, workers or bindings. */
   readonly recoveryMaterialsPersistenceGeneration?: (profileId: string, signal: AbortSignal) => number | Promise<number>
   readonly profilePersistenceGeneration: (profileId: string) => number | Promise<number>
@@ -754,6 +762,7 @@ export type HostControlAuthorityOptions = Pick<
   UnixHostServerOptions,
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
+    | 'workbenchSessionSource'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
     | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
@@ -1759,6 +1768,32 @@ export class HostControlAuthority {
               'local_profile_result_invalid',
             ),
           })
+        } else if (frame.method === 'profile.workbench_session_source') {
+          const readSource = this.options.workbenchSessionSource
+          if (!readSource) throw new HostAuthorityError('upgrade_required')
+          const params = frame.params
+          const selector = verifyProfileSelector(this.options.identity, params.source_profile_selector)
+          const lifetime = params.expires_at - clock()
+          if (lifetime <= 0) throw new HostAuthorityError('stale')
+          const deadline = AbortSignal.timeout(lifetime)
+          try {
+            const fingerprint = await this.options.host.withWorkbenchExportSource({
+              ownerId,
+              authorityEnvironmentId: params.authority_environment_id,
+              accountBindingHandle: params.account_binding_handle,
+              authorityBindingVersion: params.authority_binding_version,
+              source: { profileId: selector.profile_id as PersonProfileId, bindingGeneration: selector.binding_generation },
+            }, AbortSignal.any([context.signal, deadline]), async (scope, owned) => readSource({
+              ...scope, sourceBindingGeneration: selector.binding_generation,
+              targetBindingVersion: params.authority_binding_version,
+            }, owned))
+            if (clock() >= params.expires_at) throw new HostAuthorityError('stale')
+            channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
+              result: { source_fingerprint: fingerprint as HostControlSha256 } })
+          } catch (error) {
+            if (deadline.aborted && error === deadline.reason) throw new HostAuthorityError('stale')
+            throw error
+          }
         } else if (frame.method === 'profile.status') {
           const status = this.options.host.getProfileStatus({
             authorityEnvironmentId: frame.params.authority_environment_id,
@@ -3419,6 +3454,7 @@ export class HostControlAuthority {
           ...(offlineAccountRecovery ? recoveryCapabilities : []),
           ...(this.options.recoveryMaterialsPersistenceGeneration
             ? ['profile.recovery_materials.describe', 'profile.recovery_materials.validate'] : []),
+          ...(this.options.workbenchSessionSource ? ['profile.workbench_session_source'] : []),
           ...(migrationExport ? [
             'migration.export_snapshot.inventory', 'migration.export_snapshot.begin', 'migration.export_snapshot.read',
           ] : []),
@@ -3850,6 +3886,27 @@ export class UnixHostClient {
       state: 'ready', profileId: frame.result.profile_id,
       persistenceGeneration: frame.result.persistence_generation,
     } : { state: frame.result.state }
+  }
+
+  /**
+   * Inspect the local Session source for a Workbench preview over the attested Host connection.
+   * @param input - signed source selector, verified destination binding and optional cancellation.
+   * @returns the opaque source fingerprint for those bindings.
+   */
+  async inspectWorkbenchSessionSource(input: AccountBindingInput & {
+    readonly sourceProfileSelector: string
+    readonly signal?: AbortSignal
+  }): Promise<string> {
+    if (!this.inspection.capabilities.includes('profile.workbench_session_source' as HostControlCapability)) {
+      throw new HostAuthorityError('upgrade_required')
+    }
+    const request: ProfileWorkbenchSessionSourceRequest = {
+      version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_session_source',
+      params: { ...this.accountBindingParams(input), source_profile_selector: input.sourceProfileSelector },
+    }
+    const frame = await this.call(request, input.signal)
+    if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
+    return frame.result.source_fingerprint
   }
 
   /**
@@ -7057,7 +7114,7 @@ export class UnixHostClient {
       | ProfileModelClaimRecoveryStatusRequest | ProfileModelClaimRestoreRequest
       | ProfileModelClaimRecoveryInventoryRequest
       | ProfileModelClaimRetryRequest
-      | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
+      | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest | ProfileWorkbenchSessionSourceRequest
       | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest
       | ProfileOpenRequest | ProfileOpenLocalRequest | ProfileSkillHubBindingRequest
       | ProfileSkillHubBotMessageActorRequest

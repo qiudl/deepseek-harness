@@ -1,4 +1,5 @@
-import { parseHostBotSessionTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { decodeHostControlFrame, encodeHostControlFrame, parseHostBotSessionTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,8 +7,8 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { parseHostCollaborationSourceTarget, parseHostGroupInputFenceChallenge } from '@deepseek-ai/dsh-host-control-protocol'
 import { FileOwnerJsonlMigrationGenerationTarget } from '@deepseek-ai/dsh-session-persistence-jsonl/src/migration-import.ts'
-import { UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
-import { expectSlarkStartupAdmission } from './slark-startup-admission.ts'
+import { HostControlAuthority, UnixHostClient, UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
+import { expectSlarkStartupAdmission, slarkStartupAdmission } from './slark-startup-admission.ts'
 import type { Config } from '../src/startup.ts'
 import type { ProfileWorkerHandle, ProfileWorkerSpec } from '../src/types.ts'
 import { FileProfileClaimMarkerFiles, ProfileClaimMarker } from '../src/legacy-claim-marker.ts'
@@ -222,6 +223,102 @@ it.skipIf(process.platform === 'win32')('wires Slark federation verification thr
     key: accountPrivateKey, kid: 'fixture', issuer: 'https://accounts.dsh.colorbuyai.com',
     subject: randomUUID(), deviceId: config.installationId, now: NOW,
   })
+})
+
+it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session fingerprint through the composed Host', async () => {
+  const { config, root, accountPrivateKey } = fixture()
+  const shutdown = new AbortController()
+  const cleanup: { close?: () => Promise<void> } = {}
+  onTestFinished(async () => {
+    shutdown.abort()
+    await cleanup.close?.()
+    rmSync(root, { recursive: true, force: true })
+  })
+  let now = NOW
+  let authority: HostControlAuthority | undefined
+  let workerStarts = 0
+  let expireDuringRead = false
+  const { startDesktopHostApplication } = await import('../src/startup.ts')
+  const application = await startDesktopHostApplication(config, { now: () => now }, {
+    platform: 'darwin',
+    createServer: (options) => {
+      const read = options.workbenchSessionSource
+      if (!read) throw new Error('missing Session reader')
+      authority = new HostControlAuthority({ ...options, now: () => now,
+        workbenchSessionSource: async (scope, signal) => {
+          const fingerprint = await read(scope, signal)
+          if (expireDuringRead) now += 15_001
+          return fingerprint
+        },
+      })
+      return new UnixHostServer({ ...options,
+        attestPeer: async () => ({ uid: process.getuid!(), executableSignatureDigest: '2'.repeat(64) }),
+      })
+    },
+    profileWorkerFactory: async () => {
+      workerStarts += 1
+      return { viewOrigin: 'http://127.0.0.1:43123', generation: 1,
+        bootstrapCookie: { name: 'fixture', value: 'private' },
+        closeNotifications: () => undefined, abort: () => undefined, done: Promise.resolve() }
+    },
+  })
+  cleanup.close = () => application.close()
+  if (!authority) throw new Error('missing Host authority')
+  const session = authority.openSession('workbench-owner', shutdown.signal)
+  const client = await UnixHostClient.connectAuthenticatedTransport({
+    trustedInstallationId: config.installationId,
+    trustedInstallationPublicKey: config.installationPublicKey,
+    trustedExecutableSignatureDigest: config.executableSignatureDigest,
+    now: () => now,
+  }, {
+    call: async (request, signal) => {
+      const reply = await session.handleRequest(decodeHostControlFrame(encodeHostControlFrame(request)), signal)
+      if (reply.type === 'result' && reply.method === 'profile.workbench_session_source') {
+        expect(Object.keys(reply.result)).toEqual(['source_fingerprint'])
+      }
+      return decodeHostControlFrame(encodeHostControlFrame(reply))
+    },
+    isConnected: () => !shutdown.signal.aborted,
+    close: () => session.close(),
+  })
+  const slarkAccount = slarkStartupAdmission({ key: accountPrivateKey, kid: 'fixture',
+    issuer: 'https://accounts.dsh.colorbuyai.com', subject: randomUUID(), deviceId: config.installationId, now })
+  const { authorityEnvironmentId, accountBindingHandle, authorityBindingVersion } = slarkAccount
+  const binding = { authorityEnvironmentId, accountBindingHandle, authorityBindingVersion }
+  const unlockMaterial = Buffer.alloc(32, 6).toString('base64url')
+  const local = await client.bootstrapLocalProfile({ keyHandle: 'keychain:local-workbench', unlockMaterial })
+  const input = { ...binding, sourceProfileSelector: local.profileSelector }
+  await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await client.ensureSlarkAccountProfile(slarkAccount)
+  const target = new FileOwnerJsonlMigrationGenerationTarget(
+    join(root, 'profiles', local.profileId, 'persistence'), process.getuid!(), config.schemaGeneration,
+  )
+  const { generation, root: generationRoot } = await target.activePersistenceConfig()
+  const startsBeforeRead = workerStarts
+  const empty = await client.inspectWorkbenchSessionSource(input)
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(empty)
+  await target.importSession(generation, {
+    id: SessionId('private-session'), version: SESSION_FORMAT_VERSION, createdAt: now,
+    isSeeded: false, cwd: '/private/local-workspace',
+  }, [])
+  const before = readdirSync(generationRoot)
+  const populated = await client.inspectWorkbenchSessionSource(input)
+  expect(populated).toMatch(/^[a-f0-9]{64}$/u)
+  expect(populated).not.toBe(empty)
+  expect(readdirSync(generationRoot)).toEqual(before)
+  expect(workerStarts).toBe(startsBeforeRead)
+  await expect(client.inspectWorkbenchSessionSource({ ...input, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  const secondBinding = { ...binding, accountBindingHandle: 'binding:second' }
+  const secondSubject = randomUUID()
+  await client.ensureAccountProfile({ ...secondBinding, issuer: 'https://accounts.dsh.colorbuyai.com', subject: secondSubject,
+    accountAccessToken: accountToken(accountPrivateKey, secondSubject), keyHandle: 'keychain:other-workbench', unlockMaterial })
+  const other = await client.inspectWorkbenchSessionSource({ ...input, ...secondBinding })
+  expect(other).not.toBe(populated)
+  expireDuringRead = true
+  await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'stale' })
+  expireDuringRead = false
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(populated)
 })
 
 it.skipIf(process.platform === 'win32')('wires profile, extension, and migration owners into one disposable application', async () => {

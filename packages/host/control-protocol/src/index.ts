@@ -308,6 +308,8 @@ export type {
   ProfileLeaseCloseResult,
   ProfileStatusRequest,
   ProfileStatusResult,
+  ProfileWorkbenchSessionSourceRequest,
+  ProfileWorkbenchSessionSourceResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileRestoreRequest,

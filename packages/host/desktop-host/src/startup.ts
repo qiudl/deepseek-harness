@@ -9,7 +9,7 @@ import { parseHostProjectMemoryEnvironments } from '@deepseek-ai/dsh-host-contro
 import { rootWorkerOperations } from './root-worker-operations.ts'
 import { TwinBindingReceipts } from './twin-binding-receipts.ts'
 import { createPosixTwinBindingReceiptFile } from './twin-binding-receipt-files.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { parseHostBotGroupPublicKeyring,
   type HostBotGroupPublicKeyring } from '@deepseek-ai/dsh-host-control-protocol'
 import {
@@ -515,9 +515,8 @@ export async function startDesktopHostApplication(
   const workers = new ProfileWorkerSupervisor(dependencies.profileWorkerFactory ?? (spec => workerFactory.create(spec)))
   try {
     ownership = await acquireSingleHostLock({ root, pid: process.pid, uid, processNonce: config.processNonce })
-    const registry = new ProfileRegistry({
-      root: join(root, 'registry'), deviceIndexKey: ownerFile(config.deviceIndexKeyPath, uid, 32), clock,
-    })
+    const deviceIndexKey = ownerFile(config.deviceIndexKeyPath, uid, 32)
+    const registry = new ProfileRegistry({ root: join(root, 'registry'), deviceIndexKey, clock })
     const accountAccessVerifier = new DshAccountAccessTokenVerifier(
       pinnedOwnerFile(config.accountKeyringPath, uid, config.accountKeyringSha256).toString('utf8'),
       { now: () => clock.now() },
@@ -1098,6 +1097,15 @@ export async function startDesktopHostApplication(
         return existing.generation
       },
       profilePersistenceGeneration: async profileId => (await targetFor(profileId).activePersistenceConfig()).generation,
+      workbenchSessionSource: async (scope, signal) => {
+        const { generation, sessions } = await targetFor(scope.sourceProfileId).readActiveSessionInspections({
+          maxSessions: 10_000, maxBytes: 64 * 1024 * 1024,
+        }, signal)
+        return createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-session-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, generation, sessions.map(session => session.revision),
+        ])).digest('hex')
+      },
       modelClaimRecovery: {
         pendingReceipts: (input: Parameters<LegacyClaimCoordinator['pendingReceipts']>[0]) =>
           claims().pendingReceipts(input),

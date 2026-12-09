@@ -180,6 +180,8 @@ import type {
   ProfileModelTextResult,
   ProfileStatusRequest,
   ProfileStatusResult,
+  ProfileWorkbenchSessionSourceRequest,
+  ProfileWorkbenchSessionSourceResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileBootstrapLocalRequest,
@@ -2094,6 +2096,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Request
   | ProfileRecoveryMaterialsDescribeRequest | ProfileRecoveryMaterialsValidateRequest
   | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
+  | ProfileWorkbenchSessionSourceRequest
   | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest | ProfileOpenRequest | ProfileOpenLocalRequest
   | ProfileRecoveryInspectRequest | ProfileRecoverOfflineAccountRequest
   | ProfileOpenOfflineAccountRequest | ProfileRecoveryStatusRequest
@@ -2515,6 +2518,16 @@ function decodeProfileRequest(frame: Record<string, unknown>):
       params: { ...authorized(params), profile_selector: profileSelector(params.profile_selector),
         package_receipt: skillHubPackageReceipt(params.package_receipt),
         execution: skillHubExecutionReport(params.execution) } }
+  }
+  if (frame.method === 'profile.workbench_session_source') {
+    exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
+      'authority_binding_version', 'source_profile_selector'])
+    return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
+      ...authorized(params), authority_environment_id: uuid(params.authority_environment_id) as HostAuthorityEnvironmentId,
+      account_binding_handle: opaqueHandle(params.account_binding_handle),
+      authority_binding_version: generation(params.authority_binding_version),
+      source_profile_selector: profileSelector(params.source_profile_selector),
+    } }
   }
   if (frame.method === 'profile.status' || frame.method === 'profile.open') {
     exactKeys(params, [
@@ -3032,6 +3045,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Result
   | ProfileRecoveryMaterialsDescribeResult | ProfileRecoveryMaterialsValidateResult
   | ProfileStatusResult | ProfileEnsureResult | ProfileRestoreResult
+  | ProfileWorkbenchSessionSourceResult
   | ProfileBootstrapLocalResult | ProfileRestoreLocalResult | ProfileOpenResult | ProfileOpenLocalResult
   | ProfileRecoveryInspectResult | ProfileRecoverOfflineAccountResult
   | ProfileOpenOfflineAccountResult | ProfileRecoveryStatusResult
@@ -3180,6 +3194,11 @@ function decodeProfileResult(frame: Record<string, unknown>):
   }
   if (frame.method === 'profile.extensions') {
     return { version: 1, type: 'result', request_id, method: 'profile.extensions', result: extensionResponse(result) }
+  }
+  if (frame.method === 'profile.workbench_session_source') {
+    exactKeys(result, ['source_fingerprint'])
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint) } }
   }
   if (frame.method === 'profile.status') {
     if (result.state === 'ready') {

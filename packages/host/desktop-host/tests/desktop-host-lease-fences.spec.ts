@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DesktopHost, ProfileRegistry } from '../src/index.ts'
 
 const unlockMaterial = Buffer.alloc(32, 9).toString('base64url')
@@ -20,6 +20,58 @@ async function fixture() {
 }
 
 describe('Desktop Host lease fences', () => {
+  it('binds Workbench reads to both the selected Profile and the verified target Account', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-workbench-authority-'))
+    onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+    const clock = { now: () => 1_000 }
+    const registry = new ProfileRegistry({ root, deviceIndexKey: Buffer.alloc(32, 7), clock })
+    const ownerId = 'broker'
+    const person = {
+      authorityEnvironmentId: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3181', accountBindingHandle: 'binding:person',
+      authorityBindingVersion: 1, issuer: 'https://accounts.example.test', subject: 'person',
+      keyHandle: 'keychain:person', unlockMaterial,
+    }
+    const other = { ...person, accountBindingHandle: 'binding:other', subject: 'other', keyHandle: 'keychain:other' }
+    const host = new DesktopHost({ registry, clock, runtimeGeneration: 5, ensureProfileWorker: async () => undefined,
+      verifyAccountAccessToken: token => ({ issuer: person.issuer, subject: token }) })
+    const account = await registry.registerAccount(person)
+    await host.restoreProfile({ ...account, ...person, ownerId })
+    const local = await host.bootstrapLocalProfile({ keyHandle: 'keychain:local', unlockMaterial, ownerId })
+    const signal = new AbortController().signal
+    const source = vi.fn(async (input: { sourceProfileId: string; targetProfileId: string }) => input)
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId, source: local }, signal, source))
+      .rejects.toThrow(/unauthorized/u)
+    expect(source).not.toHaveBeenCalled()
+
+    await host.ensureAccountProfile({ ...person, accountAccessToken: 'person', ownerId })
+    const otherAccount = await host.ensureAccountProfile({ ...other, accountAccessToken: 'other', ownerId })
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId, source: local }, signal, source))
+      .resolves.toEqual({ sourceProfileId: local.profileId, targetProfileId: account.profileId })
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId, source: account }, signal, source))
+      .resolves.toEqual({ sourceProfileId: account.profileId, targetProfileId: account.profileId })
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId, source: otherAccount }, signal, source))
+      .rejects.toThrow(/profile_mismatch/u)
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId: 'different-broker', source: local }, signal, source))
+      .rejects.toThrow(/unauthorized/u)
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId,
+      source: { ...local, bindingGeneration: local.bindingGeneration + 1 } }, signal, source))
+      .rejects.toThrow(/unauthorized/u)
+    expect(source).toHaveBeenCalledTimes(2)
+
+    for (const revoked of [local.profileId, account.profileId]) {
+      await expect(host.withWorkbenchExportSource({ ...person, ownerId, source: local }, signal, async (_, owned) => {
+        host.revokeProfile(revoked)
+        expect(owned.aborted).toBe(true)
+        return 'discarded'
+      })).rejects.toThrow(/stale/u)
+    }
+    await expect(host.withWorkbenchExportSource({ ...person, ownerId, source: local }, signal, async (_, owned) => {
+      await host.restoreProfile({ ...account, ...person, ownerId })
+      expect(owned.aborted).toBe(true)
+      return 'discarded'
+    })).rejects.toThrow(/unauthorized/u)
+  })
+
   it('rechecks Account recovery proof without starting a pending Profile worker', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-account-claim-recovery-'))
     onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
