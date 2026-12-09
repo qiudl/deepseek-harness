@@ -310,6 +310,8 @@ export type {
   ProfileStatusResult,
   ProfileWorkbenchSessionSourceRequest,
   ProfileWorkbenchSessionSourceResult,
+  ProfileWorkbenchPortableSettingsRequest,
+  ProfileWorkbenchPortableSettingsResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileRestoreRequest,
@@ -406,6 +408,8 @@ export type { WorkbenchReadPayload, WorkbenchReadEndpoint, WorkbenchChangesPaylo
 
 export { parseWorkbenchSettingsWrite } from './workbench-settings.js'
 export type { WorkbenchSettingsWrite, WorkbenchSettingsJson } from './workbench-settings.js'
+export { parseWorkbenchPortableSettings } from './workbench-portable-settings.js'
+export type { WorkbenchPortableSettings } from './workbench-portable-settings.js'
 
 export { parseWorkbenchCredentialWrite } from './workbench-credentials.js'
 export type { WorkbenchCredentialWrite } from './workbench-credentials.js'

@@ -1,5 +1,5 @@
 import { assertRuntimeEntryOriginArtifacts } from './account-runtime-entry-origin.ts'
-import { parseHostRuntimeEntryOriginsJson } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostRuntimeEntryOriginsJson, type HostControlSha256 } from '@deepseek-ai/dsh-host-control-protocol'
 import type { ProjectOperationMemoryDatabases } from './project-operation-memory-databases.ts'
 import { ProjectOperationMemoryDatabaseFiles } from './project-operation-memory-database-files.ts'
 import { projectOperationMemoryDatabases, projectOperationMemoryStoreLayout } from './project-operation-memory-stores.ts'
@@ -56,6 +56,7 @@ import { readProfileSkillCatalog, readProfileSkillRuntime } from './skill-worker
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { DesktopHost } from './desktop-host.ts'
 import { readWorkbenchBotSessions } from './workbench-bot-session-source.ts'
+import { readWorkbenchPortableSettings } from './workbench-portable-settings-source.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { CurrentMigrationExportService } from './current-migration-export.ts'
@@ -1116,6 +1117,14 @@ export async function startDesktopHostApplication(
           scope.targetProfileId, scope.targetBindingVersion, generation, home, ownership.digest, sessions.map(session => session.revision),
         ])).digest('hex')
       },
+      workbenchPortableSettings: (scope, signal) => targetFor(scope.sourceProfileId).inspectActiveGeneration(async (generation) => {
+        const settings = await readWorkbenchPortableSettings(profileDirectory(scope.sourceProfileId), generation, uid, signal)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-portable-settings-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, generation, settings,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, settings }
+      }, signal),
       modelClaimRecovery: {
         pendingReceipts: (input: Parameters<LegacyClaimCoordinator['pendingReceipts']>[0]) =>
           claims().pendingReceipts(input),

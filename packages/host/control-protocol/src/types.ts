@@ -245,6 +245,20 @@ export interface ProfileWorkbenchSessionSourceResult {
   readonly result: { readonly source_fingerprint: HostControlSha256 }
 }
 
+/** Read selected portable preferences for the connection's verified Workbench Account. */
+export type ProfileWorkbenchPortableSettingsRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
+  readonly method: 'profile.workbench_portable_settings'
+}
+
+/** Portable settings and their source fingerprint. */
+export type ProfileWorkbenchPortableSettingsResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_portable_settings'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly settings: import('./workbench-portable-settings.js').WorkbenchPortableSettings
+  }
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2658,6 +2672,8 @@ export type HostControlFrame =
   | ProfileStatusResult
   | ProfileWorkbenchSessionSourceRequest
   | ProfileWorkbenchSessionSourceResult
+  | ProfileWorkbenchPortableSettingsRequest
+  | ProfileWorkbenchPortableSettingsResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest

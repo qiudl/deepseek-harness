@@ -47,6 +47,30 @@ describe('Host control protocol golden vectors', () => {
     expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private/session'])
   })
 
+  it('round trips only supported Workbench portable preferences', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_portable_settings'
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'source_profile_selector'], [undefined, '/local/preferences'])
+    expectMutationsRejected(wire(frame), ['params', 'api_key'], ['fixture-secret'])
+    const reply = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64),
+      settings: { locale: 'zh', theme: 'dark', textFontSize: 16, codeFontSize: 12, terminalFontSize: 14 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(reply)))).toBe(wire(reply))
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'theme'], ['midnight', '/local/path', null])
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'locale'], ['mine-private', 'fr', 1])
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'textFontSize'], ['14', 9, 23, 14.5])
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'api_key'], ['fixture-secret'])
+    expectMutationsRejected(wire(reply), ['result', 'settings'], [null, [], undefined])
+  })
+
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',
       method: 'profile.extensions', result: { state: 'inventory', kind: 'plugin',

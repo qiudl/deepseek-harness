@@ -229,14 +229,29 @@ export class FileOwnerJsonlMigrationGenerationTarget implements MigrationImportT
   async readActiveSessionInspections(
     limits: SessionReadLimits, signal?: AbortSignal,
   ): Promise<{ generation: number; sessions: StoredSessionInspection[] }> {
+    return this.inspectActiveGeneration(async (generation, root) => ({
+      generation, sessions: await readStoredSessionInspections(root, this.expectedUid, limits, signal),
+    }), signal)
+  }
+
+  /**
+   * Inspect one already-active generation without opening owner documents or creating state.
+   * @param read - read-only operation using the verified generation and persistence root.
+   * @param signal - lifetime of the existing-only read.
+   * @returns the result when the same activation record still owns the Profile.
+   */
+  async inspectActiveGeneration<T>(
+    read: (generation: number, root: string) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     signal?.throwIfAborted()
     const active = await this.loadExistingActive()
     const root = await this.checkedGenerationRoot(active.generation)
-    const sessions = await readStoredSessionInspections(root, this.expectedUid, limits, signal)
+    const result = await read(active.generation, root)
     const current = await this.loadExistingActive()
     signal?.throwIfAborted()
     if (current.version !== active.version) throw new Error('migration_source_changed')
-    return { generation: active.generation, sessions }
+    return result
   }
 
   /**

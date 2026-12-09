@@ -289,12 +289,42 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   const local = await client.bootstrapLocalProfile({ keyHandle: 'keychain:local-workbench', unlockMaterial })
   const input = { ...binding, sourceProfileSelector: local.profileSelector }
   await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await client.ensureSlarkAccountProfile(slarkAccount)
   const target = new FileOwnerJsonlMigrationGenerationTarget(
     join(root, 'profiles', local.profileId, 'persistence'), process.getuid!(), config.schemaGeneration,
   )
   const { generation, root: generationRoot } = await target.activePersistenceConfig()
   const startsBeforeRead = workerStarts
+  const ownerDirectory = join(root, 'profiles', local.profileId, 'migration-owner-state', String(generation))
+  mkdirSync(ownerDirectory, { recursive: true, mode: 0o700 })
+  const settingsPath = join(ownerDirectory, 'settings.yaml')
+  const firstSettings = {
+    locale: { preference: 'zh' }, 'ui-theme': { preference: 'light', fontSize: 16, textFontFamily: 'local-font' },
+    provider: { apiKey: 'fixture-secret', path: '/private/root', model: 'device-bound' },
+  }
+  writeFileSync(settingsPath, JSON.stringify(firstSettings), { mode: 0o600 })
+  const ownerFiles = readdirSync(ownerDirectory)
+  const portable = await client.inspectWorkbenchPortableSettings(input)
+  expect(portable).toEqual({
+    source_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    settings: { locale: 'zh', theme: 'light', textFontSize: 16 },
+  })
+  expect(readdirSync(ownerDirectory)).toEqual(ownerFiles)
+  writeFileSync(settingsPath, JSON.stringify({
+    ...firstSettings, provider: { ...firstSettings.provider, apiKey: 'new-secret' },
+  }))
+  await expect(client.inspectWorkbenchPortableSettings(input)).resolves.toEqual(portable)
+  const nextSettings = { ...firstSettings, 'ui-theme': { ...firstSettings['ui-theme'], preference: 'system' } }
+  const nextSettingsBytes = JSON.stringify(nextSettings)
+  writeFileSync(settingsPath, nextSettingsBytes)
+  const afterSettings = await client.inspectWorkbenchPortableSettings(input)
+  expect(afterSettings.settings).toEqual({ locale: 'zh', theme: 'system', textFontSize: 16 })
+  expect(afterSettings.source_fingerprint).not.toBe(portable.source_fingerprint)
+  expect(readFileSync(settingsPath, 'utf8')).toBe(nextSettingsBytes)
+  await expect(client.inspectWorkbenchPortableSettings({ ...input, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  expect(workerStarts).toBe(startsBeforeRead)
   const empty = await client.inspectWorkbenchSessionSource(input)
   await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(empty)
   await target.importSession(generation, {

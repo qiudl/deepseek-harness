@@ -206,6 +206,8 @@ import type {
   ProfileModelTextResult,
   ProfileStatusRequest,
   ProfileWorkbenchSessionSourceRequest,
+  ProfileWorkbenchPortableSettingsRequest,
+  ProfileWorkbenchPortableSettingsResult,
   ProfileRecoveryInspectRequest,
   ProfileRecoverOfflineAccountRequest,
   ProfileOpenOfflineAccountRequest,
@@ -639,6 +641,11 @@ export interface UnixHostServerOptions {
     readonly sourceBindingGeneration: number
     readonly targetBindingVersion: number
   }, signal: AbortSignal) => Promise<string>
+  /** Portable preferences from the same authenticated, read-only Workbench source. */
+  readonly workbenchPortableSettings?: (
+    scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
+    signal: AbortSignal,
+  ) => Promise<ProfileWorkbenchPortableSettingsResult['result']>
   /** Existing-only inspection: must not provision directories, owner state, workers or bindings. */
   readonly recoveryMaterialsPersistenceGeneration?: (profileId: string, signal: AbortSignal) => number | Promise<number>
   readonly profilePersistenceGeneration: (profileId: string) => number | Promise<number>
@@ -762,7 +769,7 @@ export type HostControlAuthorityOptions = Pick<
   UnixHostServerOptions,
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
-    | 'workbenchSessionSource'
+    | 'workbenchSessionSource' | 'workbenchPortableSettings'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
     | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
@@ -1768,8 +1775,9 @@ export class HostControlAuthority {
               'local_profile_result_invalid',
             ),
           })
-        } else if (frame.method === 'profile.workbench_session_source') {
-          const readSource = this.options.workbenchSessionSource
+        } else if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings') {
+          const readSource = frame.method === 'profile.workbench_session_source'
+            ? this.options.workbenchSessionSource : this.options.workbenchPortableSettings
           if (!readSource) throw new HostAuthorityError('upgrade_required')
           const params = frame.params
           const selector = verifyProfileSelector(this.options.identity, params.source_profile_selector)
@@ -1777,7 +1785,7 @@ export class HostControlAuthority {
           if (lifetime <= 0) throw new HostAuthorityError('stale')
           const deadline = AbortSignal.timeout(lifetime)
           try {
-            const fingerprint = await this.options.host.withWorkbenchExportSource({
+            const preview = await this.options.host.withWorkbenchExportSource({
               ownerId,
               authorityEnvironmentId: params.authority_environment_id,
               accountBindingHandle: params.account_binding_handle,
@@ -1788,8 +1796,14 @@ export class HostControlAuthority {
               targetBindingVersion: params.authority_binding_version,
             }, owned))
             if (clock() >= params.expires_at) throw new HostAuthorityError('stale')
-            channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
-              result: { source_fingerprint: fingerprint as HostControlSha256 } })
+            if (frame.method === 'profile.workbench_session_source' && typeof preview === 'string') {
+              channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
+                result: { source_fingerprint: preview as HostControlSha256 } })
+            } else if (frame.method === 'profile.workbench_portable_settings' && typeof preview !== 'string') {
+              channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
+            } else {
+              throw new HostAuthorityError('unavailable')
+            }
           } catch (error) {
             if (deadline.aborted && error === deadline.reason) throw new HostAuthorityError('stale')
             throw error
@@ -3455,6 +3469,7 @@ export class HostControlAuthority {
           ...(this.options.recoveryMaterialsPersistenceGeneration
             ? ['profile.recovery_materials.describe', 'profile.recovery_materials.validate'] : []),
           ...(this.options.workbenchSessionSource ? ['profile.workbench_session_source'] : []),
+          ...(this.options.workbenchPortableSettings ? ['profile.workbench_portable_settings'] : []),
           ...(migrationExport ? [
             'migration.export_snapshot.inventory', 'migration.export_snapshot.begin', 'migration.export_snapshot.read',
           ] : []),
@@ -3907,6 +3922,27 @@ export class UnixHostClient {
     const frame = await this.call(request, input.signal)
     if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
     return frame.result.source_fingerprint
+  }
+
+  /**
+   * Read portable settings for an authenticated Account Workbench preview.
+   * @param input - signed source selector, verified destination binding and optional cancellation.
+   * @returns scoped source fingerprint and portable preferences.
+   */
+  async inspectWorkbenchPortableSettings(input: AccountBindingInput & {
+    readonly sourceProfileSelector: string
+    readonly signal?: AbortSignal
+  }): Promise<ProfileWorkbenchPortableSettingsResult['result']> {
+    if (!this.inspection.capabilities.includes('profile.workbench_portable_settings' as HostControlCapability)) {
+      throw new HostAuthorityError('upgrade_required')
+    }
+    const request: ProfileWorkbenchPortableSettingsRequest = {
+      version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_portable_settings',
+      params: { ...this.accountBindingParams(input), source_profile_selector: input.sourceProfileSelector },
+    }
+    const frame = await this.call(request, input.signal)
+    if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
+    return frame.result
   }
 
   /**
@@ -7114,7 +7150,8 @@ export class UnixHostClient {
       | ProfileModelClaimRecoveryStatusRequest | ProfileModelClaimRestoreRequest
       | ProfileModelClaimRecoveryInventoryRequest
       | ProfileModelClaimRetryRequest
-      | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest | ProfileWorkbenchSessionSourceRequest
+      | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
+      | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest
       | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest
       | ProfileOpenRequest | ProfileOpenLocalRequest | ProfileSkillHubBindingRequest
       | ProfileSkillHubBotMessageActorRequest
