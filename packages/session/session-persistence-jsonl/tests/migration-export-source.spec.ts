@@ -7,9 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   SESSION_FORMAT_VERSION, SessionId, SessionSeq, type SessionEvent, type SessionHeader,
 } from '@deepseek-ai/dsh-session'
+import { SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
 import { FileOwnerJsonlMigrationGenerationTarget } from '../src/migration-import.ts'
 import {
-  FileJsonlMigrationExportSource, SchemaAwareMigrationOwnerStateSource,
+  FileJsonlMigrationExportSource, readStoredSessionInspections, SchemaAwareMigrationOwnerStateSource,
 } from '../src/migration-export-source.ts'
 import { migrationSourceInventoryDigest, type MigrationOwnerStateBundle } from '../src/migration-export.ts'
 import { compressZstdFrame } from '../src/zstd.ts'
@@ -107,6 +108,100 @@ describe('SchemaAwareMigrationOwnerStateSource', () => {
 })
 
 describe('FileJsonlMigrationExportSource', () => {
+  it('reads all Session inspections without consulting owner state or changing generations', async () => {
+    const { root, log, session } = await fixture()
+    const logBytes = await readFile(log)
+    const sessionFiles = (await readdir(session)).sort()
+    const ownerStatePath = join(root, 'owner-state.json')
+    const ownerStateSentinel = '{invalid owner state'
+    await writeFile(ownerStatePath, ownerStateSentinel)
+
+    const sessions = await readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: logBytes.byteLength })
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0]?.inspection).toMatchObject({ meta: { id: header.id }, events })
+    expect(await readFile(log)).toEqual(logBytes)
+    expect((await readdir(session)).sort()).toEqual(sessionFiles)
+    expect(await readFile(ownerStatePath, 'utf8')).toBe(ownerStateSentinel)
+  })
+
+  it('refuses an excess Session count, combined source size, and cancelled reads', async () => {
+    const { root, log, target } = await fixture()
+    await target.importSession(4, { ...header, id: SessionId('export-second') }, events)
+    const byteLength = (await stat(log)).size
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: byteLength * 4 }))
+      .rejects.toThrow(/source_too_large/u)
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 2, maxBytes: byteLength }))
+      .rejects.toThrow(/source_too_large/u)
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 0, maxBytes: byteLength }))
+      .rejects.toThrow(/source_invalid/u)
+    const cancel = new AbortController()
+    cancel.abort()
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 2, maxBytes: byteLength * 4 }, cancel.signal))
+      .rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('accounts for decoded bytes and reads an installed-writer V3 fixture without a successor', async () => {
+    const root = await tempRoot('dsh-workbench-read-v3-')
+    const directory = join(root, '_no-cwd', 'fixture')
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const path = join(directory, 'session.v3.jsonl.zstd')
+    const bytes = await readFile(new URL('./fixtures/released-v3-old-writer.jsonl.zstd', import.meta.url))
+    await writeFile(path, bytes, { mode: 0o600 })
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: bytes.byteLength }))
+      .rejects.toThrow(/source_too_large/u)
+    const sessions = await readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: 4 * 1024 * 1024 })
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0]?.inspection.meta.version).toBe(SESSION_FORMAT_VERSION)
+    expect(sessions[0]?.inspection.events.length).toBeGreaterThan(0)
+    expect(await readFile(path)).toEqual(bytes)
+    expect(await readdir(directory)).toEqual(['session.v3.jsonl.zstd'])
+  })
+
+  it('preserves the upstream V0 log when its event order cannot be migrated safely', async () => {
+    const root = await tempRoot('dsh-workbench-read-v0-')
+    const directory = join(root, '_no-cwd', 'fixture')
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const path = join(directory, 'session.jsonl')
+    const bytes = await readFile(new URL('./fixtures/released-v0-real-shapes.jsonl', import.meta.url))
+    await writeFile(path, bytes, { mode: 0o600 })
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: 4 * 1024 * 1024 }))
+      .rejects.toBeInstanceOf(SessionFormatUnsupportedMigrationError)
+    expect(await readFile(path)).toEqual(bytes)
+    expect(await readdir(directory)).toEqual(['session.jsonl'])
+  })
+
+  it.each(['header', 'events'] as const)('charges historical %s that expand during normalization', async (part) => {
+    const root = await tempRoot('dsh-workbench-normalize-')
+    const record = { type: 'session', version: 0, id: 'legacy', createdAt: 1, delegationDepth: 0 }
+    const records = part === 'header' ? [record] : [record, events[0]]
+    const bytes = Buffer.from(records.map(value => `${JSON.stringify(value)}\n`).join(''))
+    const directory = join(root, '_no-cwd', record.id)
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    await writeFile(join(directory, 'session.jsonl'), bytes, { mode: 0o600 })
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: bytes.byteLength }))
+      .rejects.toThrow(/source_too_large/u)
+    const sessions = await readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: 1024 })
+    expect(sessions[0]?.inspection.meta).toMatchObject({ id: record.id, version: SESSION_FORMAT_VERSION })
+  })
+
+  it('charges successive compressed frames and rejects a damaged checksum below budget', async () => {
+    const root = await tempRoot('dsh-workbench-multiframe-')
+    const directory = join(root, '_no-cwd', 'fixture')
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const log = join(directory, `session.v${SESSION_FORMAT_VERSION}.jsonl.zstd`)
+    const first = `${JSON.stringify({ ...header, type: 'session', delegationDepth: 0 })}${' '.repeat(1024)}\n`
+    const openingFrame = await compressZstdFrame(first)
+    const eventFrame = await compressZstdFrame(`${JSON.stringify(events[0])}\n`)
+    await writeFile(log, Buffer.concat([openingFrame, eventFrame]), { mode: 0o600 })
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: Buffer.byteLength(first) }))
+      .rejects.toThrow(/source_too_large/u)
+
+    eventFrame[eventFrame.length - 1] = (eventFrame.at(-1) ?? 0) ^ 1
+    await writeFile(log, Buffer.concat([openingFrame, eventFrame]))
+    await expect(readStoredSessionInspections(root, uid, { maxSessions: 1, maxBytes: 4096 }))
+      .rejects.toMatchObject({ code: expect.stringMatching(/^ZSTD_/u) })
+  })
+
   it('preserves current-format parent and child identities alongside their events', async () => {
     const { source, target } = await fixture()
     const child = { ...header, id: SessionId('export-child'), parentSession: header.id }
