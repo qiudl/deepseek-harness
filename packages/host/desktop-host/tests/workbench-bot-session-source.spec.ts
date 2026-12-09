@@ -28,6 +28,7 @@ it('indexes the default Bot chat and explicit per-member room Sessions from an o
   }))
   expect(source.owners).toEqual(new Map([
     ['desk', { kind: 'bot', botId: 'desk', threadId: 'desk', part: 0 }],
+    ['team', { kind: 'room', roomId: 'team', part: 0, bridge: { kind: 'none' } }],
     ['team-desk', { kind: 'room_member', roomId: 'team', botId: 'desk', part: 1, bridge: { kind: 'none' } }],
     ['team-desk-old', { kind: 'room_member', roomId: 'team', botId: 'desk', part: 0, bridge: { kind: 'none' } }],
   ]))
@@ -49,6 +50,19 @@ it('keeps independent Bot threads and a room’s own archived parts in order', (
     ['room-old', { kind: 'room', roomId: 'team', part: 0, bridge: { kind: 'history_only' } }],
     ['room-now', { kind: 'room', roomId: 'team', part: 1, bridge: { kind: 'history_only' } }],
   ]))
+})
+
+it('retains bridge ownership for the default room Session before its first rotation', () => {
+  const binding = { roomId: 'team', state: 'active', namespaceId: 'workspace', groupId: 'org',
+    bindingId: 'room-bridge', bindingVersion: 1 }
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    rooms: { team: { id: 'team', members: ['desk'], channelBridge: binding } },
+  }))
+  expect(source.owners.get('team')).toEqual({
+    kind: 'room', roomId: 'team', part: 0,
+    bridge: { kind: 'binding', state: 'active', namespaceId: 'workspace', groupId: 'org',
+      bindingId: 'room-bridge', bindingVersion: 1 },
+  })
 })
 
 it('uses stable fallbacks for an open thread, a room with older parts, and archived room members', () => {

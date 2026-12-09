@@ -100,10 +100,8 @@ export function inspectWorkbenchBotSessions(bytes: Uint8Array | undefined): Owne
       const roomId = coordinate(key)
       const room = record(raw)
       const bridge = bridgeEvidence(roomId, room)
-      if (room.sessionId !== undefined || room.parts !== undefined) {
-        const chat = [...segments(room.parts), coordinate(room.sessionId ?? roomId)]
-        chat.forEach((sessionId, part) => add(sessionId, { kind: 'room', roomId, part, bridge }))
-      }
+      const chat = [...segments(room.parts), coordinate(room.sessionId ?? roomId)]
+      chat.forEach((sessionId, part) => add(sessionId, { kind: 'room', roomId, part, bridge }))
       const previous = room.segments === undefined ? {} : record(room.segments)
       const current = room.sessions === undefined ? {} : record(room.sessions)
       for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
