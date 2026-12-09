@@ -307,6 +307,32 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   expect(populated).not.toBe(empty)
   expect(readdirSync(generationRoot)).toEqual(before)
   expect(workerStarts).toBe(startsBeforeRead)
+  const botHome = join(root, 'profiles', local.profileId, 'bot')
+  mkdirSync(botHome, { recursive: true, mode: 0o700 })
+  const botStatePath = join(botHome, 'state.json')
+  const bot = { sessionId: 'private-session', apiKey: 'private-local-value' }
+  const botState = { version: 1, mainBotIds: ['bot'], bots: { bot }, rooms: {} }
+  writeFileSync(botStatePath, JSON.stringify(botState), { mode: 0o644 })
+  const withOwnership = await client.inspectWorkbenchSessionSource(input)
+  expect(withOwnership).not.toBe(populated)
+  bot.apiKey = 'a-different-local-value'
+  writeFileSync(botStatePath, JSON.stringify(botState))
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(withOwnership)
+  const readSessions = FileOwnerJsonlMigrationGenerationTarget.prototype.readActiveSessionInspections
+  const sourceRead = vi.spyOn(FileOwnerJsonlMigrationGenerationTarget.prototype, 'readActiveSessionInspections')
+    .mockImplementationOnce(async function (this: FileOwnerJsonlMigrationGenerationTarget, ...args) {
+      const result = await readSessions.apply(this, args)
+      bot.sessionId = 'rebound-session'
+      writeFileSync(botStatePath, JSON.stringify(botState))
+      return result
+    })
+  try {
+    await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'stale' })
+  } finally { sourceRead.mockRestore() }
+  const withRebind = await client.inspectWorkbenchSessionSource(input)
+  expect(withRebind).not.toBe(withOwnership)
+  expect(mocks.loadProfileDirectory).toHaveBeenCalledWith('dsh', join(root, 'profiles', local.profileId, 'profiles/web'),
+    config.dshEntrypointPath, { readOnly: true })
   await expect(client.inspectWorkbenchSessionSource({ ...input, authorityBindingVersion: 2 }))
     .rejects.toMatchObject({ code: 'unauthorized' })
   const secondBinding = { ...binding, accountBindingHandle: 'binding:second' }
@@ -314,11 +340,11 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   await client.ensureAccountProfile({ ...secondBinding, issuer: 'https://accounts.dsh.colorbuyai.com', subject: secondSubject,
     accountAccessToken: accountToken(accountPrivateKey, secondSubject), keyHandle: 'keychain:other-workbench', unlockMaterial })
   const other = await client.inspectWorkbenchSessionSource({ ...input, ...secondBinding })
-  expect(other).not.toBe(populated)
+  expect(other).not.toBe(withRebind)
   expireDuringRead = true
   await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'stale' })
   expireDuringRead = false
-  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(populated)
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(withRebind)
 })
 
 it.skipIf(process.platform === 'win32')('wires profile, extension, and migration owners into one disposable application', async () => {

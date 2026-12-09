@@ -57,6 +57,8 @@ Windows Host 启动通过共享的 Host control authority 处理已验证的管�
 
 `profile.workbench_session_source` 使用既有活动 Session 代际复核工作台预览。签名选择器标识的来源 Profile 和经令牌验证的目标账号必须由同一连接持有授权。账号 Profile 必须与目标一致，本机匿名 Profile 可以通过本地授权选为来源。撤权、Profile 替换或请求过期会取消读取。Host 返回用设备密钥计算的指纹，绑定这对授权及所选 Session 的修订。有界读取保持 Profile 文件和 worker 原样。
 
+指纹还覆盖受管 Bot 目录中的归属坐标。Host 索引当前及归档的 Bot 对话、群会话、群成员会话与外部群成员周期，重复归属标记为有歧义。群归属保留 Bot 状态中的桥接证据，供后续内容授权使用。Host 在读取 Session 前后核对 Bot 目录与归属摘要。该摘要只使用归属字段，排除 Bot 设置和群消息正文。
+
 `profile.skillhub_binding` 为 Slark SkillHub 单独签署 Host 本地 Profile 事实。当前连接必须拥有该 Profile 授权，签名选择器也必须符合当前绑定代次。证明包含 broker 提供的 Slark 用户与 Computer 坐标；只有 Slark 能认证这些远端坐标并消费一次性挑战。该方法不写入 Profile、Session 或凭据数据。
 
 Host 仅在同一连接继续持有 Profile 授权时组装 `profile.skillhub_package_chunk` 片段。它根据固定包和完整清单摘要校验 ZIP，再写入私有准备快照。准备不会改变资产安装 revision。单独的 `profile.skillhub_package` 调用检查该授权和预期 revision 后才原子激活；当前回读返回 Host 签名回执。完整回执可在当前指针前移后重新打开同一不可变 operation，并再次检查全部身份字段和文件。该回执只证明存储激活，不证明运行时加载或 Slark 侧安装授权。

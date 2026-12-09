@@ -55,6 +55,7 @@ import { ProfileExtensionExecutor } from './profile-extension-executor.ts'
 import { readProfileSkillCatalog, readProfileSkillRuntime } from './skill-worker-client.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { DesktopHost } from './desktop-host.ts'
+import { readWorkbenchBotSessions } from './workbench-bot-session-source.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { CurrentMigrationExportService } from './current-migration-export.ts'
@@ -713,24 +714,25 @@ export async function startDesktopHostApplication(
       try { botPolicies = BotUpgradePolicies.load(config.bundledPluginsRoot, uid, bundledCatalog) }
       catch (_error) { /* Missing/damaged declarations disable governed upgrades with an actionable policy-unavailable result. */ }
     }
+    const profileDirectory = (profileId: string) => join(root, 'profiles', requiredProfile(registry, profileId).profileId)
+    const managedBotHome = (profileRoot: string, readOnly = false): string | undefined => {
+      const loaded = loadProfileDirectory('dsh', join(profileRoot, 'profiles/web'), config.dshEntrypointPath, { readOnly })
+      const patch = join(profileRoot, 'cordis.patch.yml')
+      const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches,
+        ...(existsSync(patch) ? [loadOverlayPatches('dsh', patch)] : [])])
+      const bot = entries.find(entry => entry.id === 'bot')
+      if (!bot || bot.config === undefined) return 'bot'
+      if (!bot.config || typeof bot.config !== 'object' || Array.isArray(bot.config)) return undefined
+      const home = (bot.config as Record<string, unknown>).home
+      if (home === undefined) return 'bot'
+      return typeof home === 'string' && isAbsolute(home) ? relative(profileRoot, home).split(sep).join('/') : undefined
+    }
     const botUpgrades: BotProfileUpgrades = new BotProfileUpgrades({
       uid, journal: new ProfileUpgradeJournal(join(root, 'control', 'profile-upgrades'), uid),
       ...(bundledCatalog ? { catalog: bundledCatalog } : {}), ...(botPolicies ? { policies: botPolicies } : {}),
       installationId: config.installationId, profile: profileId => requiredProfile(registry, profileId),
-      profileRoot: profileId => join(root, 'profiles', requiredProfile(registry, profileId).profileId),
-      home: (profileId) => {
-        const profileRoot = join(root, 'profiles', requiredProfile(registry, profileId).profileId)
-        const loaded = loadProfileDirectory('dsh', join(profileRoot, 'profiles/web'), config.dshEntrypointPath)
-        const patch = join(profileRoot, 'cordis.patch.yml')
-        const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches,
-          ...(existsSync(patch) ? [loadOverlayPatches('dsh', patch)] : [])])
-        const bot = entries.find(entry => entry.id === 'bot')
-        if (!bot || bot.config === undefined) return 'bot'
-        if (!bot.config || typeof bot.config !== 'object' || Array.isArray(bot.config)) return undefined
-        const home = (bot.config as Record<string, unknown>).home
-        if (home === undefined) return 'bot'
-        return typeof home === 'string' && isAbsolute(home) ? relative(profileRoot, home).split(sep).join('/') : undefined
-      },
+      profileRoot: profileDirectory,
+      home: profileId => managedBotHome(profileDirectory(profileId)),
       target: targetFor, workers, receipts: extensionReceipts,
       materialize: (profile, permit) => materializeWorker(profile, false, () => { permit.assertCurrent() }, permit),
       recoverPackage: (profileId, evidence, context, participant) => {
@@ -1098,12 +1100,20 @@ export async function startDesktopHostApplication(
       },
       profilePersistenceGeneration: async profileId => (await targetFor(profileId).activePersistenceConfig()).generation,
       workbenchSessionSource: async (scope, signal) => {
+        signal.throwIfAborted()
+        const profileRoot = profileDirectory(scope.sourceProfileId)
+        const home = managedBotHome(profileRoot, true)
+        if (home === undefined) throw new HostAuthorityError('unavailable')
+        const ownership = readWorkbenchBotSessions(profileRoot, home, uid)
         const { generation, sessions } = await targetFor(scope.sourceProfileId).readActiveSessionInspections({
           maxSessions: 10_000, maxBytes: 64 * 1024 * 1024,
         }, signal)
+        if (managedBotHome(profileRoot, true) !== home || readWorkbenchBotSessions(profileRoot, home, uid).digest !== ownership.digest) {
+          throw new HostAuthorityError('stale')
+        }
         return createHmac('sha256', deviceIndexKey).update(JSON.stringify([
           'dsh-workbench-session-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
-          scope.targetProfileId, scope.targetBindingVersion, generation, sessions.map(session => session.revision),
+          scope.targetProfileId, scope.targetBindingVersion, generation, home, ownership.digest, sessions.map(session => session.revision),
         ])).digest('hex')
       },
       modelClaimRecovery: {
