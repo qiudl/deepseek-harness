@@ -147,6 +147,8 @@ export interface WindowsDesktopHostBaseConfig extends Omit<
   readonly maximumExtensionReceiptBytes?: number
   /** Nonsecret signed-carrier JSON; mutually exclusive with the typed environment array. */
   readonly taskCoordinationEnvironmentsJson?: string
+  /** REQ-20261208-0002: same pilot switch as the Unix composition; the cordis patch already maps it. */
+  readonly enablePrivateTwin?: boolean
   readonly runtimeEntryOriginsJson?: string
   readonly botGroupPublicKeyringsJson?: string
   readonly taskCoordinationEnvironments?: readonly HostTaskCoordinationEnvironment[]
@@ -395,6 +397,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
     return keys
   })()
   const profileWorkerOptions = {
+    ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
     ...(runtimeEntryOrigins ? { runtimeEntryOrigins } : {}),
     taskCoordinationEnvironments,
     projectOperationMemoryEnvironments,
@@ -503,6 +506,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
         if (claimMarker.pending(profile.profileId)) throw new HostAuthorityError('unavailable')
         await workers.ensure({
           profileId: profile.profileId,
+          // Same admission rule as the Unix composition: only verified Account Profiles may serve twin.
+          ...(profile.kind === 'account' ? { allowPrivateTwin: true as const } : {}),
           profileRoot: prepared.profileRoot,
           credentialHandle: profile.keyHandle,
           pluginRoots: prepared.pluginRoots,
@@ -678,6 +683,10 @@ async function startWindowsDesktopHostApplicationWithTrust(
         host,
         taskCoordinationEnvironments,
         taskCoordinationReceiver: profileId => workers.taskCoordinationReceiver(profileId),
+        // The shared HostControlAuthority owns the profile.private_twin frame and capability
+        // advertisement; Windows only has to supply the receiver, exactly like the Unix startup.
+        ...(config.enablePrivateTwin === true
+          ? { privateTwinWorkerReceiver: workers.privateTwinWorkerReceiver.bind(workers) } : {}),
         ...(runtimeEntryOrigins ? { runtimeEntryOrigins, runtimeEntryKeyrings: operationOriginKeyrings ?? [],
           runtimeEntryReceiver: (profileId: string) => workers.taskCoordinationReceiver(profileId),
           runtimeEntryProfileRoot: (profileId: string) => {

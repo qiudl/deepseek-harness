@@ -2913,12 +2913,26 @@ export class HostControlAuthority {
           if (!capture) throw new HostAuthorityError('upgrade_required')
           const account = commandReadAccount(frame.params, ownerId)
           const authorize = collaborationReadAuthorizer(this.options.host, account, frame.params.expires_at, context.signal, clock)
-          const originalProfile = authorize()
+          // REQ-20261208-0002: worker capture is healthy on Windows, so separate an authorization
+          // failure from a transfer failure in the Host log instead of reporting only unavailable.
+          const originalProfile = (() => {
+            try { return authorize() } catch (error) {
+              console.warn(`[dsh-host] private twin authorize failed: ${error instanceof Error ? error.message : 'unknown'}`)
+              throw error
+            }
+          })()
           if (frame.params.expected_profile_id !== undefined && frame.params.expected_profile_id !== originalProfile)
             throw new HostAuthorityError('stale')
-          const result = await privateTwin.execute(frame.params.command, {
-            key: JSON.stringify(account), signal: context.signal, authorize, capture,
-          })
+          const result = await (async () => {
+            try {
+              return await privateTwin.execute(frame.params.command, {
+                key: JSON.stringify(account), signal: context.signal, authorize, capture,
+              })
+            } catch (error) {
+              console.warn(`[dsh-host] private twin execute failed: ${error instanceof Error ? error.message : 'unknown'}`)
+              throw error
+            }
+          })()
           if (authorize() !== originalProfile) throw new HostAuthorityError('stale')
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
         } else if (frame.method === 'profile.twin_binding') {

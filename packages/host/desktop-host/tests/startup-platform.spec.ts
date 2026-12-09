@@ -134,6 +134,16 @@ describe('Desktop Host platform startup', () => {
     expect(minimal).not.toHaveProperty('bundledPluginsRoot')
   })
 
+  it('forwards the private twin pilot switch only when the signed embedding enables it', () => {
+    // The Cordis patch sets this key for both platforms; losing it here would leave the Windows
+    // Host without a twin receiver while the macOS Host advertises the capability.
+    expect(windowsDesktopHostConfig(Object.assign({}, config(), { enablePrivateTwin: true }))
+      .enablePrivateTwin).toBe(true)
+    expect(windowsDesktopHostConfig(config())).not.toHaveProperty('enablePrivateTwin')
+    expect(windowsDesktopHostConfig(Object.assign({}, config(), { enablePrivateTwin: false })))
+      .not.toHaveProperty('enablePrivateTwin')
+  })
+
   it.each([
     'root', 'registrationRoot', 'windowsWorkerEntryPath', 'windowsNativeModulePath', 'windowsNativeModuleSha256',
   ] as const)('rejects a missing Windows private-file setting: %s', (key) => {
