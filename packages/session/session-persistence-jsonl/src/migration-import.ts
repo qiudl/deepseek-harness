@@ -12,6 +12,9 @@ import {
   type MigrationSemanticRecord,
 } from './migration-export.js'
 import {
+  readStoredSessionInspections, type SessionReadLimits, type StoredSessionInspection,
+} from './migration-export-source.ts'
+import {
   eventLines,
   generationLogFilename,
   logPath,
@@ -215,6 +218,25 @@ export class FileOwnerJsonlMigrationGenerationTarget implements MigrationImportT
     const root = this.generationRoot(generation)
     await this.ensureOwnedDirectory(root, true)
     return { root: await this.checkedGenerationRoot(generation), compression: 'none', generation }
+  }
+
+  /**
+   * Read the already-active Session generation for a Host-owned preview.
+   * @param limits - Session count and byte limits for the source read.
+   * @param signal - optional cancellation for the preview.
+   * @returns the active generation and its local inspections after rechecking the active record.
+   */
+  async readActiveSessionInspections(
+    limits: SessionReadLimits, signal?: AbortSignal,
+  ): Promise<{ generation: number; sessions: StoredSessionInspection[] }> {
+    signal?.throwIfAborted()
+    const active = await this.loadExistingActive()
+    const root = await this.checkedGenerationRoot(active.generation)
+    const sessions = await readStoredSessionInspections(root, this.expectedUid, limits, signal)
+    const current = await this.loadExistingActive()
+    signal?.throwIfAborted()
+    if (current.version !== active.version) throw new Error('migration_source_changed')
+    return { generation: active.generation, sessions }
   }
 
   /**

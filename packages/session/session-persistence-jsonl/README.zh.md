@@ -92,7 +92,7 @@ kind: "package-reference"
 
 校验只有在 Worker 自然以退出码 0 结束后，才接受其成功响应。并发配额一直保留到该次退出；取消或 Worker 错误会先终止并等待 Worker 退出，再使校验失败。
 
-Host 内部预览读取器 `readStoredSessionInspections` 读取每个 Session 的最高规范 generation，并遵守调用方提供的会话数量和总字节数上限。字节上限计入物理日志、解压日志和规范化的历史日志。读取器以只读方式打开 Session 日志并返回本地检查结果，无需读取所有者状态文档或发布后继文件。Host 调用方须筛选原始事件后再发送给客户端。
+Host 内部预览读取器 `readStoredSessionInspections` 读取每个 Session 的最高规范 generation，并遵守调用方提供的会话数量和总字节数上限。字节上限计入物理日志、解压日志和规范化的历史日志。读取器以只读方式打开 Session 日志并返回本地检查结果，无需读取所有者状态文档或发布后继文件。代际管理器的 `readActiveSessionInspections` 解析已存在的活动根目录，并在返回前复查活动记录。Host 调用方须筛选原始事件后再发送给客户端。
 
 历史正文准备通过 [V3→V4](../session-format-v3-to-v4/README.zh.md) 补齐父目录：从 header 找到候选直属子 Session，通过历史编解码器逐个读取其自身 descriptor，保留紧凑证据与来源修订。此过程不准备子目录，也不发布子后继。不可读或不支持的 header（包括损坏的 Zstandard header 帧）不参与发现，也不出现在 `list()` 中。直接访问损坏的压缩 header 仍会失败；header 的 I/O 错误与取消错误继续传播。子日志解码或 descriptor 字段失败会产生带子路径的警告；父目录没有完整条目时，通过 `subagent/catalog` 保留 header 身份信息。健康子项和已有父目录项仍可使用。打开损坏子 Session 时仍报告该子会话的错误。缺失、不支持或多个 descriptor 同样生成模式未知的目录项，不编造标签。已发布的未知条目仍可浏览；读取子历史时会重试实际日志，并从有效 descriptor 确定模式。准备返回、复用与发布前会重新检查成员集合及已检查来源的修订，也包括读取失败的子日志，使修复后的子日志能够使旧准备缓存失效。来源变化时只读打开重试一次，写打开拒绝发布。取消仍会中止操作。当前 V4 打开跳过发现，并在暴露事件前校验目录字段、唯一性及当前投递归属。
 

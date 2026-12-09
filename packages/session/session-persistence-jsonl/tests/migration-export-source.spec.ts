@@ -12,6 +12,7 @@ import { FileOwnerJsonlMigrationGenerationTarget } from '../src/migration-import
 import {
   FileJsonlMigrationExportSource, readStoredSessionInspections, SchemaAwareMigrationOwnerStateSource,
 } from '../src/migration-export-source.ts'
+import * as sessionReader from '../src/migration-export-source.ts'
 import { migrationSourceInventoryDigest, type MigrationOwnerStateBundle } from '../src/migration-export.ts'
 import { compressZstdFrame } from '../src/zstd.ts'
 
@@ -108,6 +109,35 @@ describe('SchemaAwareMigrationOwnerStateSource', () => {
 })
 
 describe('FileJsonlMigrationExportSource', () => {
+  it('reads the existing active generation through the target without creating Profile state', async () => {
+    const base = await tempRoot('dsh-workbench-active-')
+    const target = new FileOwnerJsonlMigrationGenerationTarget(base, uid, 4)
+    const limits = { maxSessions: 1, maxBytes: 4096 }
+    await expect(target.readActiveSessionInspections(limits)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(target.readActiveSessionInspections(limits, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await readdir(base)).toEqual([])
+
+    const { root } = await target.activePersistenceConfig()
+    await target.importSession(4, header, events)
+    const rows = await target.readActiveSessionInspections(limits, new AbortController().signal)
+    expect(rows).toMatchObject({ generation: 4, sessions: [{ inspection: { meta: { id: header.id }, events } }] })
+    expect(await readdir(root)).toEqual(['_no-cwd'])
+  })
+
+  it('discards Session inspections when another writer switches the active generation', async () => {
+    const { target } = await fixture()
+    await target.prepareEmptyGeneration(5)
+    const readSessions = sessionReader.readStoredSessionInspections
+    vi.spyOn(sessionReader, 'readStoredSessionInspections').mockImplementationOnce(async (...args) => {
+      const result = await readSessions(...args)
+      await target.commitGeneration(4, 5)
+      return result
+    })
+    await expect(target.readActiveSessionInspections({ maxSessions: 1, maxBytes: 4096 }))
+      .rejects.toThrow(/source_changed/u)
+    expect(await target.activeGeneration()).toBe(5)
+  })
+
   it('reads all Session inspections without consulting owner state or changing generations', async () => {
     const { root, log, session } = await fixture()
     const logBytes = await readFile(log)

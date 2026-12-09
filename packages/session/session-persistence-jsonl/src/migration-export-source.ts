@@ -19,8 +19,10 @@ import {
 
 const MAX_LOG_BYTES = 256 * 1024 * 1024
 
-type SessionReadLimits = Readonly<{ maxSessions: number; maxBytes: number }>
-type StoredSessionInspection = Readonly<{
+/** Count and aggregate byte limits for a local Session preview. */
+export type SessionReadLimits = Readonly<{ maxSessions: number; maxBytes: number }>
+/** Parsed Session events and an opaque revision, kept inside the storage owner. */
+export type StoredSessionInspection = Readonly<{
   inspection: SessionInspection
   revision: ReturnType<typeof SessionPersistenceRevision>
 }>
