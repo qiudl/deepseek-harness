@@ -312,6 +312,8 @@ export type {
   ProfileWorkbenchSessionSourceResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
+  ProfileWorkbenchPluginStateRequest,
+  ProfileWorkbenchPluginStateResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileRestoreRequest,
@@ -410,6 +412,8 @@ export { parseWorkbenchSettingsWrite } from './workbench-settings.js'
 export type { WorkbenchSettingsWrite, WorkbenchSettingsJson } from './workbench-settings.js'
 export { parseWorkbenchPortableSettings } from './workbench-portable-settings.js'
 export type { WorkbenchPortableSettings } from './workbench-portable-settings.js'
+export { parseWorkbenchPluginPin, parseWorkbenchPluginState } from './workbench-plugin-state.js'
+export type { WorkbenchPluginPin, WorkbenchPluginState } from './workbench-plugin-state.js'
 
 export { parseWorkbenchCredentialWrite } from './workbench-credentials.js'
 export type { WorkbenchCredentialWrite } from './workbench-credentials.js'

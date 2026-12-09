@@ -57,6 +57,7 @@ import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { DesktopHost } from './desktop-host.ts'
 import { readWorkbenchBotSessions } from './workbench-bot-session-source.ts'
 import { readWorkbenchPortableSettings } from './workbench-portable-settings-source.ts'
+import { readWorkbenchPluginState } from './workbench-plugin-state-source.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { CurrentMigrationExportService } from './current-migration-export.ts'
@@ -1125,6 +1126,14 @@ export async function startDesktopHostApplication(
         ])).digest('hex') as HostControlSha256
         return { source_fingerprint: fingerprint, settings }
       }, signal),
+      workbenchPluginState: async (scope, signal) => {
+        const pluginState = await readWorkbenchPluginState(profileDirectory(scope.sourceProfileId), uid, signal, bundledCatalog)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-plugin-state-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, pluginState,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, plugin_state: pluginState }
+      },
       modelClaimRecovery: {
         pendingReceipts: (input: Parameters<LegacyClaimCoordinator['pendingReceipts']>[0]) =>
           claims().pendingReceipts(input),

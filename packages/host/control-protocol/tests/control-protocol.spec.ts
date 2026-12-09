@@ -71,6 +71,34 @@ describe('Host control protocol golden vectors', () => {
     expectMutationsRejected(wire(reply), ['result', 'settings'], [null, [], undefined])
   })
 
+  it('bounds portable plugin pins and rejects raw package sources and duplicate identities', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_plugin_state'
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'account_binding_handle'], [undefined, ''])
+    expectMutationsRejected(wire(frame), ['params', 'file'], ['local.yaml'])
+    const bot = { name: 'ds-bot', version: '0.3.8-slark.1', source: 'bundled', enabled: false }
+    const npm = { name: '@scope/tool', version: '1.2.3+metadata', source: 'npm' }
+    const result = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64), plugin_state: { plugins: [npm, bot], unavailable_count: 1 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(result)))).toBe(wire(result))
+    const path = ['result', 'plugin_state']
+    expectMutationsRejected(wire(result), path, [null, [], 'private'])
+    expectMutationsRejected(wire(result), [...path, 'reason'], ['/sensitive/path'])
+    expectMutationsRejected(wire(result), [...path, 'unavailable_count'], [127, -1, '1', 1.5])
+    expectMutationsRejected(wire(result), [...path, 'plugins'], [null, [null], [[]], ['name'], [bot, npm], [bot, bot],
+      [{ ...bot, path: '/local/archive' }], [{ ...bot, name: undefined }], [{ ...bot, name: '/private/package' }],
+      [{ ...bot, name: 'a'.repeat(215) }], [{ ...bot, version: 1 }], [{ ...bot, version: '1'.repeat(65) }],
+      [{ ...bot, version: '^0.3.8' }], [{ ...bot, source: 'file:/local/secret' }], [{ ...bot, enabled: 'false' }]])
+  })
+
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',
       method: 'profile.extensions', result: { state: 'inventory', kind: 'plugin',

@@ -61,6 +61,8 @@ Windows Host 启动通过共享的 Host control authority 处理已验证的管�
 
 macOS Host 从活动代际的属主设置文件读取便携配置预览，选择明确保存的内置语言、主题和三种字号。读取器只打开设置文件，保持其他属主文档和 worker 原样。Host 在返回前核对文件身份和活动代际，指纹绑定两份 Profile 授权、代际和所选值。
 
+macOS Host 从 Profile 的包清单和根补丁读取插件预览，无需解析已安装代码或启动 worker。已选依赖提供精确的 npm 版本，随包版本通过宿主目录识别按内容寻址的依赖。随包插件的启用偏好来自清单中的取消选择，或涵盖目录中全部根条目且取值一致的显式开关。混合开关与受本机根补丁覆盖的设置留在设备上。无法识别的已选依赖只计入不可用项数量。
+
 `profile.skillhub_binding` 为 Slark SkillHub 单独签署 Host 本地 Profile 事实。当前连接必须拥有该 Profile 授权，签名选择器也必须符合当前绑定代次。证明包含 broker 提供的 Slark 用户与 Computer 坐标；只有 Slark 能认证这些远端坐标并消费一次性挑战。该方法不写入 Profile、Session 或凭据数据。
 
 Host 仅在同一连接继续持有 Profile 授权时组装 `profile.skillhub_package_chunk` 片段。它根据固定包和完整清单摘要校验 ZIP，再写入私有准备快照。准备不会改变资产安装 revision。单独的 `profile.skillhub_package` 调用检查该授权和预期 revision 后才原子激活；当前回读返回 Host 签名回执。完整回执可在当前指针前移后重新打开同一不可变 operation，并再次检查全部身份字段和文件。该回执只证明存储激活，不证明运行时加载或 Slark 侧安装授权。

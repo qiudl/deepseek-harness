@@ -18,7 +18,7 @@ function digest(bytes: Buffer): string { return createHash('sha256').update(byte
  * @returns Bytes whose inode, permissions, length and modification evidence remained stable.
  */
 export async function checkedBytes(path: string, uid: number, maximum: number): Promise<Buffer> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const before = await handle.stat()
     if (!before.isFile() || before.uid !== uid || before.nlink !== 1 || (before.mode & 0o022) !== 0

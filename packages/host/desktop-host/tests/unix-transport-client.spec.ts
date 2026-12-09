@@ -121,8 +121,10 @@ const binding = {
 it('keeps older Host connections available without sending an unsupported Workbench request', async () => {
   const respond = vi.fn<(_frame: HostControlFrame) => HostControlFrame>(() => { throw new Error('unexpected request') })
   const { client } = await makeClient(respond)
-  await expect(client.inspectWorkbenchSessionSource({ ...binding, sourceProfileSelector: profileSelector }))
-    .rejects.toMatchObject({ code: 'upgrade_required' })
+  const input = { ...binding, sourceProfileSelector: profileSelector }
+  await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'upgrade_required' })
+  await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'upgrade_required' })
+  await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'upgrade_required' })
   expect(respond).not.toHaveBeenCalled()
   expect(client.isConnected()).toBe(true)
 })

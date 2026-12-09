@@ -290,6 +290,7 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   const input = { ...binding, sourceProfileSelector: local.profileSelector }
   await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await client.ensureSlarkAccountProfile(slarkAccount)
   const target = new FileOwnerJsonlMigrationGenerationTarget(
     join(root, 'profiles', local.profileId, 'persistence'), process.getuid!(), config.schemaGeneration,
@@ -323,6 +324,30 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   expect(afterSettings.source_fingerprint).not.toBe(portable.source_fingerprint)
   expect(readFileSync(settingsPath, 'utf8')).toBe(nextSettingsBytes)
   await expect(client.inspectWorkbenchPortableSettings({ ...input, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  const profileWeb = join(root, 'profiles', local.profileId, 'profiles/web')
+  const pluginManifest = join(profileWeb, 'package.json')
+  const pluginPatch = join(profileWeb, 'cordis.patch.yml')
+  mkdirSync(profileWeb, { recursive: true, mode: 0o700 })
+  const pluginSource = { dependencies: { 'ds-bot': `file:.bundled-plugins/${createHash('sha256').update('bundled bot archive').digest('hex')}.tgz`,
+    secret: 'git+https://fixture:private@example.invalid/package' }, dsh: { profile: { bundles: ['secret', 'ds-bot'] } } }
+  writeFileSync(pluginManifest, JSON.stringify(pluginSource), { mode: 0o600 })
+  const disabledPatch = '- id: bot\n  disabled: true\n- id: web-search-auto\n  disabled: true\n'
+  writeFileSync(pluginPatch, disabledPatch, { mode: 0o600 })
+  const disabledPlugins = await client.inspectWorkbenchPluginState(input)
+  expect(disabledPlugins).toEqual({ source_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    plugin_state: { plugins: [{ name: 'ds-bot', version: '0.3.8-slark.1', source: 'bundled', enabled: false }], unavailable_count: 1 } })
+  pluginSource.dependencies.secret = 'file:/different/private/path'
+  const afterSecret = JSON.stringify(pluginSource)
+  writeFileSync(pluginManifest, afterSecret)
+  await expect(client.inspectWorkbenchPluginState(input)).resolves.toEqual(disabledPlugins)
+  expect(readFileSync(pluginManifest, 'utf8')).toBe(afterSecret)
+  expect(readFileSync(pluginPatch, 'utf8')).toBe(disabledPatch)
+  writeFileSync(pluginPatch, disabledPatch.replaceAll('true', 'false'))
+  const enabledPlugins = await client.inspectWorkbenchPluginState(input)
+  expect(enabledPlugins.plugin_state.plugins[0]?.enabled).toBe(true)
+  expect(enabledPlugins.source_fingerprint).not.toBe(disabledPlugins.source_fingerprint)
+  await expect(client.inspectWorkbenchPluginState({ ...input, authorityBindingVersion: 2 }))
     .rejects.toMatchObject({ code: 'unauthorized' })
   expect(workerStarts).toBe(startsBeforeRead)
   const empty = await client.inspectWorkbenchSessionSource(input)

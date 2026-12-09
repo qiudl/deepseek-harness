@@ -74,6 +74,7 @@ import { parseHostRootPlanningAttemptDescriptor, parseHostRootPlanningAttemptAut
 import { parseHostSavedAnalysisFields, parseHostRootAnalysisOutput } from './root-analysis-output.ts'
 import { parseHostRootSubmissionTarget, parseHostRootAnalysisInput, parseHostRootSubmissionDescriptor, parseHostRootAuthorityChallenge, parseHostRootAuthorityAssertion, parseHostRootJournalCommand, parseHostRootJournalMetadata } from './root-authority.ts'
 import { parseWorkbenchPortableSettings } from './workbench-portable-settings.js'
+import { parseWorkbenchPluginState } from './workbench-plugin-state.js'
 import type {
   ProfileRecoveryMaterialsDescribeRequest, ProfileRecoveryMaterialsDescribeResult,
   ProfileRecoveryMaterialsValidateRequest, ProfileRecoveryMaterialsValidateResult,
@@ -185,6 +186,8 @@ import type {
   ProfileWorkbenchSessionSourceResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
+  ProfileWorkbenchPluginStateRequest,
+  ProfileWorkbenchPluginStateResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileBootstrapLocalRequest,
@@ -2099,7 +2102,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Request
   | ProfileRecoveryMaterialsDescribeRequest | ProfileRecoveryMaterialsValidateRequest
   | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
-  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest
+  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
   | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest | ProfileOpenRequest | ProfileOpenLocalRequest
   | ProfileRecoveryInspectRequest | ProfileRecoverOfflineAccountRequest
   | ProfileOpenOfflineAccountRequest | ProfileRecoveryStatusRequest
@@ -2522,7 +2525,8 @@ function decodeProfileRequest(frame: Record<string, unknown>):
         package_receipt: skillHubPackageReceipt(params.package_receipt),
         execution: skillHubExecutionReport(params.execution) } }
   }
-  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings') {
+  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings'
+    || frame.method === 'profile.workbench_plugin_state') {
     exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
       'authority_binding_version', 'source_profile_selector'])
     return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
@@ -3048,7 +3052,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Result
   | ProfileRecoveryMaterialsDescribeResult | ProfileRecoveryMaterialsValidateResult
   | ProfileStatusResult | ProfileEnsureResult | ProfileRestoreResult
-  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchPortableSettingsResult
+  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
   | ProfileBootstrapLocalResult | ProfileRestoreLocalResult | ProfileOpenResult | ProfileOpenLocalResult
   | ProfileRecoveryInspectResult | ProfileRecoverOfflineAccountResult
   | ProfileOpenOfflineAccountResult | ProfileRecoveryStatusResult
@@ -3209,6 +3213,13 @@ function decodeProfileResult(frame: Record<string, unknown>):
     if (!settings) return reject()
     return { version: 1, type: 'result', request_id, method: frame.method,
       result: { source_fingerprint: digest(result.source_fingerprint), settings } }
+  }
+  if (frame.method === 'profile.workbench_plugin_state') {
+    exactKeys(result, ['source_fingerprint', 'plugin_state'])
+    const pluginState = parseWorkbenchPluginState(result.plugin_state)
+    if (!pluginState) return reject()
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint), plugin_state: pluginState } }
   }
   if (frame.method === 'profile.status') {
     if (result.state === 'ready') {

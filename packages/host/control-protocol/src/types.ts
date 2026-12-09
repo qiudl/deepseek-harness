@@ -259,6 +259,20 @@ export type ProfileWorkbenchPortableSettingsResult = Omit<ProfileWorkbenchSessio
   }
 }
 
+/** Read declared portable plugin pins for the connection's verified Workbench Account. */
+export type ProfileWorkbenchPluginStateRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
+  readonly method: 'profile.workbench_plugin_state'
+}
+
+/** Portable plugin selections and their source fingerprint. */
+export type ProfileWorkbenchPluginStateResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_plugin_state'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly plugin_state: import('./workbench-plugin-state.js').WorkbenchPluginState
+  }
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2674,6 +2688,8 @@ export type HostControlFrame =
   | ProfileWorkbenchSessionSourceResult
   | ProfileWorkbenchPortableSettingsRequest
   | ProfileWorkbenchPortableSettingsResult
+  | ProfileWorkbenchPluginStateRequest
+  | ProfileWorkbenchPluginStateResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest
