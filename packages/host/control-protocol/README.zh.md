@@ -42,6 +42,8 @@ kind: "package-reference"
 
 `profile.workbench_skill_source` 使用同一对签名来源与账号绑定。列表返回本机 Skill ID、Markdown 摘要、调用设置和资源文件存在状态。读取正文时提交已预览的 ID 和摘要，返回一份采用规范 base64url 编码的 Markdown，最多 32 KiB。签名握手公布该方法的独立能力。
 
+`profile.workbench_skill_resources` 要求提交所选 Skill ID 和 Markdown 摘要。资源清单返回相对文件路径、字节数、内容摘要及不可用项计数。分块读取提交清单中的路径、摘要及字节偏移，响应为最多 32 KiB 的规范 base64url。签名握手为资源读取公布独立能力，客户端可识别仅支持 Markdown 的 Host。
+
 协商后的 `profile.extensions` 方法携带 Main 持有的租约，以及清单、准备、提交、状态或取消命令。准备载荷上限为 32,768 个 UTF-8 字节；结果仅包含计划、有界元数据或持久回执状态。插件继续执行的操作类型必须为字面字符串 `install`、`update` 或 `remove`；数组和对象直接拒绝，不做强制转换。种类支持由 Host 执行器决定，能够解析某种类不代表安装能力可用。 技能清单可包含布尔字段 `skill_archives`；缺失时调用方不能认定支持资源包。资源包计划在同一载荷上限内携带 URL 和摘要元数据，不携带 ZIP 字节。
 
 `profile.remote_session` 把封闭的 Session 与审批命令集合绑定到 Main 持有的一个视图租约。每条命令另带一个 UUID 幂等键；命令不能选择 HTTP 路径、Profile 根目录、凭据、cookie、启动 token 或任意方法。提示文本、标识符、标题、等待间隔、游标、JSON 深度、节点数、字符串和完整帧均有上限。能够解码该方法不代表功能可用；Host 只有在安装受租约授权的 worker 执行器后才能发布对应 capability。

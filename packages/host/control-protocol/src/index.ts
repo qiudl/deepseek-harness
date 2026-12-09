@@ -316,6 +316,8 @@ export type {
   ProfileWorkbenchPluginStateResult,
   ProfileWorkbenchSkillSourceRequest,
   ProfileWorkbenchSkillSourceResult,
+  ProfileWorkbenchSkillResourcesRequest,
+  ProfileWorkbenchSkillResourcesResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileRestoreRequest,
@@ -418,6 +420,9 @@ export { parseWorkbenchPluginPin, parseWorkbenchPluginState } from './workbench-
 export type { WorkbenchPluginPin, WorkbenchPluginState } from './workbench-plugin-state.js'
 export { workbenchSkillLocation, WORKBENCH_SKILL_MAX_ENTRIES, WORKBENCH_SKILL_MAX_MARKDOWN_BYTES } from './workbench-skill-source.js'
 export type { WorkbenchSkillEntry, WorkbenchSkillSelection, WorkbenchSkillSource } from './workbench-skill-source.js'
+export { workbenchSkillResourcePath, WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES,
+  WORKBENCH_SKILL_RESOURCE_MAX_BYTES, WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES } from './workbench-skill-resources.js'
+export type { WorkbenchSkillResource, WorkbenchSkillResourceRead, WorkbenchSkillResources } from './workbench-skill-resources.js'
 
 export { parseWorkbenchCredentialWrite } from './workbench-credentials.js'
 export type { WorkbenchCredentialWrite } from './workbench-credentials.js'

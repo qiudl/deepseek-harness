@@ -290,6 +290,24 @@ export type ProfileWorkbenchSkillSourceResult = Omit<ProfileWorkbenchSessionSour
   }
 }
 
+/** Request Skill resource metadata or one range under the selected Markdown revision. */
+export type ProfileWorkbenchSkillResourcesRequest = Omit<ProfileWorkbenchSkillSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_skill_resources'
+  readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
+    readonly selection: import('./workbench-skill-source.js').WorkbenchSkillSelection
+    readonly read?: import('./workbench-skill-resources.js').WorkbenchSkillResourceRead
+  }
+}
+
+/** Scoped local resource manifest or selected file range. */
+export type ProfileWorkbenchSkillResourcesResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_skill_resources'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly resources: import('./workbench-skill-resources.js').WorkbenchSkillResources
+  }
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2709,6 +2727,8 @@ export type HostControlFrame =
   | ProfileWorkbenchPluginStateResult
   | ProfileWorkbenchSkillSourceRequest
   | ProfileWorkbenchSkillSourceResult
+  | ProfileWorkbenchSkillResourcesRequest
+  | ProfileWorkbenchSkillResourcesResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest

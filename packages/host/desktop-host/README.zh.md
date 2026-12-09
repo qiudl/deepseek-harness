@@ -63,7 +63,9 @@ macOS Host 从活动代际的属主设置文件读取便携配置预览，选择
 
 macOS Host 从 Profile 的包清单和根补丁读取插件预览，无需解析已安装代码或启动 worker。已选依赖提供精确的 npm 版本，随包版本通过宿主目录识别按内容寻址的依赖。随包插件的启用偏好来自清单中的取消选择，或涵盖目录中全部根条目且取值一致的显式开关。混合开关与受本机根补丁覆盖的设置留在设备上。无法识别的已选依赖只计入不可用项数量。
 
-macOS Host 从所选 Profile 的 `skills` 目录检查平铺 Markdown 和带 `SKILL.md` 的文件夹。预览读取经属主校验的文件并记录正文摘要，后续再次核对属主和摘要才返回 Markdown。Host 汇总不可用的本机条目，并报告 Skill 文件夹是否包含资源。资源文件内容、绝对路径和 worker 的 preset 生效目录沿用各自的访问入口。
+macOS Host 从所选 Profile 的 `skills` 目录检查平铺 Markdown 和带 `SKILL.md` 的文件夹。预览读取经属主校验的文件并记录正文摘要，后续再次核对属主和摘要才返回 Markdown。Host 汇总不可用的本机条目，并报告 Skill 文件夹是否包含资源。绝对路径和 worker 的 preset 生效目录沿用各自的访问入口。
+
+目录式 Skill 的资源预览最多检查 128 项，每文件最多 8 MiB，合计最多 64 MiB。隐藏路径、链接和已知凭据文件名留在源设备。分块读取核对文件属主、资源摘要、父目录身份和所选 Markdown 版本。Host 保留 Profile 原件，账号发布沿用单独的确认和附件流程。
 
 `profile.skillhub_binding` 为 Slark SkillHub 单独签署 Host 本地 Profile 事实。当前连接必须拥有该 Profile 授权，签名选择器也必须符合当前绑定代次。证明包含 broker 提供的 Slark 用户与 Computer 坐标；只有 Slark 能认证这些远端坐标并消费一次性挑战。该方法不写入 Profile、Session 或凭据数据。
 

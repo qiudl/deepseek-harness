@@ -4,6 +4,7 @@ import {
   type HostControlCapability,
   type HostControlErrorCode,
   type HostControlFrame,
+  type HostControlSha256,
   type HostInspectRequest,
   type HostInspectResult,
 } from '@deepseek-ai/dsh-host-control-protocol'
@@ -126,6 +127,8 @@ it('keeps older Host connections available without sending an unsupported Workbe
   await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'upgrade_required' })
   await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'upgrade_required' })
   await expect(client.inspectWorkbenchSkillSource(input)).rejects.toMatchObject({ code: 'upgrade_required' })
+  const selection = { id: 'bundle-example', markdown_digest: digest as HostControlSha256 }
+  await expect(client.inspectWorkbenchSkillResources({ ...input, selection })).rejects.toMatchObject({ code: 'upgrade_required' })
   expect(respond).not.toHaveBeenCalled()
   expect(client.isConnected()).toBe(true)
 })

@@ -126,6 +126,41 @@ describe('Host control protocol golden vectors', () => {
     expectMutationsRejected(wire(markdown), ['result', 'skill_source', 'markdown_base64url'], [null, '', 'ZA==', 'A', 'A'.repeat(43692)])
   })
 
+  it('bounds Skill resource paths, manifest metadata and canonical chunks on the wire', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_skill_resources'
+    const selection = { id: 'bundle-example', markdown_digest: 'b'.repeat(64) }
+    const read = { relative_path: 'references/示例.txt', content_digest: 'c'.repeat(64), offset: 0 }
+    const params = {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`, selection,
+    }
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: { ...params, read } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire({ ...frame, params })))).toBe(wire({ ...frame, params }))
+    expectMutationsRejected(wire(frame), ['params', 'selection'], [undefined, { id: 'bundle-example' }])
+    expectMutationsRejected(wire(frame), ['params', 'read', 'relative_path'], [null, '', '../asset.txt', 'a\\b', 'a//b',
+      'C:/file', 'file?.txt', 'refs/.env', 'SKILL.md', 'a/aux.txt', 'foo/secrets.json', 'foo/id_ed25519', 'sign.p12',
+      'a/dir. /b', 'a'.repeat(257), 'a/b/c/d/e/f/g/h/i'])
+    expectMutationsRejected(wire(frame), ['params', 'read', 'offset'], [-1, 1.5, 9 * 1024 * 1024])
+    const file = { relative_path: read.relative_path, content_digest: read.content_digest, byte_size: 4 }
+    const manifest = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64), resources: { kind: 'manifest', files: [file], unavailable_count: 1 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(manifest)))).toBe(wire(manifest))
+    expectMutationsRejected(wire(manifest), ['result', 'resources', 'files'], [[file, file],
+      [file, { ...file, relative_path: read.relative_path.toUpperCase() }], [{ ...file, absolute_path: '/private' }]])
+    expectMutationsRejected(wire(manifest), ['result', 'resources', 'unavailable_count'], [128, -1, '1'])
+    const chunk = { ...manifest, result: { ...manifest.result, resources: {
+      kind: 'chunk', file, offset: 0, bytes_base64url: 'dGFpbA',
+    } } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(chunk)))).toBe(wire(chunk))
+    expectMutationsRejected(wire(chunk), ['result', 'resources', 'bytes_base64url'], [null, '', 'ZA==', 'A', 'dGFpbB', 'A'.repeat(43692)])
+    expectMutationsRejected(wire(chunk), ['result', 'resources', 'offset'], [4, 32_768])
+  })
+
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',
       method: 'profile.extensions', result: { state: 'inventory', kind: 'plugin',

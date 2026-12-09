@@ -369,6 +369,29 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   expect(readFileSync(skillFile, 'utf8')).toBe(example)
   writeFileSync(skillFile, example.replace('Selected skill body.', 'A later revision.'))
   await expect(client.inspectWorkbenchSkillSource(selectedSkill)).rejects.toMatchObject({ code: 'stale' })
+  const bundle = join(skills, 'portable')
+  mkdirSync(bundle, { mode: 0o700 })
+  writeFileSync(join(bundle, 'SKILL.md'), example.replace('name: preview', 'name: portable'), { mode: 0o600 })
+  writeFileSync(join(bundle, 'reference.txt'), 'fixture resource', { mode: 0o600 })
+  writeFileSync(join(bundle, '.env'), 'device only', { mode: 0o600 })
+  const list = (await client.inspectWorkbenchSkillSource(input)).skill_source
+  if (list.kind !== 'list') throw Error('missing local Skill list')
+  const picked = list.entries.find(item => item.id === 'bundle-portable')
+  if (!picked) throw Error('missing portable local Skill')
+  const resourceInput = { ...input, selection: { id: picked.id, markdown_digest: picked.markdown_digest } }
+  const { resources } = await client.inspectWorkbenchSkillResources(resourceInput)
+  expect(resources).toMatchObject({ kind: 'manifest', files: [{ relative_path: 'reference.txt', byte_size: 16 }], unavailable_count: 1 })
+  if (resources.kind !== 'manifest') throw Error('missing Skill resource manifest')
+  const [file] = resources.files
+  if (!file) throw Error('missing portable resource')
+  const resourceRead = { ...resourceInput, read: { relative_path: file.relative_path, content_digest: file.content_digest, offset: 0 } }
+  await expect(client.inspectWorkbenchSkillResources(resourceRead)).resolves.toMatchObject({ resources: {
+    kind: 'chunk', file, offset: 0, bytes_base64url: Buffer.from('fixture resource').toString('base64url'),
+  } })
+  await expect(client.inspectWorkbenchSkillResources({ ...resourceRead, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  writeFileSync(join(bundle, 'reference.txt'), 'resource at a later revision')
+  await expect(client.inspectWorkbenchSkillResources(resourceRead)).rejects.toMatchObject({ code: 'stale' })
   expect(workerStarts).toBe(startsBeforeRead)
   const empty = await client.inspectWorkbenchSessionSource(input)
   await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(empty)

@@ -5,6 +5,8 @@ import { parseSkillFile } from '#hub-skills'
 import {
   workbenchSkillLocation, WORKBENCH_SKILL_MAX_ENTRIES, WORKBENCH_SKILL_MAX_MARKDOWN_BYTES,
   type HostControlSha256, type WorkbenchSkillEntry, type WorkbenchSkillSelection, type WorkbenchSkillSource,
+  workbenchSkillResourcePath, WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES, WORKBENCH_SKILL_RESOURCE_MAX_BYTES,
+  WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES, type WorkbenchSkillResource, type WorkbenchSkillResourceRead, type WorkbenchSkillResources,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import { checkedBytes } from './bundled-plugin-recovery.ts'
 import { HostAuthorityError } from './types.ts'
@@ -115,4 +117,114 @@ export async function readWorkbenchSkillSource(
   }
   signal.throwIfAborted()
   return result
+}
+
+const MAX_RESOURCE_TOTAL_BYTES = 64 * 1024 * 1024
+const noResources: WorkbenchSkillResources = { kind: 'manifest', files: [], unavailable_count: 0 }
+
+function resourceDescriptor(relativePath: string, bytes: Buffer): WorkbenchSkillResource {
+  return { relative_path: relativePath, content_digest: createHash('sha256').update(bytes).digest('hex') as HostControlSha256,
+    byte_size: bytes.length }
+}
+
+async function skillResourceManifest(root: string, uid: number, signal: AbortSignal): Promise<WorkbenchSkillResources> {
+  const files: WorkbenchSkillResource[] = [], seen = new Set<string>()
+  let entries = 0, bytes = 0, unavailableCount = 0
+  const visit = async (directory: string, relative: string): Promise<void> => {
+    const stamp = await ownedDirectory(directory, uid)
+    if (await realpath(directory) !== directory) throw new HostAuthorityError('unavailable')
+    for await (const item of await opendir(directory)) {
+      signal.throwIfAborted()
+      if (!relative && item.name === 'SKILL.md') continue
+      if (++entries > WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES) throw new HostAuthorityError('unavailable')
+      const path = relative ? `${relative}/${item.name}` : item.name
+      if (!workbenchSkillResourcePath(path) || (!item.isFile() && !item.isDirectory())) { unavailableCount++; continue }
+      const key = path.normalize('NFC').toLowerCase()
+      if (seen.has(key)) throw new HostAuthorityError('unavailable')
+      seen.add(key)
+      const absolute = join(directory, item.name)
+      if (item.isDirectory()) { await visit(absolute, path); continue }
+      let contents: Buffer
+      try { contents = await checkedBytes(absolute, uid, WORKBENCH_SKILL_RESOURCE_MAX_BYTES) } catch (error) {
+        if (!unavailableEntry(error)) throw error
+        unavailableCount++
+        continue
+      }
+      bytes += contents.length
+      if (bytes > MAX_RESOURCE_TOTAL_BYTES) throw new HostAuthorityError('unavailable')
+      files.push(resourceDescriptor(path, contents))
+    }
+    if (await ownedDirectory(directory, uid) !== stamp) throw new HostAuthorityError('stale')
+  }
+  await visit(root, '')
+  files.sort((left, right) => Number(left.relative_path > right.relative_path) - Number(left.relative_path < right.relative_path))
+  return { kind: 'manifest', files, unavailable_count: unavailableCount }
+}
+
+async function skillResourceChunk(
+  root: string, uid: number, read: WorkbenchSkillResourceRead, signal: AbortSignal,
+): Promise<WorkbenchSkillResources> {
+  if (!workbenchSkillResourcePath(read.relative_path) || !Number.isSafeInteger(read.offset) || read.offset < 0) {
+    throw new HostAuthorityError('invalid_input')
+  }
+  const parts = read.relative_path.split('/')
+  const parents = [root]
+  let directory = root
+  for (const segment of parts.slice(0, -1)) {
+    directory = join(directory, segment)
+    parents.push(directory)
+  }
+  try {
+    const stamps: string[] = []
+    for (const parent of parents) {
+      stamps.push(await ownedDirectory(parent, uid))
+      if (await realpath(parent) !== parent) throw new HostAuthorityError('unavailable')
+    }
+    signal.throwIfAborted()
+    const bytes = await checkedBytes(join(root, ...parts), uid, WORKBENCH_SKILL_RESOURCE_MAX_BYTES)
+    const file = resourceDescriptor(read.relative_path, bytes)
+    if (file.content_digest !== read.content_digest) throw new HostAuthorityError('stale')
+    if (read.offset >= Math.max(file.byte_size, 1)) throw new HostAuthorityError('invalid_input')
+    for (const [index, parent] of parents.entries()) {
+      if (await ownedDirectory(parent, uid) !== stamps[index]) throw new HostAuthorityError('stale')
+    }
+    signal.throwIfAborted()
+    return { kind: 'chunk', file, offset: read.offset,
+      bytes_base64url: bytes.subarray(read.offset, read.offset + WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES).toString('base64url') }
+  } catch (error) {
+    if (unavailableEntry(error)) throw new HostAuthorityError('stale')
+    throw error
+  }
+}
+
+/**
+ * Inspect portable resources or read one range from the exact digest reported in a preview.
+ * @param profileRoot Profile selected by the authorized Host.
+ * @param uid Required owner of directories and files used.
+ * @param signal Read lifetime.
+ * @param selection Previewed Skill and its current Markdown digest.
+ * @param read Optional relative file, its previewed content digest and requested byte offset.
+ * @returns Resource metadata or one bounded range. No asset is installed or published.
+ */
+export async function readWorkbenchSkillResources(
+  profileRoot: string, uid: number, signal: AbortSignal, selection: WorkbenchSkillSelection, read?: WorkbenchSkillResourceRead,
+): Promise<WorkbenchSkillResources> {
+  const location = workbenchSkillLocation(selection.id)
+  if (!location) throw new HostAuthorityError('invalid_input')
+  signal.throwIfAborted()
+  const profileStamp = await ownedDirectory(profileRoot, uid)
+  await readWorkbenchSkillSource(profileRoot, uid, signal, selection)
+  if (!location.bundled) {
+    if (read) throw new HostAuthorityError('invalid_input')
+    return noResources
+  }
+  const root = join(await realpath(profileRoot), 'skills')
+  const rootStamp = await ownedDirectory(root, uid)
+  const directory = join(root, location.name)
+  const resources = read ? await skillResourceChunk(directory, uid, read, signal) : await skillResourceManifest(directory, uid, signal)
+  await readWorkbenchSkillSource(profileRoot, uid, signal, selection)
+  if (await ownedDirectory(profileRoot, uid) !== profileStamp || await ownedDirectory(root, uid) !== rootStamp) {
+    throw new HostAuthorityError('stale')
+  }
+  return resources
 }
