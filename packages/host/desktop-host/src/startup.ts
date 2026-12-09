@@ -58,6 +58,7 @@ import { DesktopHost } from './desktop-host.ts'
 import { readWorkbenchBotSessions } from './workbench-bot-session-source.ts'
 import { readWorkbenchPortableSettings } from './workbench-portable-settings-source.ts'
 import { readWorkbenchPluginState } from './workbench-plugin-state-source.ts'
+import { readWorkbenchSkillSource } from './workbench-skill-source.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { CurrentMigrationExportService } from './current-migration-export.ts'
@@ -1133,6 +1134,14 @@ export async function startDesktopHostApplication(
           scope.targetProfileId, scope.targetBindingVersion, pluginState,
         ])).digest('hex') as HostControlSha256
         return { source_fingerprint: fingerprint, plugin_state: pluginState }
+      },
+      workbenchSkillSource: async (scope, signal, selection) => {
+        const source = await readWorkbenchSkillSource(profileDirectory(scope.sourceProfileId), uid, signal, selection)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-skill-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, source.kind === 'list' ? source : source.entry,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, skill_source: source }
       },
       modelClaimRecovery: {
         pendingReceipts: (input: Parameters<LegacyClaimCoordinator['pendingReceipts']>[0]) =>

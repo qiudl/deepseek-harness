@@ -291,6 +291,7 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await expect(client.inspectWorkbenchSkillSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await client.ensureSlarkAccountProfile(slarkAccount)
   const target = new FileOwnerJsonlMigrationGenerationTarget(
     join(root, 'profiles', local.profileId, 'persistence'), process.getuid!(), config.schemaGeneration,
@@ -349,6 +350,25 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   expect(enabledPlugins.source_fingerprint).not.toBe(disabledPlugins.source_fingerprint)
   await expect(client.inspectWorkbenchPluginState({ ...input, authorityBindingVersion: 2 }))
     .rejects.toMatchObject({ code: 'unauthorized' })
+  const skills = join(root, 'profiles', local.profileId, 'skills')
+  mkdirSync(skills, { recursive: true, mode: 0o700 })
+  const example = '---\nname: preview\ndescription: Local example\n---\nSelected skill body.\n'
+  const skillFile = join(skills, 'preview.md')
+  writeFileSync(skillFile, example, { mode: 0o600 })
+  const skill = (await client.inspectWorkbenchSkillSource(input)).skill_source
+  if (skill.kind !== 'list') throw Error('missing Skill preview')
+  const [previewed] = skill.entries
+  if (!previewed) throw Error('missing local Skill')
+  const { id, markdown_digest } = previewed
+  expect(id).toBe('flat-preview')
+  expect(markdown_digest).toBe(createHash('sha256').update(example).digest('hex'))
+  const selectedSkill = { ...input, selection: { id, markdown_digest } }
+  await expect(client.inspectWorkbenchSkillSource(selectedSkill)).resolves.toMatchObject({ skill_source: {
+    kind: 'markdown', entry: previewed, markdown_base64url: Buffer.from(example).toString('base64url'),
+  } })
+  expect(readFileSync(skillFile, 'utf8')).toBe(example)
+  writeFileSync(skillFile, example.replace('Selected skill body.', 'A later revision.'))
+  await expect(client.inspectWorkbenchSkillSource(selectedSkill)).rejects.toMatchObject({ code: 'stale' })
   expect(workerStarts).toBe(startsBeforeRead)
   const empty = await client.inspectWorkbenchSessionSource(input)
   await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(empty)

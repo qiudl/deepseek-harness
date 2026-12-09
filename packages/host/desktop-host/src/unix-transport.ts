@@ -210,6 +210,9 @@ import type {
   ProfileWorkbenchPortableSettingsResult,
   ProfileWorkbenchPluginStateRequest,
   ProfileWorkbenchPluginStateResult,
+  ProfileWorkbenchSkillSourceRequest,
+  ProfileWorkbenchSkillSourceResult,
+  WorkbenchSkillSelection,
   ProfileRecoveryInspectRequest,
   ProfileRecoverOfflineAccountRequest,
   ProfileOpenOfflineAccountRequest,
@@ -652,6 +655,11 @@ export interface UnixHostServerOptions {
     scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
     signal: AbortSignal,
   ) => Promise<ProfileWorkbenchPluginStateResult['result']>
+  readonly workbenchSkillSource?: (
+    scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
+    signal: AbortSignal,
+    selection?: WorkbenchSkillSelection,
+  ) => Promise<ProfileWorkbenchSkillSourceResult['result']>
   /** Existing-only inspection: must not provision directories, owner state, workers or bindings. */
   readonly recoveryMaterialsPersistenceGeneration?: (profileId: string, signal: AbortSignal) => number | Promise<number>
   readonly profilePersistenceGeneration: (profileId: string) => number | Promise<number>
@@ -775,7 +783,7 @@ export type HostControlAuthorityOptions = Pick<
   UnixHostServerOptions,
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
-    | 'workbenchSessionSource' | 'workbenchPortableSettings' | 'workbenchPluginState'
+    | 'workbenchSessionSource' | 'workbenchPortableSettings' | 'workbenchPluginState' | 'workbenchSkillSource'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
     | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
@@ -1782,15 +1790,17 @@ export class HostControlAuthority {
             ),
           })
         } else if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings'
-          || frame.method === 'profile.workbench_plugin_state') {
+          || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source') {
           const readSources = {
             'profile.workbench_session_source': this.options.workbenchSessionSource,
             'profile.workbench_portable_settings': this.options.workbenchPortableSettings,
             'profile.workbench_plugin_state': this.options.workbenchPluginState,
+            'profile.workbench_skill_source': this.options.workbenchSkillSource,
           }
           const readSource = readSources[frame.method]
           if (!readSource) throw new HostAuthorityError('upgrade_required')
           const params = frame.params
+          const selection = frame.method === 'profile.workbench_skill_source' ? frame.params.selection : undefined
           const selector = verifyProfileSelector(this.options.identity, params.source_profile_selector)
           const lifetime = params.expires_at - clock()
           if (lifetime <= 0) throw new HostAuthorityError('stale')
@@ -1805,7 +1815,7 @@ export class HostControlAuthority {
             }, AbortSignal.any([context.signal, deadline]), async (scope, owned) => readSource({
               ...scope, sourceBindingGeneration: selector.binding_generation,
               targetBindingVersion: params.authority_binding_version,
-            }, owned))
+            }, owned, selection))
             if (clock() >= params.expires_at) throw new HostAuthorityError('stale')
             if (frame.method === 'profile.workbench_session_source' && typeof preview === 'string') {
               channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
@@ -1813,6 +1823,8 @@ export class HostControlAuthority {
             } else if (frame.method === 'profile.workbench_portable_settings' && typeof preview !== 'string' && 'settings' in preview) {
               channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
             } else if (frame.method === 'profile.workbench_plugin_state' && typeof preview !== 'string' && 'plugin_state' in preview) {
+              channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
+            } else if (frame.method === 'profile.workbench_skill_source' && typeof preview !== 'string' && 'skill_source' in preview) {
               channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
             } else {
               throw new HostAuthorityError('unavailable')
@@ -3484,6 +3496,7 @@ export class HostControlAuthority {
           ...(this.options.workbenchSessionSource ? ['profile.workbench_session_source'] : []),
           ...(this.options.workbenchPortableSettings ? ['profile.workbench_portable_settings'] : []),
           ...(this.options.workbenchPluginState ? ['profile.workbench_plugin_state'] : []),
+          ...(this.options.workbenchSkillSource ? ['profile.workbench_skill_source'] : []),
           ...(migrationExport ? [
             'migration.export_snapshot.inventory', 'migration.export_snapshot.begin', 'migration.export_snapshot.read',
           ] : []),
@@ -3977,6 +3990,36 @@ export class UnixHostClient {
     }
     const frame = await this.call(request, input.signal)
     if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
+    return frame.result
+  }
+
+  /**
+   * Inspect Profile-local Skills, optionally reading one previewed Markdown revision.
+   * @param input Signed source selector, verified Account binding, optional selection and cancellation.
+   * @returns Scoped fingerprint and a metadata preview or the selected local document.
+   */
+  async inspectWorkbenchSkillSource(input: AccountBindingInput & {
+    readonly sourceProfileSelector: string
+    readonly selection?: WorkbenchSkillSelection
+    readonly signal?: AbortSignal
+  }): Promise<ProfileWorkbenchSkillSourceResult['result']> {
+    if (!this.inspection.capabilities.includes('profile.workbench_skill_source' as HostControlCapability)) {
+      throw new HostAuthorityError('upgrade_required')
+    }
+    const request: ProfileWorkbenchSkillSourceRequest = {
+      version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_skill_source',
+      params: { ...this.accountBindingParams(input), source_profile_selector: input.sourceProfileSelector,
+        ...(input.selection === undefined ? {} : { selection: input.selection }) },
+    }
+    const frame = await this.call(request, input.signal)
+    if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
+    const source = frame.result.skill_source
+    if (input.selection === undefined ? source.kind !== 'list'
+      : source.kind !== 'markdown' || source.entry.id !== input.selection.id
+        || source.entry.markdown_digest !== input.selection.markdown_digest
+        || createHash('sha256').update(Buffer.from(source.markdown_base64url, 'base64url')).digest('hex') !== input.selection.markdown_digest) {
+      throw new HostAuthorityError('unavailable')
+    }
     return frame.result
   }
 
@@ -7187,6 +7230,7 @@ export class UnixHostClient {
       | ProfileModelClaimRetryRequest
       | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
       | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
+      | ProfileWorkbenchSkillSourceRequest
       | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest
       | ProfileOpenRequest | ProfileOpenLocalRequest | ProfileSkillHubBindingRequest
       | ProfileSkillHubBotMessageActorRequest

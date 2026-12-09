@@ -125,6 +125,7 @@ it('keeps older Host connections available without sending an unsupported Workbe
   await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'upgrade_required' })
   await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'upgrade_required' })
   await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'upgrade_required' })
+  await expect(client.inspectWorkbenchSkillSource(input)).rejects.toMatchObject({ code: 'upgrade_required' })
   expect(respond).not.toHaveBeenCalled()
   expect(client.isConnected()).toBe(true)
 })

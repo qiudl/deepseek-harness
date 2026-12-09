@@ -99,6 +99,33 @@ describe('Host control protocol golden vectors', () => {
       [{ ...bot, version: '^0.3.8' }], [{ ...bot, source: 'file:/local/secret' }], [{ ...bot, enabled: 'false' }]])
   })
 
+  it('keeps Workbench Skill lists metadata-only and binds a bounded Markdown read to the previewed digest', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_skill_source'
+    const selection = { id: 'flat-example', markdown_digest: 'b'.repeat(64) }
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`, selection,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'selection', 'id'], [null, 'flat-../path', 'flat-', `flat-${'a'.repeat(65)}`, 'a'.repeat(72)])
+    expectMutationsRejected(wire(frame), ['params', 'selection', 'markdown_digest'], [undefined, 'old-revision'])
+    const entry = { ...selection, model_invocable: true, user_invocable: true, has_resources: false }
+    const list = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64), skill_source: { kind: 'list', entries: [entry], unavailable_count: 0 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(list)))).toBe(wire(list))
+    expectMutationsRejected(wire(list), ['result', 'skill_source', 'entries'], [[entry, entry], [{ ...entry, path: '/private' }]])
+    expectMutationsRejected(wire(list), ['result', 'skill_source', 'unavailable_count'], [128, -1, '1'])
+    const markdown = { ...list, result: { ...list.result, skill_source: {
+      kind: 'markdown', entry, markdown_base64url: Buffer.from('Markdown').toString('base64url'),
+    } } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(markdown)))).toBe(wire(markdown))
+    expectMutationsRejected(wire(markdown), ['result', 'skill_source', 'markdown_base64url'], [null, '', 'ZA==', 'A', 'A'.repeat(43692)])
+  })
+
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',
       method: 'profile.extensions', result: { state: 'inventory', kind: 'plugin',

@@ -273,6 +273,23 @@ export type ProfileWorkbenchPluginStateResult = Omit<ProfileWorkbenchSessionSour
   }
 }
 
+/** Inspect only the local Skill source bound to the same Workbench Account connection. */
+export type ProfileWorkbenchSkillSourceRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_skill_source'
+  readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
+    readonly selection?: import('./workbench-skill-source.js').WorkbenchSkillSelection
+  }
+}
+
+/** Local Skill preview or one exact Markdown revision and its scoped fingerprint. */
+export type ProfileWorkbenchSkillSourceResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_skill_source'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly skill_source: import('./workbench-skill-source.js').WorkbenchSkillSource
+  }
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2690,6 +2707,8 @@ export type HostControlFrame =
   | ProfileWorkbenchPortableSettingsResult
   | ProfileWorkbenchPluginStateRequest
   | ProfileWorkbenchPluginStateResult
+  | ProfileWorkbenchSkillSourceRequest
+  | ProfileWorkbenchSkillSourceResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest
