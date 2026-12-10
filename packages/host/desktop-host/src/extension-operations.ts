@@ -3,6 +3,7 @@ import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, open
 import { join } from 'node:path'
 import { validPluginPackageRecovery, type PluginPackageRecovery } from './plugin-package-recovery.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
+import type { HostDiagnostics } from './host-diagnostics.ts'
 
 export type ExtensionKind = 'plugin' | 'mcp' | 'skill'
 /** Bounded source of the default-preset winner after removing a local Skill. */
@@ -100,6 +101,21 @@ const kinds = ['plugin', 'mcp', 'skill']
 function uuid(value: unknown): string {
   if (typeof value !== 'string' || !UUID.test(value)) throw new Error('invalid_input')
   return value
+}
+const EXTENSION_FAILURE_REASONS = new Set([
+  'invalid_checkpoint', 'invalid_recovery', 'invalid_package_intent', 'invalid_input', 'unauthorized', 'stale', 'busy',
+  'upgrade_required', 'expired', 'missing_receipt', 'revision_conflict', 'plugin_scope_changed', 'plugin_target_changed',
+  'plugin_bundle_missing', 'plugin_version_mismatch', 'plugin_state_changed', 'plugin_update_requires_enabled',
+  'plugin_not_managed_dependency', 'plugin_entry_conflict', 'plugin_already_installed', 'plugin_removal_unconfirmed',
+  'plugin_toggle_unsupported', 'unsafe_plugin_state', 'unsafe_profile', 'invalid_profile_manifest', 'invalid_plugin_policy',
+  'bundled_plugin_unavailable', 'profile_upgrade_policy_unavailable', 'profile_upgrade_source_unsupported',
+  'profile_upgrade_recovery_required', 'invalid_runtime_response', 'runtime_response_too_large',
+])
+function extensionFailureReason(error: unknown): string {
+  if (error instanceof Error && EXTENSION_FAILURE_REASONS.has(error.message)) return error.message
+  if (error instanceof Error && error.name === 'AbortError') return 'aborted'
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
+  return 'executor_failed'
 }
 /** @param input Durable metadata decoded from private storage. @returns Nothing; rejects invalid receipt fields. */
 export function validateExtensionReceipt(input: unknown): asserts input is ExtensionReceipt {
@@ -233,6 +249,7 @@ export class ProfileExtensionOperations {
     private readonly store: ExtensionReceiptStore,
     private readonly executor: ExtensionExecutor,
     private readonly clock: { now(): number },
+    private readonly diagnostics?: HostDiagnostics,
   ) {}
 
   /**
@@ -450,7 +467,10 @@ export class ProfileExtensionOperations {
         : await this.executor.execute(plan.profileId, plan.payload, context)
       state = result.state; skillSource = result.skillSource
       if (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)) state = 'unknown'
-    } catch { state = 'unknown' }
+    } catch (error) {
+      this.diagnostics?.record({ event: 'control-session', method: 'profile.extensions', reason: extensionFailureReason(error) })
+      state = 'unknown'
+    }
     finish(state, state === 'unknown' ? 'executor_failed' : undefined)
   }
   private restoredBy(receipt: ExtensionReceipt): string | undefined {
