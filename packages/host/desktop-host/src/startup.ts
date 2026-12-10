@@ -649,12 +649,8 @@ export async function startDesktopHostApplication(
       await verify(); context.guard(); context.signal.throwIfAborted()
       return digest
     }
-    const privateTwinBot = config.enablePrivateTwin === true ? bundledCatalog?.get('ds-bot', '0.3.8-slark.1.3') : undefined
     const pluginExecutor = pnpmEntrypointPath === undefined ? undefined : new ProfilePluginExecutor({
       uid,
-      ...(privateTwinBot && { freshOnlyBundledBot: {
-        version: privateTwinBot.version, dependency: bundledDependencySpec(privateTwinBot.sha256),
-      } }),
       inspectScripts: (packageName, spec) => inspectPluginScripts({ packageName, spec }),
       togglePlan: (profileId, packageName, enabled, patch) => {
         requiredProfile(registry, profileId)

@@ -30,43 +30,6 @@ function fixture(acknowledged = true) {
 }
 const payload = JSON.stringify({ packageName: 'fixture', spec: 'fixture@1.0.0' })
 
-it('reserves the personal twin Bot for an empty Home and preserves legacy updates', async () => {
-  const f = fixture()
-  const version = '0.3.8-slark.1.3'
-  const dependency = `file:.bundled-plugins/${'a'.repeat(64)}.tgz`
-  const install = vi.fn(async () => {})
-  const executor = new ProfilePluginExecutor({
-    resolve: () => f.root, uid: process.getuid!(), install, acknowledge: async () => {},
-    freshOnlyBundledBot: { version, dependency },
-    bundledPlugin: () => ({ entryIds: ['bot'], dependency }),
-    composedEntryIds: () => new Set(),
-    togglePlan: () => ({ patch: '', previousExpected: [], previousDisabled: [], expected: [], disabled: [] }),
-    acknowledgeToggle: async () => {},
-  })
-  const personal = { packageName: 'ds-bot', spec: `bundled:ds-bot@${version}` }
-  const validate = (value: object) => executor.validate(f.authority(), 'plugin', JSON.stringify(value))
-  const installed = (versionOrDependency: string) => writeFileSync(f.manifest, JSON.stringify({
-    dependencies: { 'ds-bot': versionOrDependency }, dsh: { profile: { bundles: ['ds-bot'] } },
-  }))
-  expect(() => validate(personal)).not.toThrow()
-  installed('0.2.23')
-  expect(() => validate({ action: 'update', ...personal, spec: 'bundled:ds-bot@0.2.23' })).not.toThrow()
-  expect(() => validate({ action: 'update', ...personal })).toThrow('upgrade_required')
-  installed(dependency)
-  expect(() => validate({ action: 'update', ...personal, spec: 'ds-bot@0.2.23' })).toThrow('upgrade_required')
-
-  writeFileSync(f.manifest, '{}')
-  const home = join(f.root, 'bot')
-  mkdirSync(home, { mode: 0o700 })
-  expect(() => validate(personal)).not.toThrow()
-  writeFileSync(join(home, 'state.json'), 'previous Bot data')
-  await expect(executor.execute(f.authority(), JSON.stringify(personal), {
-    kind: 'plugin', signal: new AbortController().signal, guard() {},
-  })).rejects.toThrow('upgrade_required')
-  expect(install).not.toHaveBeenCalled()
-  expect(readFileSync(join(home, 'state.json'), 'utf8')).toBe('previous Bot data')
-})
-
 it.each(['restored archive', 'target archive', 'mismatched archive', 'unverified target', 'corrupt restoration',
   'missing after swap', 'missing no verifier', 'missing wrong dependency'])
 ('recovers an interrupted bundled update with %s', async (mode) => {

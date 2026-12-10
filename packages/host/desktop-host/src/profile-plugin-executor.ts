@@ -7,7 +7,7 @@ import {
   type WindowsExtensionFiles,
 } from './windows-extension-files.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fsyncSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { ExtensionExecutor, ExtensionKind, ExtensionReceipt, PluginToggleRecovery } from './extension-operations.ts'
 import { removePluginToggleOverrides, type PluginTogglePlan } from './plugin-toggle-plan.ts'
@@ -28,8 +28,6 @@ interface BundledPluginIdentity { readonly entryIds: readonly string[]; readonly
 interface ProfilePluginExecutorOptions {
   resolve(profileId: string): string
   uid: number
-  /** The signed personal twin pilot can install this Bot into an empty Home only. */
-  freshOnlyBundledBot?: Readonly<{ version: string; dependency: string }>
   /** Windows ACL channel replacing every uid/mode check; required on win32, absent elsewhere. */
   windows?: WindowsExtensionFiles
   togglePlan?(this: void, profileId: string, packageName: string, enabled: boolean, patch: string): PluginTogglePlan
@@ -123,7 +121,6 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
   validate(profileId: string, kind: ExtensionKind, payload: string): void {
     if (kind !== 'plugin') throw Error('upgrade_required')
     const parsed = input(payload); const manifest = this.manifest(profileId)
-    this.validateFreshOnlyBot(profileId, parsed, manifest)
     if ('action' in parsed) {
       if (!manifest.dependencies || !Object.hasOwn(record(manifest.dependencies), parsed.packageName)) throw Error('plugin_not_managed_dependency')
       const bundles = record(record(manifest.dsh).profile).bundles
@@ -155,22 +152,6 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
       }
     }
     this.validateBundled(profileId, parsed.spec)
-  }
-  private validateFreshOnlyBot(profileId: string, parsed: ReturnType<typeof input>, manifest: Record<string, unknown>): void {
-    const pilot = this.options.freshOnlyBundledBot
-    if (!pilot || parsed.packageName !== 'ds-bot' || !('spec' in parsed)) return
-    const selected = parsed.spec === `bundled:ds-bot@${pilot.version}`
-    if ('action' in parsed) {
-      const dependency = manifest.dependencies && record(manifest.dependencies)['ds-bot']
-      if (selected || dependency === pilot.dependency) throw Error('upgrade_required')
-      return
-    }
-    if (!selected) return
-    const home = join(this.root(profileId), 'bot')
-    const info = lstatSync(home, { throwIfNoEntry: false })
-    if (info && (!info.isDirectory() || info.uid !== this.options.uid || (info.mode & 0o022) !== 0 || readdirSync(home).length)) {
-      throw Error('upgrade_required')
-    }
   }
   private validateBundled(profileId: string, spec: string): void {
     const bundled = parseBundledPluginSpec(spec)
