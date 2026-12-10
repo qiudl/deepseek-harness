@@ -119,3 +119,19 @@ it('checks that a Workbench Worker acknowledges the same Session, preset and com
     expect(() => parsePrivateTwinWorkerReply(read, { snapshot: frame })).toThrow('invalid_private_twin_worker_frame')
   }
 })
+
+it('transports only bounded Slark read invocations and replies through the claimed ticket', () => {
+  const optedIn = { operation: 'claim', slarkRead: true } as const
+  const request = { ...source, operation: 'slark-read', name: 'thread.messages.list',
+    arguments: { channel_id: 'channel', thread_id: 'thread' } }
+  const result = { state: 'slark-read-result', result: { items: [] } }
+  expect(parsePrivateTwinWorkerCommand(optedIn)).toEqual(optedIn)
+  expect(parsePrivateTwinWorkerReply(optedIn, { request })).toEqual({ request })
+  expect(() => parsePrivateTwinWorkerReply(claim, { request })).toThrow()
+  expect(parsePrivateTwinWorkerResult(result)).toEqual(result)
+  for (const invalid of [{ ...request, name: 'messages.send' },
+    { ...request, arguments: { channel_id: 'a'.repeat(4096) } }, { ...request, actor: 'other' }]) {
+    expect(() => parsePrivateTwinWorkerReply(optedIn, { request: invalid })).toThrow()
+  }
+  expect(() => parsePrivateTwinWorkerResult({ ...result, result: { content: '字'.repeat(65_536) } })).toThrow()
+})

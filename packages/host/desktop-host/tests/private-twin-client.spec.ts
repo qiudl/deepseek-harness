@@ -229,3 +229,21 @@ it('completes Workbench session controls and chunked execution finishes on every
   expect(finishCall).toBeGreaterThan(1)
   await expect(channel.releaseExecution(receipt, signal)).resolves.toBeUndefined()
 })
+
+it('claims a Slark read only with an explicitly negotiated parent', async () => {
+  const slark = { operation: 'slark-read', ticket, botId: 'bot', sessionId: 'session',
+    callId: 'call', rootCallId: 'call', sourceMessageId: 'user',
+    name: 'channels.list', arguments: { project_id: 'project' } }
+  const bytes = Buffer.from(JSON.stringify(slark))
+  const overrides = {
+    claim: { ...claimed, total_bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') },
+    read: { ...chunk, bytes: bytes.toString('base64url') },
+  }
+  const legacy = fixture(overrides)
+  await expect(legacy.channel.claim(legacy.signal)).rejects.toThrow('invalid_private_twin_worker_frame')
+  const f = fixture(overrides)
+  await expect(f.channel.claimSlarkRead(f.signal)).resolves.toEqual({ request: slark })
+  expect(f.call).toHaveBeenCalledWith({ operation: 'claim', slarkRead: true }, f.signal)
+  await expect(f.channel.finish(ticket, { state: 'slark-read-result', result: { items: [] } }, f.signal))
+    .resolves.toEqual({ completed: true })
+})
