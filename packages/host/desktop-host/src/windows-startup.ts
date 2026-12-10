@@ -781,8 +781,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
           kinds: plugin ? ['plugin', 'mcp'] as const : ['mcp'] as const,
           ...(plugin ? { pluginRemove: true, pluginUpdate: true, pluginToggle: true } : {}),
           mcpRemove: true, mcpUpdate: true,
-          inventory: (profileId: string, kind: HostExtensionKind, signal?: AbortSignal) =>
-            extensionExecutor.inventory(profileId, kind, signal),
+          inventory: (profileId: string, kind: HostExtensionKind, signal?: AbortSignal, versions?: boolean) =>
+            extensionExecutor.inventory(profileId, kind, signal, versions),
         } } : {}),
         profilePersistenceGeneration: () => 1,
         now: () => clock.now(),
