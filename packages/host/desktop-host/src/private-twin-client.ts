@@ -22,6 +22,8 @@ export interface PrivateTwinControlChannel {
   finishExecution(receipt: string, ticket: string, result: Record<string, unknown>, signal: AbortSignal): Promise<void>
   releaseExecution(receipt: string, signal: AbortSignal): Promise<void>
   claim(signal: AbortSignal): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
+  /** Claim only through a Worker that understands the Slark read request and result frames. */
+  claimSlarkRead(signal: AbortSignal): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
   check(ticket: string, signal: AbortSignal): Promise<{ readonly current: true }>
   finish(ticket: string, result: PrivateTwinWorkerResult, signal: AbortSignal): Promise<{ readonly completed: true }>
 }
@@ -80,6 +82,19 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     }
   }
 
+  async function claim(signal: AbortSignal, command: Extract<HostPrivateTwinCommand, { operation: 'claim' }>) {
+    if (claimed !== undefined) return stale()
+    const header = await send(command, signal)
+    if (header.state === 'idle') return { request: null }
+    if (header.state !== 'claimed' || header.profile_id !== profileId) return stale()
+    const { ticket } = header
+    const request = await read(header, 'read', signal)
+    const worker = parsePrivateTwinWorkerReply(command, { request })
+    if (worker.request?.ticket !== ticket) return stale()
+    claimed = ticket
+    return { request: worker.request }
+  }
+
   return Object.freeze({
     profileId,
     assertCurrent: () => { input.assertCurrent() },
@@ -114,18 +129,8 @@ export function createPrivateTwinControlChannel(input: Readonly<{
       if (reply.state !== 'execution-session-snapshot') return null
       return parsePrivateTwinWorkerReply(command, { snapshot: await read(reply, 'execution-session-read', signal) }).snapshot
     },
-    async claim(signal: AbortSignal) {
-      if (claimed !== undefined) return stale()
-      const header = await send({ operation: 'claim' }, signal)
-      if (header.state === 'idle') return { request: null }
-      if (header.state !== 'claimed' || header.profile_id !== profileId) return stale()
-      const { ticket } = header
-      const request = await read(header, 'read', signal)
-      const worker = parsePrivateTwinWorkerReply({ operation: 'claim' }, { request })
-      if (worker.request?.ticket !== ticket) return stale()
-      claimed = ticket
-      return { request: worker.request }
-    },
+    claim: (signal: AbortSignal) => claim(signal, { operation: 'claim' }),
+    claimSlarkRead: (signal: AbortSignal) => claim(signal, { operation: 'claim', slarkRead: true }),
     async check(ticket: string, signal: AbortSignal) {
       if (claimed !== ticket) return stale()
       const result = await send({ operation: 'check', ticket }, signal)

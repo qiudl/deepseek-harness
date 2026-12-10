@@ -71,6 +71,11 @@ describe('profile worker child process', () => {
         const bytes = []
         for await (const chunk of req) bytes.push(chunk)
         const value = JSON.parse(Buffer.concat(bytes).toString())
+        if (value.operation === 'claim' && Object.keys(value).length !== 1) return res.writeHead(400).end()
+        if (value.operation === 'claim' && req.headers['x-dsh-slark-read'] === '1')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
+            operation: 'slark-read', ticket: ${JSON.stringify(ticket)}, botId: 'bot', sessionId: 'part',
+            sourceMessageId: 'user', callId: 'call', rootCallId: 'call', name: 'channels.list', arguments: { project_id: 'project' } } }))
         if (value.operation === 'execution-session-prepare')
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
             sessionId: value.receipt, presetId: 'private-workbench-turn' }))
@@ -128,6 +133,9 @@ describe('profile worker child process', () => {
       method: 'POST', body: '{"operation":"claim"}',
     })).resolves.toMatchObject({ status: 403 })
     await expect(call({ operation: 'claim' }, signal)).resolves.toMatchObject({ request: { ticket, receipt: ticket } })
+    await expect(call({ operation: 'claim', slarkRead: true }, signal)).resolves.toMatchObject({
+      request: { operation: 'slark-read', ticket, name: 'channels.list', arguments: { project_id: 'project' } },
+    })
     await expect(call({ operation: 'check', ticket }, signal)).resolves.toEqual({ current: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: '"'.repeat(131072) } }, signal))
       .resolves.toEqual({ completed: true })
