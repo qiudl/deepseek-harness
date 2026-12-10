@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { ProfileExtensionOperations, type ExtensionReceipt } from '../src/extension-operations.ts'
 import { WindowsExtensionReceipts } from '../src/windows-extension-receipts.ts'
+import { HostAuthorityError } from '../src/types.ts'
 import type { WindowsHostPrivatePathEvidence, WindowsHostRegistrationFileBindings } from '../src/windows-host-registration.ts'
 
 const root = String.raw`C:\Users\alice\AppData\Local\Slark\DSH\control`
@@ -170,6 +171,8 @@ it('records only stable extension failure codes and never carrier text', async (
   for (const [failure, reason] of [
     [new Error('plugin_scope_changed'), 'plugin_scope_changed'],
     [new Error('C:\\private\\profile\\secret'), 'executor_failed'],
+    [Object.assign(new Error('package command failed'), { code: 'EBUSY' }), 'node_ebusy'],
+    [new HostAuthorityError('stale', 'worker_start_failed'), 'worker_start_failed'],
   ] as const) {
     const f = fixture(), profileId = randomUUID(), diagnostics = { record: vi.fn() }
     const owner = new ProfileExtensionOperations(f.store(), {

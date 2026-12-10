@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { validPluginPackageRecovery, type PluginPackageRecovery } from './plugin-package-recovery.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
 import type { HostDiagnostics } from './host-diagnostics.ts'
+import { HostAuthorityError } from './types.ts'
 
 export type ExtensionKind = 'plugin' | 'mcp' | 'skill'
 /** Bounded source of the default-preset winner after removing a local Skill. */
@@ -110,9 +111,17 @@ const EXTENSION_FAILURE_REASONS = new Set([
   'plugin_toggle_unsupported', 'unsafe_plugin_state', 'unsafe_profile', 'invalid_profile_manifest', 'invalid_plugin_policy',
   'bundled_plugin_unavailable', 'profile_upgrade_policy_unavailable', 'profile_upgrade_source_unsupported',
   'profile_upgrade_recovery_required', 'invalid_runtime_response', 'runtime_response_too_large',
+  'plugin_install_failed', 'plugin_install_timeout', 'plugin_launch_failed', 'plugin_termination_failed',
+  'plugin_authority_revoked', 'invalid_plugin_command', 'invalid_build_approval', 'unsafe_plugin_policy',
+  'build_policy_conflict', 'invalid_plugin_binary', 'unsafe_plugin_directory',
 ])
+const NODE_FAILURE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY', 'EMFILE', 'ENOSPC'])
 function extensionFailureReason(error: unknown): string {
+  if (error instanceof HostAuthorityError) return error.diagnosticReason ?? error.code
   if (error instanceof Error && EXTENSION_FAILURE_REASONS.has(error.message)) return error.message
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string' && NODE_FAILURE_CODES.has(error.code)) {
+    return `node_${error.code.toLowerCase()}`
+  }
   if (error instanceof Error && error.name === 'AbortError') return 'aborted'
   if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
   return 'executor_failed'
