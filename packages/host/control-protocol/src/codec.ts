@@ -1,3 +1,4 @@
+import type { WorkbenchSkillInstallCommand, WorkbenchSkillInstallResult } from './workbench-skill-install.js'
 import { parseRuntimeEntryAnalysisCommand, parseRuntimeEntryOriginCommand, parseRuntimeEntryOriginResult } from './runtime-entry-carrier.ts'
 import { parseHostProjectMemoryJson } from './project-operation-memory-json.ts'
 import { parseHostTaskCoordinationInput, parseHostTaskCoordinationReply } from './task-coordination.ts'
@@ -195,6 +196,8 @@ import type {
   ProfileWorkbenchPluginStateResult,
   ProfileWorkbenchSkillSourceRequest,
   ProfileWorkbenchSkillSourceResult,
+  ProfileWorkbenchSkillInstallRequest,
+  ProfileWorkbenchSkillInstallResult,
   ProfileWorkbenchSkillResourcesRequest,
   ProfileWorkbenchSkillResourcesResult,
   ProfileEnsureRequest,
@@ -411,6 +414,71 @@ function workbenchSkillResource(input: unknown): WorkbenchSkillResource {
   const row = record(input)
   exactKeys(row, ['relative_path', 'content_digest', 'byte_size'])
   return { ...workbenchResourceIdentity(row), byte_size: workbenchSkillResourceNumber(row.byte_size) }
+}
+
+function workbenchInstallInteger(value: unknown, max: number): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > max) reject()
+  return value
+}
+
+function workbenchSkillInstallCommand(input: unknown): WorkbenchSkillInstallCommand {
+  const row = record(input)
+  const operation_id = uuid(row.operation_id)
+  if (row.kind === 'begin') {
+    exactKeys(row, ['kind', 'operation_id', 'name', 'target_fingerprint', 'markdown_digest', 'markdown_bytes', 'files'])
+    if (typeof row.name !== 'string' || !workbenchSkillLocation(`bundle-${row.name}`)
+      || !Array.isArray(row.files) || row.files.length > WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES) reject()
+    const markdown_bytes = workbenchInstallInteger(row.markdown_bytes, WORKBENCH_SKILL_MAX_MARKDOWN_BYTES)
+    if (!markdown_bytes) reject()
+    const entries = new Map<string, { path: string; directory: boolean }>()
+    let total = 0
+    const files = row.files.map((value) => {
+      const file = workbenchSkillResource(value)
+      total += file.byte_size
+      if (total > 64 * 1024 * 1024) reject()
+      const parts = file.relative_path.split('/')
+      let path = ''
+      for (const [index, part] of parts.entries()) {
+        path += path ? '/' + part : part
+        const key = path.normalize('NFC').toLowerCase()
+        const directory = index < parts.length - 1
+        const existing = entries.get(key)
+        if (existing && (!directory || !existing.directory || existing.path !== path)) reject()
+        entries.set(key, { path, directory })
+      }
+      return file
+    })
+    return { kind: row.kind, operation_id, name: row.name, target_fingerprint: digest(row.target_fingerprint),
+      markdown_digest: digest(row.markdown_digest), markdown_bytes, files }
+  }
+  if (row.kind === 'write') {
+    exactKeys(row, ['kind', 'operation_id', 'file_index', 'offset', 'bytes_base64url'])
+    const encoded = row.bytes_base64url
+    if (typeof encoded !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(encoded)
+      || encoded.length > Math.ceil(WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES * 4 / 3)) reject()
+    const bytes = Buffer.from(encoded, 'base64url')
+    if (!bytes.length || bytes.length > WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES || bytes.toString('base64url') !== encoded) reject()
+    return { kind: row.kind, operation_id,
+      file_index: workbenchInstallInteger(row.file_index, WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES),
+      offset: workbenchInstallInteger(row.offset, WORKBENCH_SKILL_RESOURCE_MAX_BYTES), bytes_base64url: encoded }
+  }
+  exactKeys(row, ['kind', 'operation_id'])
+  if (row.kind !== 'commit' && row.kind !== 'abort') reject()
+  return { kind: row.kind, operation_id }
+}
+
+function workbenchSkillInstallResult(value: unknown): WorkbenchSkillInstallResult {
+  const row = record(value)
+  const operation_id = uuid(row.operation_id)
+  if (row.kind === 'staged') {
+    exactKeys(row, ['kind', 'operation_id', 'file_index', 'next_offset'])
+    return { kind: row.kind, operation_id,
+      file_index: workbenchInstallInteger(row.file_index, WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES),
+      next_offset: workbenchInstallInteger(row.next_offset, WORKBENCH_SKILL_RESOURCE_MAX_BYTES) }
+  }
+  exactKeys(row, ['kind', 'operation_id'])
+  if (row.kind !== 'started' && row.kind !== 'installed' && row.kind !== 'aborted') reject()
+  return { kind: row.kind, operation_id }
 }
 
 function workbenchSkillResources(input: unknown): WorkbenchSkillResources {
@@ -2204,6 +2272,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
   | ProfileWorkbenchSkillSourceRequest
   | ProfileWorkbenchSkillResourcesRequest
+  | ProfileWorkbenchSkillInstallRequest
   | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest | ProfileOpenRequest | ProfileOpenLocalRequest
   | ProfileRecoveryInspectRequest | ProfileRecoverOfflineAccountRequest
   | ProfileOpenOfflineAccountRequest | ProfileRecoveryStatusRequest
@@ -2625,6 +2694,17 @@ function decodeProfileRequest(frame: Record<string, unknown>):
       params: { ...authorized(params), profile_selector: profileSelector(params.profile_selector),
         package_receipt: skillHubPackageReceipt(params.package_receipt),
         execution: skillHubExecutionReport(params.execution) } }
+  }
+  if (frame.method === 'profile.workbench_skill_install') {
+    exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
+      'authority_binding_version', 'target_profile_selector', 'command'])
+    return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
+      ...authorized(params), authority_environment_id: uuid(params.authority_environment_id) as HostAuthorityEnvironmentId,
+      account_binding_handle: opaqueHandle(params.account_binding_handle),
+      authority_binding_version: generation(params.authority_binding_version),
+      target_profile_selector: profileSelector(params.target_profile_selector),
+      command: workbenchSkillInstallCommand(params.command),
+    } }
   }
   if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings'
     || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source'
@@ -3170,6 +3250,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
   | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
   | ProfileWorkbenchSkillSourceResult
   | ProfileWorkbenchSkillResourcesResult
+  | ProfileWorkbenchSkillInstallResult
   | ProfileBootstrapLocalResult | ProfileRestoreLocalResult | ProfileOpenResult | ProfileOpenLocalResult
   | ProfileRecoveryInspectResult | ProfileRecoverOfflineAccountResult
   | ProfileOpenOfflineAccountResult | ProfileRecoveryStatusResult
@@ -3342,6 +3423,9 @@ function decodeProfileResult(frame: Record<string, unknown>):
     exactKeys(result, ['source_fingerprint', 'skill_source'])
     return { version: 1, type: 'result', request_id, method: frame.method,
       result: { source_fingerprint: digest(result.source_fingerprint), skill_source: workbenchSkillSource(result.skill_source) } }
+  }
+  if (frame.method === 'profile.workbench_skill_install') {
+    return { version: 1, type: 'result', request_id, method: frame.method, result: workbenchSkillInstallResult(result) }
   }
   if (frame.method === 'profile.workbench_skill_resources') {
     exactKeys(result, ['source_fingerprint', 'resources'])

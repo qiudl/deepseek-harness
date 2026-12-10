@@ -308,6 +308,22 @@ export type ProfileWorkbenchSkillResourcesResult = Omit<ProfileWorkbenchSessionS
   }
 }
 
+
+/** Transfer a confirmed Skill bundle to the active, verified Account Profile. */
+export type ProfileWorkbenchSkillInstallRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_skill_install'
+  readonly params: Omit<ProfileWorkbenchSessionSourceRequest['params'], 'source_profile_selector'> & {
+    readonly target_profile_selector: ProfileWorkbenchSessionSourceRequest['params']['source_profile_selector']
+    readonly command: import('./workbench-skill-install.js').WorkbenchSkillInstallCommand
+  }
+}
+
+/** Acknowledges one Workbench transfer command. */
+export type ProfileWorkbenchSkillInstallResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_skill_install'
+  readonly result: import('./workbench-skill-install.js').WorkbenchSkillInstallResult
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2729,6 +2745,8 @@ export type HostControlFrame =
   | ProfileWorkbenchSkillSourceResult
   | ProfileWorkbenchSkillResourcesRequest
   | ProfileWorkbenchSkillResourcesResult
+  | ProfileWorkbenchSkillInstallRequest
+  | ProfileWorkbenchSkillInstallResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest

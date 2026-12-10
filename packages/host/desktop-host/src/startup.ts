@@ -1152,6 +1152,8 @@ export async function startDesktopHostApplication(
         ])).digest('hex') as HostControlSha256
         return { source_fingerprint: fingerprint, resources }
       },
+      installWorkbenchSkill: (profileId, name, markdown, files, signal, guard) =>
+        skillExecutor.installWorkbenchSkill(profileId, name, markdown, files, signal, guard),
       modelClaimRecovery: {
         pendingReceipts: (input: Parameters<LegacyClaimCoordinator['pendingReceipts']>[0]) =>
           claims().pendingReceipts(input),

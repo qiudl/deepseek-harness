@@ -406,11 +406,35 @@ export class ProfileSkillExecutor implements ExtensionExecutor {
       content = 'markdown' in skill ? skill.markdown : renderSkillFile(skill)
       files = [{ path: 'SKILL.md', data: Buffer.from(content), executable: false }]
     }
+    await this.installVerifiedFiles(profileId, skill.name, content, files, context.signal, guard)
+    return { state: 'succeeded' }
+  }
+
+  /**
+   * Install a Workbench bundle after Host transport verification of the confirmed manifest.
+   * @param profileId Authorized active Account Profile.
+   * @param name Portable Skill name.
+   * @param markdown Verified incoming Markdown bytes decoded as UTF-8.
+   * @param files Verified relative attachments.
+   * @param signal Account-scoped cancellation.
+   * @param guard Synchronous recheck before local publication.
+   */
+  async installWorkbenchSkill(profileId: string, name: string, markdown: string, files: readonly SkillArchiveFile[],
+    signal: AbortSignal, guard: () => void): Promise<void> {
+    guard()
+    this.validate(profileId, 'skill', JSON.stringify({ name, markdown }))
+    await this.installVerifiedFiles(profileId, name, markdown, [
+      { path: 'SKILL.md', data: Buffer.from(markdown), executable: false }, ...files,
+    ], signal, guard)
+  }
+
+  private async installVerifiedFiles(profileId: string, name: string, content: string, files: readonly SkillArchiveFile[],
+    signal: AbortSignal, guard: () => void): Promise<void> {
     const profileRoot = this.root(profileId); const root = join(profileRoot, 'skills')
     guard()
     try { mkdirSync(root, { mode: 0o700 }) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
     this.directory(root)
-    const target = join(root, skill.name)
+    const target = join(root, name)
     // Exclusive creation prevents replacing either a directory or a symbolic link.
     mkdirSync(target, { mode: 0o700 })
     const owned = lstatSync(target)
@@ -449,7 +473,7 @@ export class ProfileSkillExecutor implements ExtensionExecutor {
       try { unlinkSync(temporary) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
     }
     guard()
-    const observation = await this.options.acknowledge(profileId, skill.name, content, context.signal, guard)
+    const observation = await this.options.acknowledge(profileId, name, content, signal, guard)
     guard()
     verifySkillRuntime(join(target, 'SKILL.md'), content, observation)
     for (const file of files) {
@@ -459,6 +483,5 @@ export class ProfileSkillExecutor implements ExtensionExecutor {
         if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== this.options.uid || (stat.mode & 0o022) !== 0 || stat.size !== file.data.length || !readFileSync(fd).equals(file.data)) throw Error('skill_changed')
       } finally { closeSync(fd) }
     }
-    return { state: 'succeeded' }
   }
 }
