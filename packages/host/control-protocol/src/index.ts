@@ -318,6 +318,8 @@ export type {
   ProfileWorkbenchSkillSourceResult,
   ProfileWorkbenchSkillResourcesRequest,
   ProfileWorkbenchSkillResourcesResult,
+  ProfileWorkbenchSkillInstallRequest,
+  ProfileWorkbenchSkillInstallResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileRestoreRequest,
@@ -489,3 +491,5 @@ export { parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPriv
   PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
   PRIVATE_TWIN_CONTROL_REQUEST_BYTES, PRIVATE_TWIN_CONTROL_RESULT_BYTES, PRIVATE_TWIN_EXECUTION_RESULT_BYTES } from './private-twin.ts'
 export type { HostPrivateTwinCommand, HostPrivateTwinMainBot, HostPrivateTwinProjectRole, HostPrivateTwinResult } from './private-twin.ts'
+
+export type { WorkbenchSkillInstallCommand, WorkbenchSkillInstallResult } from './workbench-skill-install.js'

@@ -126,6 +126,32 @@ describe('Host control protocol golden vectors', () => {
     expectMutationsRejected(wire(markdown), ['result', 'skill_source', 'markdown_base64url'], [null, '', 'ZA==', 'A', 'A'.repeat(43692)])
   })
 
+  it('bounds confirmed Skill transfer commands and rejects ambiguous portable manifests', () => {
+    const id = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_skill_install'
+    const file = { relative_path: 'refs/notes.txt', content_digest: 'c'.repeat(64), byte_size: 4 }
+    const command = { kind: 'begin', operation_id: id, name: 'example', target_fingerprint: 'a'.repeat(64),
+      markdown_digest: 'b'.repeat(64), markdown_bytes: 20, files: [file] }
+    const params = { client_instance_id: id, host_instance_id: id, process_nonce: 'A'.repeat(43), jti: id,
+      issued_at: 1000, expires_at: 2000, authority_environment_id: id, account_binding_handle: 'binding:workbench',
+      authority_binding_version: 1, target_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`, command }
+    const frame = { version: 1, type: 'request', request_id: id, method, params }
+    expect(decodeHostControlFrame(wire(frame))).toMatchObject(frame)
+    expectMutationsRejected(wire(frame), ['params', 'command', 'files'], [
+      [file, { ...file, relative_path: 'Refs/extra.txt' }],
+      [file, { ...file, relative_path: 'refs' }],
+      [{ ...file, relative_path: '../notes.txt' }],
+    ])
+    expectMutationsRejected(wire(frame), ['params', 'command', 'markdown_bytes'], [0, 32_769])
+    expectMutationsRejected(wire(frame), ['params', 'command', 'name'], ['../example', 'xx'.repeat(40)])
+    const part = { ...frame, params: { ...params, command: {
+      kind: 'write', operation_id: id, file_index: 0, offset: 0, bytes_base64url: 'ZmlsZQ',
+    } } }
+    expect(decodeHostControlFrame(wire(part))).toMatchObject(part)
+    expectMutationsRejected(wire(part), ['params', 'command', 'bytes_base64url'], ['', 'ZmlsZQ==', 'A'.repeat(43692)])
+    expectMutationsRejected(wire(part), ['params', 'command', 'file_index'], [-1, 129])
+  })
+
   it('bounds Skill resource paths, manifest metadata and canonical chunks on the wire', () => {
     const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
     const method = 'profile.workbench_skill_resources'

@@ -1,4 +1,4 @@
-import { decodeHostControlFrame, encodeHostControlFrame, parseHostBotSessionTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { decodeHostControlFrame, encodeHostControlFrame, parseHostBotSessionTarget, type HostControlSha256 } from '@deepseek-ai/dsh-host-control-protocol'
 import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -292,7 +292,7 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'unauthorized' })
   await expect(client.inspectWorkbenchSkillSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
-  await client.ensureSlarkAccountProfile(slarkAccount)
+  const accountProfile = await client.ensureSlarkAccountProfile(slarkAccount)
   const target = new FileOwnerJsonlMigrationGenerationTarget(
     join(root, 'profiles', local.profileId, 'persistence'), process.getuid!(), config.schemaGeneration,
   )
@@ -443,6 +443,38 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'stale' })
   expireDuringRead = false
   await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(withRebind)
+
+  const profileInput = { ...binding, targetProfileSelector: accountProfile.profileSelector }
+  const accountSkills = await client.inspectWorkbenchSkillSource({ ...binding, sourceProfileSelector: accountProfile.profileSelector })
+  const name = 'incoming-skill'
+  const content = Buffer.from('---\nname: incoming-skill\ndescription: Verified bundle\n---\nUse the fixture.\n')
+  const resource = Buffer.from('Portable attachment')
+  const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex') as HostControlSha256
+  const operation_id = randomUUID()
+  const begin = { kind: 'begin' as const, operation_id, name, target_fingerprint: accountSkills.source_fingerprint,
+    markdown_digest: sha(content), markdown_bytes: content.length, files: [
+      { relative_path: 'notes/reference.txt', content_digest: sha(resource), byte_size: resource.length },
+    ] }
+  const send = (command: Parameters<UnixHostClient['installWorkbenchSkillCommand']>[0]['command']) =>
+    client.installWorkbenchSkillCommand({ ...profileInput, command })
+  await expect(client.installWorkbenchSkillCommand({ ...profileInput, targetProfileSelector: local.profileSelector, command: begin }))
+    .rejects.toMatchObject({ code: 'profile_mismatch' })
+  const installed = join(root, 'profiles', accountProfile.profileId, 'skills', name)
+  expect(existsSync(installed)).toBe(false)
+  await expect(send(begin)).resolves.toEqual({ kind: 'started', operation_id })
+  await send({ kind: 'write', operation_id, file_index: 0, offset: 0, bytes_base64url: content.toString('base64url') })
+  await expect(send({ kind: 'commit', operation_id })).rejects.toMatchObject({ code: 'stale' })
+  expect(existsSync(installed)).toBe(false)
+  await send({ kind: 'write', operation_id, file_index: 1, offset: 0, bytes_base64url: resource.toString('base64url') })
+  mocks.skillRuntime.mockImplementationOnce(async (_worker, observedName) => ({
+    path: join(installed, 'SKILL.md'), source: 'user-dsh', name: observedName, description: 'Verified bundle',
+    content: 'Use the fixture.', invocation: { modelInvocable: true, userInvocable: true },
+  }))
+  await expect(send({ kind: 'commit', operation_id })).resolves.toEqual({ kind: 'installed', operation_id })
+  await expect(send({ kind: 'commit', operation_id })).resolves.toEqual({ kind: 'installed', operation_id })
+  expect(readFileSync(join(installed, 'SKILL.md'))).toEqual(content)
+  expect(readFileSync(join(installed, 'notes', 'reference.txt'))).toEqual(resource)
+  expect(readFileSync(skillFile, 'utf8')).toContain('A later revision.')
 })
 
 it.skipIf(process.platform === 'win32')('wires profile, extension, and migration owners into one disposable application', async () => {

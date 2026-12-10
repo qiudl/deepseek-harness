@@ -1,3 +1,5 @@
+import { WorkbenchSkillInstall } from './workbench-skill-install.ts'
+import type { SkillArchiveFile } from './skill-archive.ts'
 import { join } from 'node:path'
 import { readRuntimeEntryFrontier } from '@deepseek-ai/dsh-api-session-controller/host/runtime-entry-journal'
 import type { ProjectOperationMemoryNativeSource } from './project-operation-memory-native-source.ts'
@@ -215,6 +217,9 @@ import type {
   WorkbenchSkillSelection,
   ProfileWorkbenchSkillResourcesRequest,
   ProfileWorkbenchSkillResourcesResult,
+  ProfileWorkbenchSkillInstallRequest,
+  ProfileWorkbenchSkillInstallResult,
+  WorkbenchSkillInstallCommand,
   WorkbenchSkillResourceRead,
   ProfileRecoveryInspectRequest,
   ProfileRecoverOfflineAccountRequest,
@@ -669,6 +674,8 @@ export interface UnixHostServerOptions {
     selection?: WorkbenchSkillSelection,
     read?: WorkbenchSkillResourceRead,
   ) => Promise<ProfileWorkbenchSkillResourcesResult['result']>
+  readonly installWorkbenchSkill?: (profileId: string, name: string, markdown: string,
+    files: readonly SkillArchiveFile[], signal: AbortSignal, guard: () => void) => Promise<void>
   /** Existing-only inspection: must not provision directories, owner state, workers or bindings. */
   readonly recoveryMaterialsPersistenceGeneration?: (profileId: string, signal: AbortSignal) => number | Promise<number>
   readonly profilePersistenceGeneration: (profileId: string) => number | Promise<number>
@@ -792,7 +799,7 @@ export type HostControlAuthorityOptions = Pick<
   UnixHostServerOptions,
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
-    | 'workbenchSessionSource' | 'workbenchPortableSettings' | 'workbenchPluginState' | 'workbenchSkillSource' | 'workbenchSkillResources'
+    | 'workbenchSessionSource' | 'workbenchPortableSettings' | 'workbenchPluginState' | 'workbenchSkillSource' | 'workbenchSkillResources' | 'installWorkbenchSkill'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
     | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
@@ -1256,6 +1263,7 @@ export class HostControlAuthority {
   private readonly taskCoordinationNonces = new Map<string, { referenceDigest: string; expiresAt: number }>()
   private readonly bootNonce = randomBytes(32).toString('base64url') as HostControlNonce
   private readonly deliveryUploads = new CollaborationDeliveryUploads()
+  private readonly workbenchSkillInstall = new WorkbenchSkillInstall()
   private readonly packageUploads = new SkillHubPackageUploads()
   private readonly packageSnapshotReads = new SkillHubPackageSnapshotReads()
   private readonly clockWitnesses = new SkillHubClockWitnesses()
@@ -1798,6 +1806,45 @@ export class HostControlAuthority {
               'local_profile_result_invalid',
             ),
           })
+        } else if (frame.method === 'profile.workbench_skill_install') {
+          const { installWorkbenchSkill, workbenchSkillSource, host, identity } = this.options
+          if (!installWorkbenchSkill || !workbenchSkillSource) throw new HostAuthorityError('upgrade_required')
+          const params = frame.params
+          const selector = verifyProfileSelector(identity, params.target_profile_selector)
+          const source = { profileId: selector.profile_id as PersonProfileId, bindingGeneration: selector.binding_generation }
+          const account = { ownerId, authorityEnvironmentId: params.authority_environment_id,
+            accountBindingHandle: params.account_binding_handle, authorityBindingVersion: params.authority_binding_version }
+          const lifetime = params.expires_at - clock()
+          if (lifetime <= 0) throw new HostAuthorityError('stale')
+          const deadline = AbortSignal.any([context.signal, AbortSignal.timeout(lifetime)])
+          const result = await host.withWorkbenchExportSource({ ...account, source }, deadline, async (scope, signal) => {
+            if (scope.sourceProfileId !== scope.targetProfileId) throw new HostAuthorityError('profile_mismatch')
+            const check = () => {
+              signal.throwIfAborted()
+              if (host.authorizeAccountModelText(account) !== scope.targetProfileId
+                || host.authorizeMigrationProfileSelector({ ...source, ownerId }) !== scope.targetProfileId) {
+                throw new HostAuthorityError('profile_mismatch')
+              }
+            }
+            return this.workbenchSkillInstall.run({
+              ownerSignal: context.signal, signal,
+              binding: JSON.stringify([ownerId, account.authorityEnvironmentId, account.accountBindingHandle,
+                account.authorityBindingVersion, scope.targetProfileId, source.bindingGeneration]),
+              verifyTarget: async (fingerprint, active) => {
+                check()
+                const preview = await workbenchSkillSource({ ...scope, sourceBindingGeneration: source.bindingGeneration,
+                  targetBindingVersion: account.authorityBindingVersion }, active)
+                if (preview.source_fingerprint !== fingerprint) throw new HostAuthorityError('stale')
+                check()
+              },
+              install: (name, markdown, files, active) =>
+                installWorkbenchSkill(scope.targetProfileId, name, markdown, files, active, () => {
+                  active.throwIfAborted()
+                  check()
+                }),
+            }, params.command)
+          })
+          channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
         } else if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings'
           || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source'
           || frame.method === 'profile.workbench_skill_resources') {
@@ -3513,6 +3560,7 @@ export class HostControlAuthority {
           ...(this.options.workbenchPluginState ? ['profile.workbench_plugin_state'] : []),
           ...(this.options.workbenchSkillSource ? ['profile.workbench_skill_source'] : []),
           ...(this.options.workbenchSkillResources ? ['profile.workbench_skill_resources'] : []),
+          ...(this.options.workbenchSkillSource && this.options.installWorkbenchSkill ? ['profile.workbench_skill_install'] : []),
           ...(migrationExport ? [
             'migration.export_snapshot.inventory', 'migration.export_snapshot.begin', 'migration.export_snapshot.read',
           ] : []),
@@ -4067,6 +4115,41 @@ export class UnixHostClient {
       throw new HostAuthorityError('unavailable')
     }
     return frame.result
+  }
+
+  /**
+   * Send one explicitly confirmed Workbench Skill transfer command to the verified Account Profile.
+   * @param input Active Account binding, signed target selector, and one bounded command.
+   * @returns Matching Host progress or the installation receipt.
+   */
+  async installWorkbenchSkillCommand(input: AccountBindingInput & {
+    readonly targetProfileSelector: string
+    readonly command: WorkbenchSkillInstallCommand
+    readonly signal?: AbortSignal
+  }): Promise<ProfileWorkbenchSkillInstallResult['result']> {
+    if (!this.inspection.capabilities.includes('profile.workbench_skill_install' as HostControlCapability)) {
+      throw new HostAuthorityError('upgrade_required')
+    }
+    const request: ProfileWorkbenchSkillInstallRequest = {
+      version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_skill_install',
+      params: { ...this.accountBindingParams(input), target_profile_selector: input.targetProfileSelector, command: input.command },
+    }
+    const frame = await this.call(request, input.signal)
+    if (frame.type !== 'result' || frame.method !== request.method || frame.result.operation_id !== input.command.operation_id) {
+      throw new HostAuthorityError('unavailable')
+    }
+    const { command } = input
+    const result = frame.result
+    if (command.kind === 'write') {
+      if (result.kind !== 'staged' || result.file_index !== command.file_index
+        || result.next_offset !== command.offset + Buffer.from(command.bytes_base64url, 'base64url').length) {
+        throw new HostAuthorityError('stale')
+      }
+    } else if (command.kind === 'abort' ? result.kind !== 'aborted'
+      : result.kind !== 'installed' && (command.kind !== 'begin' || result.kind !== 'started')) {
+      throw new HostAuthorityError('stale')
+    }
+    return result
   }
 
   /**
@@ -7277,7 +7360,7 @@ export class UnixHostClient {
       | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
       | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
       | ProfileWorkbenchSkillSourceRequest
-      | ProfileWorkbenchSkillResourcesRequest
+      | ProfileWorkbenchSkillResourcesRequest | ProfileWorkbenchSkillInstallRequest
       | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest
       | ProfileOpenRequest | ProfileOpenLocalRequest | ProfileSkillHubBindingRequest
       | ProfileSkillHubBotMessageActorRequest
