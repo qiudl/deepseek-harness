@@ -121,6 +121,8 @@ export interface Config {
   readonly accountKeyringSha256: string
   /** Public assertion keys projected from the embedding's signed Slark environment profile. */
   readonly botGroupPublicKeyringsJson?: string
+  /** The signed macOS embedding verified the private-twin plugin and its activation. */
+  readonly enablePrivateTwin?: boolean
   readonly installationPrivateKeyPath: string
   readonly installationPublicKey: string
   readonly installationId: string
@@ -162,6 +164,7 @@ export const Config: z<Config> = z.object({
   accountKeyringPath: z.string().required(),
   accountKeyringSha256: z.string().required(),
   botGroupPublicKeyringsJson: z.string(),
+  enablePrivateTwin: z.boolean(),
   installationPrivateKeyPath: z.string().required(),
   installationPublicKey: z.string().required(),
   installationId: z.string().required(),
@@ -472,6 +475,7 @@ export async function startDesktopHostApplication(
   executableArtifact(config.dshEntrypointPath, uid)
   if (config.pnpmEntrypointPath !== undefined) executableArtifact(config.pnpmEntrypointPath, uid)
   const workerFactory = new DshWebProfileWorkerFactory({
+    ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
     nodeExecutablePath: config.nodeExecutablePath, dshEntrypointPath: config.dshEntrypointPath,
     ...(config.pnpmEntrypointPath === undefined ? {} : { pnpmEntrypointPath: config.pnpmEntrypointPath }),
   })
@@ -531,6 +535,7 @@ export async function startDesktopHostApplication(
       replaceOwnerFile(join(profileRoot, 'cordis.patch.yml'), existingProfilePatch(profileRoot, persistence, ownerPaths))
       await claimWorkerGate.start(profile.profileId, () => workers.ensure({
         profileId: profile.profileId, profileRoot, credentialHandle: profile.keyHandle,
+        ...(profile.kind === 'account' ? { allowPrivateTwin: true as const } : {}),
         pluginRoots: [join(profileRoot, 'plugins')],
       }),
       /* v8 ignore next -- the claim gate's startup-race test covers disposal; production workers need a real child. */
@@ -560,6 +565,7 @@ export async function startDesktopHostApplication(
       try {
         await claimWorkerGate.start(profile.profileId, () => workers.ensure({
           profileId: profile.profileId,
+          allowPrivateTwin: true,
           profileRoot: join(root, 'profiles', profile.profileId),
           credentialHandle: profile.keyHandle,
           pluginRoots: [join(root, 'profiles', profile.profileId, 'plugins')],
@@ -860,6 +866,7 @@ export async function startDesktopHostApplication(
       generateModelText: (profileId, text, signal) => workers.generateText(profileId, text, signal),
       ...collaborationWorkerReaders(workers),
       ...rootWorkerOperations(workers),
+      ...(config.enablePrivateTwin === true ? { privateTwinWorkerReceiver: workers.privateTwinWorkerReceiver.bind(workers) } : {}),
       rootAnalysisSupported: true,
       rootCaptureSupported: true,
       rootAnalysisRecoverySupported: true,
