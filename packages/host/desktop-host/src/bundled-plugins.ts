@@ -109,7 +109,11 @@ export class BundledPluginCatalog {
     return this.plugins.find(plugin => plugin.name === name && spec === bundledDependencySpec(plugin.sha256))
   }
 
-  /** Locate an explicit legacy ds-bot dependency in this Slark embedding's shipped catalogs. */
+  /** Locate an explicit legacy ds-bot dependency in this Slark embedding's shipped catalogs.
+   * @param dependency Profile manifest dependency.
+   * @param webRoot Authorized Profile web root for resolving the dependency.
+   * @returns The current catalog identity and bytes rehashed from the shipped source, if recognized.
+   */
   legacyBotArchive(dependency: string, webRoot: string): { plugin: BundledPlugin; bytes: Buffer } | undefined {
     if (!dependency.startsWith('file:') || dependency.includes('\0')) return
     const path = resolve(webRoot, dependency.slice(5))

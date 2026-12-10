@@ -329,6 +329,7 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
    * @param spec Exact target source validated during prepare and again under maintenance.
    * @param context Original extension operation lifetime.
    * @param operation Existing package executor, receiving only this operation's private data capability.
+   * @param repairLegacySource Explicitly confirmed permission to verify a legacy shipping layout.
    * @returns Verified success, read-only refusal or pre-activation restoration; uncertain publication/activation remains journaled.
    */
   async run(profileId: string, spec: string, context: ExtensionExecutionContext,

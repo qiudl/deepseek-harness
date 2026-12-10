@@ -16,6 +16,7 @@ function digest(bytes: Buffer): string { return createHash('sha256').update(byte
 
 /** Read bounded owner-verified plugin bytes through a stable, non-following file handle.
  * @param path Exact package file. @param uid Required inode owner. @param maximum Maximum bytes.
+ * @param executable Required executable state when checking a legacy package file.
  * @returns Bytes whose inode, permissions, length and modification evidence remained stable.
  */
 export async function checkedBytes(path: string, uid: number, maximum: number, executable?: boolean): Promise<Buffer> {
@@ -183,7 +184,13 @@ async function verifyInstalledFiles(root: string, uid: number, expected: Map<str
   if (seen.size !== expected.size) throw new HostAuthorityError('runtime_incompatible')
 }
 
-/** Prove an explicitly selected legacy source against the lockfile, embedding, and installed tree. */
+/** Prove an explicitly selected legacy source against the lockfile, embedding, and installed tree.
+ * @param catalog Active embedding catalog and historical package pins.
+ * @param webRoot Authorized Profile web root.
+ * @param dependency Original manifest dependency.
+ * @param uid Profile owner.
+ * @returns Exact bundled identity and the archive authorized for a content-addressed rollback copy.
+ */
 export async function verifyLegacyBundledBotSource(catalog: BundledPluginCatalog, webRoot: string, dependency: string, uid: number):
 Promise<{ spec: string; digest: string; plugin: BundledPlugin }> {
   try {
