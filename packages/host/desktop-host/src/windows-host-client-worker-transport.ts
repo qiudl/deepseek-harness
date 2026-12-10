@@ -101,6 +101,8 @@ class WindowsHostClientWorkerTransport implements HostClientFrameTransport {
   private threadHandle: bigint | undefined
   private pending: PendingCall | undefined
   private nextSequence = 1
+  /** Canceled request sequences whose late responses must not fail later calls. */
+  private readonly abandoned = new Set<number>()
   private failure: Error | undefined
   private readySettled = false
   private readonly readyPromise: Promise<void>
@@ -169,8 +171,16 @@ class WindowsHostClientWorkerTransport implements HostClientFrameTransport {
     return new Promise<HostControlFrame>((resolve, reject) => {
       const abort = (): void => {
         const reason = errorReason(signal?.reason)
+        if (reason.name !== 'TimeoutError') { reject(reason); this.poison(reason); return }
+        this.pending = undefined
+        this.abandoned.add(sequence)
+        if (this.abandoned.size > 128) {
+          const oldest = this.abandoned.values().next()
+          if (!oldest.done) this.abandoned.delete(oldest.value)
+        }
+        this.nextSequence += 1
+        cleanup()
         reject(reason)
-        this.poison(reason)
       }
       const cleanup = (): void => signal?.removeEventListener('abort', abort)
       if (signal?.aborted) { abort(); return }
@@ -228,6 +238,7 @@ class WindowsHostClientWorkerTransport implements HostClientFrameTransport {
       throw new WindowsHostClientWorkerTransportError(message.code)
     }
     if (message.type === 'response') {
+      if (this.abandoned.delete(message.sequence)) return
       const pending = this.pending
       if (this.phase !== 'ready' || pending === undefined || message.sequence !== pending.sequence) {
         throw new WindowsHostClientWorkerTransportError('host_unverified')

@@ -189,6 +189,35 @@ describe('Windows Host client Worker transport', () => {
     expect(state.cancellation.close).toHaveBeenCalledWith(901n)
   })
 
+  it.each(['already aborted', 'later aborted'])('isolates an %s request timeout without closing the connection', async (timing) => {
+    const state = fixture()
+    const opening = startWindowsHostClientWorkerTransport(state.options)
+    state.starting(); state.ready()
+    const transport = await opening
+    const controller = new AbortController()
+    const reason = new Error('request timed out')
+    reason.name = 'TimeoutError'
+    if (timing === 'already aborted') controller.abort(reason)
+    const first = transport.call(request, controller.signal)
+    if (timing === 'later aborted') controller.abort(reason)
+    await expect(first).rejects.toBe(reason)
+    expect(transport.isConnected()).toBe(true)
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 1,
+      frame: encodeHostControlFrame(response),
+    })
+    const second = transport.call(request)
+    expect(state.worker.posted.at(-1)).toMatchObject({ type: 'request', sequence: 2 })
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 2,
+      frame: encodeHostControlFrame(response),
+    })
+    await expect(second).resolves.toEqual(response)
+    expect(transport.isConnected()).toBe(true)
+    transport.close()
+    state.worker.emit('exit', 0)
+  })
+
   it('preserves only the bounded missing-pipe state and rejects every other startup ambiguity', async () => {
     for (const code of ['trusted_host_not_running', 'host_unverified'] as const) {
       const state = fixture()
