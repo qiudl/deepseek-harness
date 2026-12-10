@@ -124,7 +124,8 @@ function extensionFailureReason(error: unknown): string {
   }
   if (error instanceof Error && error.name === 'AbortError') return 'aborted'
   if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
-  return 'executor_failed'
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return message ? `error_${createHash('sha256').update(message).digest('hex').slice(0, 16)}` : 'executor_failed'
 }
 /** @param input Durable metadata decoded from private storage. @returns Nothing; rejects invalid receipt fields. */
 export function validateExtensionReceipt(input: unknown): asserts input is ExtensionReceipt {
