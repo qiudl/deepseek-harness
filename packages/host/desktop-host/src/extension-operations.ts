@@ -457,10 +457,19 @@ export class ProfileExtensionOperations {
     const target = receipt.restores ?? receipt.operationId
     return this.store.list(receipt.profileId).find(item => item.restores === target && item.state === 'succeeded')?.operationId
   }
+  private earlierDuplicatePackageInstall(item: ExtensionReceipt, target: ExtensionReceipt): boolean {
+    const left = item.pluginPackage, right = target.pluginPackage
+    if (!left || !right) return false
+    return item.createdAt < target.createdAt && left.action === 'install' && right.action === 'install'
+      && left.upgrade === undefined && right.upgrade === undefined && left.stage === 'command_completed'
+      && right.stage === 'command_completed' && JSON.stringify(left) === JSON.stringify(right)
+  }
   private blocked(profileId: string, restores?: string, excluding?: string): boolean {
+    const recoveryTarget = restores ? this.store.read(restores) : undefined
     return this.store.list(profileId).some((item) => {
       if (item.operationId === excluding || this.recover(item).state !== 'unknown' || this.restoredBy(item)) return false
       if (restores && (item.operationId === restores || item.restores === restores) && !this.jobs.has(item.operationId)) return false
+      if (recoveryTarget && this.earlierDuplicatePackageInstall(item, recoveryTarget)) return false
       return true
     })
   }

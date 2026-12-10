@@ -101,3 +101,66 @@ it('preserves existing receipts when native publication fails', () => {
   expect(() => { f.store().write({ ...a, state: 'succeeded' }) }).toThrow('publication_failed')
   expect(f.bytes()).toEqual(before)
 })
+
+
+it('recovers identical interrupted package installs newest first without fencing the older completion', async () => {
+  const f = fixture(), profileId = randomUUID()
+  const older = randomUUID(), newer = randomUUID()
+  const intent = { action: 'install' as const, packageName: 'ds-bot', spec: 'bundled:ds-bot@0.3.8-slark.1',
+    originalSpecDigest: 'b'.repeat(64), scopeDigest: 'c'.repeat(64), removedIds: [], stage: 'command_completed' as const }
+  for (const [operationId, createdAt] of [[older, 1], [newer, 2]] as const) {
+    f.store().write({ version: 1, operationId, profileId, planId: randomUUID(), kind: 'plugin',
+      digest: 'a'.repeat(64), state: 'unknown', cancellationRequested: false, createdAt, updatedAt: createdAt,
+      reason: 'executor_failed', pluginPackage: intent })
+  }
+  const completed: string[] = []
+  const owner = new ProfileExtensionOperations(f.store(), {
+    revision: async () => 'revision', execute: vi.fn(async () => ({ state: 'succeeded' as const })),
+    validatePluginCompletion: async () => {},
+    completePluginPackage: async (_profileId, original, context) => {
+      context.guard(); completed.push(original.operationId)
+      return { state: 'succeeded' as const }
+    },
+  }, { now: () => 10 })
+  const authority = () => profileId
+  try {
+    await expect(owner.prepare(authority, 'plugin', JSON.stringify({
+      action: 'complete-package', operationId: older,
+    }))).rejects.toThrow('busy')
+    for (const operationId of [newer, older]) {
+      const plan = await owner.prepare(authority, 'plugin', JSON.stringify({
+        action: 'complete-package', operationId,
+      }))
+      const recoveryId = randomUUID()
+      owner.commit(authority, plan.planId, recoveryId)
+      await owner.settled()
+      expect(owner.status(authority, recoveryId)).toMatchObject({ state: 'succeeded', recoveryMode: 'complete' })
+      expect(owner.status(authority, operationId).completedBy).toBe(recoveryId)
+    }
+    expect(completed).toEqual([newer, older])
+  } finally { await owner.dispose() }
+})
+
+it('keeps different interrupted package intents fenced during completion', async () => {
+  const f = fixture(), profileId = randomUUID()
+  const older = randomUUID(), newer = randomUUID()
+  const intent = { action: 'install' as const, packageName: 'fixture', spec: 'fixture@1.0.0',
+    originalSpecDigest: 'b'.repeat(64), scopeDigest: 'c'.repeat(64), removedIds: [], stage: 'command_completed' as const }
+  for (const [operationId, createdAt, pluginPackage] of [
+    [older, 1, intent], [newer, 2, { ...intent, packageName: 'other', spec: 'other@1.0.0' }],
+  ] as const) {
+    f.store().write({ version: 1, operationId, profileId, planId: randomUUID(), kind: 'plugin',
+      digest: 'a'.repeat(64), state: 'unknown', cancellationRequested: false, createdAt, updatedAt: createdAt,
+      reason: 'executor_failed', pluginPackage })
+  }
+  const owner = new ProfileExtensionOperations(f.store(), {
+    revision: async () => 'revision', execute: vi.fn(async () => ({ state: 'succeeded' as const })),
+    validatePluginCompletion: async () => {}, completePluginPackage: async () => ({ state: 'succeeded' as const }),
+  }, { now: () => 10 })
+  const authority = () => profileId
+  try {
+    await expect(owner.prepare(authority, 'plugin', JSON.stringify({
+      action: 'complete-package', operationId: newer,
+    }))).rejects.toThrow('busy')
+  } finally { await owner.dispose() }
+})
