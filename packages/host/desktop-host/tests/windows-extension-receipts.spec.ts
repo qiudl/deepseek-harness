@@ -164,3 +164,30 @@ it('keeps different interrupted package intents fenced during completion', async
     }))).rejects.toThrow('busy')
   } finally { await owner.dispose() }
 })
+
+
+it('records only stable extension failure codes and never carrier text', async () => {
+  for (const [failure, reason] of [
+    [new Error('plugin_scope_changed'), 'plugin_scope_changed'],
+    [new Error('C:\\private\\profile\\secret'), 'executor_failed'],
+  ] as const) {
+    const f = fixture(), profileId = randomUUID(), diagnostics = { record: vi.fn() }
+    const owner = new ProfileExtensionOperations(f.store(), {
+      revision: async () => 'revision',
+      execute: async () => { throw failure },
+    }, { now: () => 10 }, diagnostics)
+    try {
+      const plan = await owner.prepare(() => profileId, 'plugin', JSON.stringify({
+        packageName: 'fixture', spec: 'fixture@1.0.0',
+      }))
+      const operationId = randomUUID()
+      owner.commit(() => profileId, plan.planId, operationId)
+      await owner.settled()
+      expect(owner.status(() => profileId, operationId).state).toBe('unknown')
+      expect(diagnostics.record).toHaveBeenCalledWith({
+        event: 'control-session', method: 'profile.extensions', reason,
+      })
+      expect(JSON.stringify(diagnostics.record.mock.calls)).not.toContain('secret')
+    } finally { await owner.dispose() }
+  }
+})
