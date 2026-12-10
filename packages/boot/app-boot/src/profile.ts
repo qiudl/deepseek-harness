@@ -606,16 +606,13 @@ function normalizeShippedProfile(name: string, dir: string, manifest: ProfileMan
 }
 
 /**
- * Remove {@link RETIRED_BUNDLES} from a profile's bundle list, writing the
- * manifest back only when it listed one.
+ * Remove {@link RETIRED_BUNDLES} from a profile's effective bundle list.
  */
-function dropRetiredBundles(dir: string, manifest: ProfileManifest): ProfileManifest {
+function dropRetiredBundles(manifest: ProfileManifest): ProfileManifest {
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const kept = bundles.filter(bundle => !RETIRED_BUNDLES.has(bundle))
   if (kept.length === bundles.length) return manifest
-  const normalized = withBundles(manifest, kept)
-  writeProfileManifest(dir, normalized)
-  return normalized
+  return withBundles(manifest, kept)
 }
 
 /**
@@ -665,14 +662,15 @@ export function resolveBundleDir(
  * Load an already initialized profile directory without resolving it through
  * the shared Harness home. This is used by application-owned profiles whose
  * package project and lifecycle belong to that application.
- * Retired bundles are removed from the stored bundle list first, rewriting the
- * manifest when it listed one. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
+ * Retired bundles are removed from the effective list first. A normal load persists
+ * that cleanup. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
  * the profile does not exempt are skipped
  * without changing the manifest and listed in `skippedBundles`; nothing is printed.
  * @param binName - the diagnostic prefix on thrown errors.
  * @param dir - absolute profile package directory.
  * @param installAnchor - absolute path of the owning dsh app's package.json.
- * @param options - `userLayer: false` skips reading `cordis.patch.yml`;
+ * @param options - `readOnly: true` applies retired bundle cleanup in memory;
+ * `userLayer: false` skips reading `cordis.patch.yml`;
  * `runtimeVersion` checks bundle dsh peers against that exact dsh version instead
  * of this app-boot package's own manifest. Hosts whose code does not sit in a
  * package directory (for example a verified module imported from bytes) must
@@ -683,9 +681,11 @@ export function loadProfileDirectory(
   binName: string,
   dir: string,
   installAnchor: string,
-  options: { userLayer?: boolean; runtimeVersion?: string } = {},
+  options: { userLayer?: boolean; runtimeVersion?: string; readOnly?: boolean } = {},
 ): Profile {
-  const manifest = dropRetiredBundles(dir, readProfileManifest(binName, dir))
+  const configured = readProfileManifest(binName, dir)
+  const manifest = dropRetiredBundles(configured)
+  if (manifest !== configured && options.readOnly !== true) writeProfileManifest(dir, manifest)
   const bundles = manifest.dsh?.profile?.bundles ?? []
   const layers: ProfileLayer[] = []
   const skippedBundles: SkippedBundle[] = []

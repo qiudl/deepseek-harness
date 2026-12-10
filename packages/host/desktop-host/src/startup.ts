@@ -1,5 +1,5 @@
 import { assertRuntimeEntryOriginArtifacts } from './account-runtime-entry-origin.ts'
-import { parseHostRuntimeEntryOriginsJson } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostRuntimeEntryOriginsJson, type HostControlSha256 } from '@deepseek-ai/dsh-host-control-protocol'
 import type { ProjectOperationMemoryDatabases } from './project-operation-memory-databases.ts'
 import { ProjectOperationMemoryDatabaseFiles } from './project-operation-memory-database-files.ts'
 import { projectOperationMemoryDatabases, projectOperationMemoryStoreLayout } from './project-operation-memory-stores.ts'
@@ -9,7 +9,7 @@ import { parseHostProjectMemoryEnvironments } from '@deepseek-ai/dsh-host-contro
 import { rootWorkerOperations } from './root-worker-operations.ts'
 import { TwinBindingReceipts } from './twin-binding-receipts.ts'
 import { createPosixTwinBindingReceiptFile } from './twin-binding-receipt-files.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { parseHostBotGroupPublicKeyring,
   type HostBotGroupPublicKeyring } from '@deepseek-ai/dsh-host-control-protocol'
 import {
@@ -55,6 +55,10 @@ import { ProfileExtensionExecutor } from './profile-extension-executor.ts'
 import { readProfileSkillCatalog, readProfileSkillRuntime } from './skill-worker-client.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { DesktopHost } from './desktop-host.ts'
+import { readWorkbenchBotSessions } from './workbench-bot-session-source.ts'
+import { readWorkbenchPortableSettings } from './workbench-portable-settings-source.ts'
+import { readWorkbenchPluginState } from './workbench-plugin-state-source.ts'
+import { readWorkbenchSkillResources, readWorkbenchSkillSource } from './workbench-skill-source.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { CurrentMigrationExportService } from './current-migration-export.ts'
@@ -518,9 +522,8 @@ export async function startDesktopHostApplication(
   const workers = new ProfileWorkerSupervisor(dependencies.profileWorkerFactory ?? (spec => workerFactory.create(spec)))
   try {
     ownership = await acquireSingleHostLock({ root, pid: process.pid, uid, processNonce: config.processNonce })
-    const registry = new ProfileRegistry({
-      root: join(root, 'registry'), deviceIndexKey: ownerFile(config.deviceIndexKeyPath, uid, 32), clock,
-    })
+    const deviceIndexKey = ownerFile(config.deviceIndexKeyPath, uid, 32)
+    const registry = new ProfileRegistry({ root: join(root, 'registry'), deviceIndexKey, clock })
     const accountAccessVerifier = new DshAccountAccessTokenVerifier(
       pinnedOwnerFile(config.accountKeyringPath, uid, config.accountKeyringSha256).toString('utf8'),
       { now: () => clock.now() },
@@ -717,24 +720,25 @@ export async function startDesktopHostApplication(
       try { botPolicies = BotUpgradePolicies.load(config.bundledPluginsRoot, uid, bundledCatalog) }
       catch (_error) { /* Missing/damaged declarations disable governed upgrades with an actionable policy-unavailable result. */ }
     }
+    const profileDirectory = (profileId: string) => join(root, 'profiles', requiredProfile(registry, profileId).profileId)
+    const managedBotHome = (profileRoot: string, readOnly = false): string | undefined => {
+      const loaded = loadProfileDirectory('dsh', join(profileRoot, 'profiles/web'), config.dshEntrypointPath, { readOnly })
+      const patch = join(profileRoot, 'cordis.patch.yml')
+      const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches,
+        ...(existsSync(patch) ? [loadOverlayPatches('dsh', patch)] : [])])
+      const bot = entries.find(entry => entry.id === 'bot')
+      if (!bot || bot.config === undefined) return 'bot'
+      if (!bot.config || typeof bot.config !== 'object' || Array.isArray(bot.config)) return undefined
+      const home = (bot.config as Record<string, unknown>).home
+      if (home === undefined) return 'bot'
+      return typeof home === 'string' && isAbsolute(home) ? relative(profileRoot, home).split(sep).join('/') : undefined
+    }
     const botUpgrades: BotProfileUpgrades = new BotProfileUpgrades({
       uid, journal: new ProfileUpgradeJournal(join(root, 'control', 'profile-upgrades'), uid),
       ...(bundledCatalog ? { catalog: bundledCatalog } : {}), ...(botPolicies ? { policies: botPolicies } : {}),
       installationId: config.installationId, profile: profileId => requiredProfile(registry, profileId),
-      profileRoot: profileId => join(root, 'profiles', requiredProfile(registry, profileId).profileId),
-      home: (profileId) => {
-        const profileRoot = join(root, 'profiles', requiredProfile(registry, profileId).profileId)
-        const loaded = loadProfileDirectory('dsh', join(profileRoot, 'profiles/web'), config.dshEntrypointPath)
-        const patch = join(profileRoot, 'cordis.patch.yml')
-        const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches,
-          ...(existsSync(patch) ? [loadOverlayPatches('dsh', patch)] : [])])
-        const bot = entries.find(entry => entry.id === 'bot')
-        if (!bot || bot.config === undefined) return 'bot'
-        if (!bot.config || typeof bot.config !== 'object' || Array.isArray(bot.config)) return undefined
-        const home = (bot.config as Record<string, unknown>).home
-        if (home === undefined) return 'bot'
-        return typeof home === 'string' && isAbsolute(home) ? relative(profileRoot, home).split(sep).join('/') : undefined
-      },
+      profileRoot: profileDirectory,
+      home: profileId => managedBotHome(profileDirectory(profileId)),
       target: targetFor, workers, receipts: extensionReceipts,
       materialize: (profile, permit) => materializeWorker(profile, false, () => { permit.assertCurrent() }, permit),
       recoverPackage: (profileId, evidence, context, participant) => {
@@ -1101,6 +1105,56 @@ export async function startDesktopHostApplication(
         return existing.generation
       },
       profilePersistenceGeneration: async profileId => (await targetFor(profileId).activePersistenceConfig()).generation,
+      workbenchSessionSource: async (scope, signal) => {
+        signal.throwIfAborted()
+        const profileRoot = profileDirectory(scope.sourceProfileId)
+        const home = managedBotHome(profileRoot, true)
+        if (home === undefined) throw new HostAuthorityError('unavailable')
+        const ownership = readWorkbenchBotSessions(profileRoot, home, uid)
+        const { generation, sessions } = await targetFor(scope.sourceProfileId).readActiveSessionInspections({
+          maxSessions: 10_000, maxBytes: 64 * 1024 * 1024,
+        }, signal)
+        if (managedBotHome(profileRoot, true) !== home || readWorkbenchBotSessions(profileRoot, home, uid).digest !== ownership.digest) {
+          throw new HostAuthorityError('stale')
+        }
+        return createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-session-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, generation, home, ownership.digest, sessions.map(session => session.revision),
+        ])).digest('hex')
+      },
+      workbenchPortableSettings: (scope, signal) => targetFor(scope.sourceProfileId).inspectActiveGeneration(async (generation) => {
+        const settings = await readWorkbenchPortableSettings(profileDirectory(scope.sourceProfileId), generation, uid, signal)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-portable-settings-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, generation, settings,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, settings }
+      }, signal),
+      workbenchPluginState: async (scope, signal) => {
+        const pluginState = await readWorkbenchPluginState(profileDirectory(scope.sourceProfileId), uid, signal, bundledCatalog)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-plugin-state-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, pluginState,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, plugin_state: pluginState }
+      },
+      workbenchSkillSource: async (scope, signal, selection) => {
+        const source = await readWorkbenchSkillSource(profileDirectory(scope.sourceProfileId), uid, signal, selection)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-skill-source/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, source.kind === 'list' ? source : source.entry,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, skill_source: source }
+      },
+      workbenchSkillResources: async (scope, signal, selection, range) => {
+        if (!selection) throw new HostAuthorityError('invalid_input')
+        const resources = await readWorkbenchSkillResources(profileDirectory(scope.sourceProfileId), uid, signal, selection, range)
+        const fingerprint = createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+          'dsh-workbench-skill-resources/v1', scope.sourceProfileId, scope.sourceBindingGeneration,
+          scope.targetProfileId, scope.targetBindingVersion, selection, resources.kind === 'manifest' ? resources : resources.file,
+        ])).digest('hex') as HostControlSha256
+        return { source_fingerprint: fingerprint, resources }
+      },
       modelClaimRecovery: {
         pendingReceipts: (input: Parameters<LegacyClaimCoordinator['pendingReceipts']>[0]) =>
           claims().pendingReceipts(input),

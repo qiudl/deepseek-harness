@@ -28,6 +28,139 @@ function expectMutationsRejected(source: string, path: readonly string[], values
 }
 
 describe('Host control protocol golden vectors', () => {
+  it('requires both Workbench Session bindings and permits only the source fingerprint in the result', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_session_source'
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'source_profile_selector'], [undefined, '/local/session'])
+    expectMutationsRejected(wire(frame), ['params', 'account_binding_handle'], [undefined, ''])
+    expectMutationsRejected(wire(frame), ['params', 'authority_binding_version'], [undefined, 0])
+    const reply = { version: 1, type: 'result', request_id: requestId, method, result: { source_fingerprint: 'c'.repeat(64) } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(reply)))).toBe(wire(reply))
+    expectMutationsRejected(wire(reply), ['result', 'source_fingerprint'], [undefined, 'c'.repeat(63)])
+    expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private/session'])
+  })
+
+  it('round trips only supported Workbench portable preferences', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_portable_settings'
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'source_profile_selector'], [undefined, '/local/preferences'])
+    expectMutationsRejected(wire(frame), ['params', 'api_key'], ['fixture-secret'])
+    const reply = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64),
+      settings: { locale: 'zh', theme: 'dark', textFontSize: 16, codeFontSize: 12, terminalFontSize: 14 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(reply)))).toBe(wire(reply))
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'theme'], ['midnight', '/local/path', null])
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'locale'], ['mine-private', 'fr', 1])
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'textFontSize'], ['14', 9, 23, 14.5])
+    expectMutationsRejected(wire(reply), ['result', 'settings', 'api_key'], ['fixture-secret'])
+    expectMutationsRejected(wire(reply), ['result', 'settings'], [null, [], undefined])
+  })
+
+  it('bounds portable plugin pins and rejects raw package sources and duplicate identities', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_plugin_state'
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'account_binding_handle'], [undefined, ''])
+    expectMutationsRejected(wire(frame), ['params', 'file'], ['local.yaml'])
+    const bot = { name: 'ds-bot', version: '0.3.8-slark.1', source: 'bundled', enabled: false }
+    const npm = { name: '@scope/tool', version: '1.2.3+metadata', source: 'npm' }
+    const result = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64), plugin_state: { plugins: [npm, bot], unavailable_count: 1 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(result)))).toBe(wire(result))
+    const path = ['result', 'plugin_state']
+    expectMutationsRejected(wire(result), path, [null, [], 'private'])
+    expectMutationsRejected(wire(result), [...path, 'reason'], ['/sensitive/path'])
+    expectMutationsRejected(wire(result), [...path, 'unavailable_count'], [127, -1, '1', 1.5])
+    expectMutationsRejected(wire(result), [...path, 'plugins'], [null, [null], [[]], ['name'], [bot, npm], [bot, bot],
+      [{ ...bot, path: '/local/archive' }], [{ ...bot, name: undefined }], [{ ...bot, name: '/private/package' }],
+      [{ ...bot, name: 'a'.repeat(215) }], [{ ...bot, version: 1 }], [{ ...bot, version: '1'.repeat(65) }],
+      [{ ...bot, version: '^0.3.8' }], [{ ...bot, source: 'file:/local/secret' }], [{ ...bot, enabled: 'false' }]])
+  })
+
+  it('keeps Workbench Skill lists metadata-only and binds a bounded Markdown read to the previewed digest', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_skill_source'
+    const selection = { id: 'flat-example', markdown_digest: 'b'.repeat(64) }
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`, selection,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expectMutationsRejected(wire(frame), ['params', 'selection', 'id'], [null, 'flat-../path', 'flat-', `flat-${'a'.repeat(65)}`, 'a'.repeat(72)])
+    expectMutationsRejected(wire(frame), ['params', 'selection', 'markdown_digest'], [undefined, 'old-revision'])
+    const entry = { ...selection, model_invocable: true, user_invocable: true, has_resources: false }
+    const list = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64), skill_source: { kind: 'list', entries: [entry], unavailable_count: 0 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(list)))).toBe(wire(list))
+    expectMutationsRejected(wire(list), ['result', 'skill_source', 'entries'], [[entry, entry], [{ ...entry, path: '/private' }]])
+    expectMutationsRejected(wire(list), ['result', 'skill_source', 'unavailable_count'], [128, -1, '1'])
+    const markdown = { ...list, result: { ...list.result, skill_source: {
+      kind: 'markdown', entry, markdown_base64url: Buffer.from('Markdown').toString('base64url'),
+    } } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(markdown)))).toBe(wire(markdown))
+    expectMutationsRejected(wire(markdown), ['result', 'skill_source', 'markdown_base64url'], [null, '', 'ZA==', 'A', 'A'.repeat(43692)])
+  })
+
+  it('bounds Skill resource paths, manifest metadata and canonical chunks on the wire', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_skill_resources'
+    const selection = { id: 'bundle-example', markdown_digest: 'b'.repeat(64) }
+    const read = { relative_path: 'references/示例.txt', content_digest: 'c'.repeat(64), offset: 0 }
+    const params = {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`, selection,
+    }
+    const frame = { version: 1, type: 'request', request_id: requestId, method, params: { ...params, read } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(frame)))).toBe(wire(frame))
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire({ ...frame, params })))).toBe(wire({ ...frame, params }))
+    expectMutationsRejected(wire(frame), ['params', 'selection'], [undefined, { id: 'bundle-example' }])
+    expectMutationsRejected(wire(frame), ['params', 'read', 'relative_path'], [null, '', '../asset.txt', 'a\\b', 'a//b',
+      'C:/file', 'file?.txt', 'refs/.env', 'SKILL.md', 'a/aux.txt', 'foo/secrets.json', 'foo/id_ed25519', 'sign.p12',
+      'a/dir. /b', 'a'.repeat(257), 'a/b/c/d/e/f/g/h/i'])
+    expectMutationsRejected(wire(frame), ['params', 'read', 'offset'], [-1, 1.5, 9 * 1024 * 1024])
+    const file = { relative_path: read.relative_path, content_digest: read.content_digest, byte_size: 4 }
+    const manifest = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'a'.repeat(64), resources: { kind: 'manifest', files: [file], unavailable_count: 1 },
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(manifest)))).toBe(wire(manifest))
+    expectMutationsRejected(wire(manifest), ['result', 'resources', 'files'], [[file, file],
+      [file, { ...file, relative_path: read.relative_path.toUpperCase() }], [{ ...file, absolute_path: '/private' }]])
+    expectMutationsRejected(wire(manifest), ['result', 'resources', 'unavailable_count'], [128, -1, '1'])
+    const chunk = { ...manifest, result: { ...manifest.result, resources: {
+      kind: 'chunk', file, offset: 0, bytes_base64url: 'dGFpbA',
+    } } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(chunk)))).toBe(wire(chunk))
+    expectMutationsRejected(wire(chunk), ['result', 'resources', 'bytes_base64url'], [null, '', 'ZA==', 'A', 'dGFpbB', 'A'.repeat(43692)])
+    expectMutationsRejected(wire(chunk), ['result', 'resources', 'offset'], [4, 32_768])
+  })
+
   it('REQ-20261117-0005 bounds installed plugin versions and requires the opt-in result schema', () => {
     const frame = { version: 1, type: 'result', request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110',
       method: 'profile.extensions', result: { state: 'inventory', kind: 'plugin',

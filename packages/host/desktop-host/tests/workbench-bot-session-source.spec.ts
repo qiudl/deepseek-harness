@@ -1,0 +1,174 @@
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { inspectWorkbenchBotSessions, readWorkbenchBotSessions } from '../src/workbench-bot-session-source.ts'
+
+const stateBytes = (fields: object = {}) => Buffer.from(JSON.stringify({
+  version: 1, mainBotIds: ['desk'], bots: { desk: { id: 'desk' } }, rooms: {}, ...fields,
+}))
+
+const readFault = vi.hoisted(() => ({ before: undefined as (() => void) | undefined,
+  after: undefined as (() => void) | undefined }))
+
+vi.mock('node:fs', async (load) => {
+  const actual = await load<typeof import('node:fs')>()
+  return { ...actual, readSync: (fd: number, buffer: Buffer, offset: number, length: number, position: number) => {
+    readFault.before?.()
+    const count = actual.readSync(fd, buffer, offset, length, position)
+    readFault.after?.()
+    return count
+  } }
+})
+
+it('indexes the default Bot chat and explicit per-member room Sessions from an older v1 store', () => {
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    rooms: { team: { members: ['desk'], sessions: { desk: 'team-desk' },
+      segments: { desk: [{ sessionId: 'team-desk-old' }] } } },
+  }))
+  expect(source.owners).toEqual(new Map([
+    ['desk', { kind: 'bot', botId: 'desk', threadId: 'desk', part: 0 }],
+    ['team', { kind: 'room', roomId: 'team', part: 0, bridge: { kind: 'none' } }],
+    ['team-desk', { kind: 'room_member', roomId: 'team', botId: 'desk', part: 1, bridge: { kind: 'none' } }],
+    ['team-desk-old', { kind: 'room_member', roomId: 'team', botId: 'desk', part: 0, bridge: { kind: 'none' } }],
+  ]))
+})
+
+it('keeps independent Bot threads and a room’s own archived parts in order', () => {
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    bots: { desk: { sessionId: 'desk-now', segments: [{ sessionId: 'desk-old' }],
+      openParts: [{ sessionId: 'other-now', segments: [{ sessionId: 'other-old' }] }] } },
+    rooms: { team: { members: ['desk'], sessionId: 'room-now', parts: [{ sessionId: 'room-old' }],
+      log: [{ text: 'room buffer text', sourceKind: 'bridge' }] } },
+    privateArchives: [{ sessionId: 'removed-thread' }],
+  }))
+  expect(source.owners).toEqual(new Map([
+    ['desk-old', { kind: 'bot', botId: 'desk', threadId: 'desk', part: 0 }],
+    ['desk-now', { kind: 'bot', botId: 'desk', threadId: 'desk', part: 1 }],
+    ['other-old', { kind: 'bot', botId: 'desk', threadId: 'other-old', part: 0 }],
+    ['other-now', { kind: 'bot', botId: 'desk', threadId: 'other-old', part: 1 }],
+    ['room-old', { kind: 'room', roomId: 'team', part: 0, bridge: { kind: 'history_only' } }],
+    ['room-now', { kind: 'room', roomId: 'team', part: 1, bridge: { kind: 'history_only' } }],
+  ]))
+})
+
+it('retains bridge ownership for the default room Session before its first rotation', () => {
+  const binding = { roomId: 'team', state: 'active', namespaceId: 'workspace', groupId: 'org',
+    bindingId: 'room-bridge', bindingVersion: 1 }
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    rooms: { team: { id: 'team', members: ['desk'], channelBridge: binding } },
+  }))
+  expect(source.owners.get('team')).toEqual({
+    kind: 'room', roomId: 'team', part: 0,
+    bridge: { kind: 'binding', state: 'active', namespaceId: 'workspace', groupId: 'org',
+      bindingId: 'room-bridge', bindingVersion: 1 },
+  })
+})
+
+it('uses stable fallbacks for an open thread, a room with older parts, and archived room members', () => {
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    bots: { desk: { openParts: [{ sessionId: 'side-thread' }] } },
+    rooms: { team: { members: ['desk'], parts: [{ sessionId: 'earlier-room' }],
+      sessions: { desk: 'current-member' }, segments: { oldBot: [{ sessionId: 'earlier-member' }] } } },
+  }))
+  expect(source.owners.get('side-thread')).toEqual({ kind: 'bot', botId: 'desk', threadId: 'side-thread', part: 0 })
+  expect(source.owners.get('team')).toEqual({ kind: 'room', roomId: 'team', part: 1, bridge: { kind: 'none' } })
+  expect(source.owners.get('current-member')).toEqual({ kind: 'room_member', roomId: 'team', botId: 'desk', part: 0, bridge: { kind: 'none' } })
+  expect(source.owners.get('earlier-member')).toEqual({ kind: 'room_member', roomId: 'team', botId: 'oldBot', part: 0, bridge: { kind: 'none' } })
+})
+
+it('retains bridge evidence for every room part and includes the binding version in the ownership digest', () => {
+  const room = { members: ['desk'], sessionId: 'team', sessions: { desk: 'member' },
+    parts: [{ sessionId: 'prior' }], bridgeRecordSeq: 42 }
+  const history = inspectWorkbenchBotSessions(stateBytes({ rooms: { team: room } }))
+  for (const id of ['team', 'member', 'prior']) expect(history.owners.get(id)).toMatchObject({ bridge: { kind: 'history_only' } })
+  const binding = { roomId: 'team', state: 'ended', namespaceId: 'workspace', groupId: 'org', bindingId: 'bridge',
+    bindingVersion: 2, bridgeToken: 'local-credential' }
+  const source = inspectWorkbenchBotSessions(stateBytes({ rooms: { team: { ...room, channelBridge: binding } } }))
+  expect(source.owners.get('team')).toEqual({ kind: 'room', part: 1, roomId: 'team', bridge: {
+    kind: 'binding', state: 'ended', namespaceId: 'workspace', groupId: 'org', bindingId: 'bridge', bindingVersion: 2,
+  } })
+  const rebound = inspectWorkbenchBotSessions(stateBytes({ rooms: { team: { ...room,
+    channelBridge: { ...binding, bindingVersion: 3, state: 'active' } } } }))
+  expect(rebound.digest).not.toBe(source.digest)
+})
+
+it.each([
+  ['unsupported state', { version: 2 }],
+  ['invalid Session coordinate', { bots: { desk: { sessionId: '/home/workspace' } } }],
+  ['invalid thread array', { bots: { desk: { openParts: {} } } }],
+  ['inconsistent room membership', { rooms: { team: { members: [], sessions: { desk: 'missing-member' } } } }],
+  ['room binding for another room', { rooms: { team: { members: [], channelBridge: { roomId: 'another' } } } }],
+  ['inconsistent external cycle', { externalGroup: { cycles: {
+    wrong: { groupId: 'org', botId: 'desk', memberCycle: 1, sessionId: 'external', revoked: false },
+  } } }],
+])('refuses %s before assigning a Session to a personal conversation', (_name, fields) => {
+  expect(() => inspectWorkbenchBotSessions(stateBytes(fields))).toThrow(/unavailable/u)
+})
+
+it('treats an external cycle as a reference and marks contradictory ownership', () => {
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    bots: { desk: { sessionId: 'shared', segments: [{ sessionId: 'twice' }] }, other: { sessionId: 'twice' } },
+    externalGroup: { cycles: {
+      'org:desk:1': { groupId: 'org', botId: 'desk', memberCycle: 1, sessionId: 'shared', revoked: false },
+      'org:desk:2': { groupId: 'org', botId: 'desk', memberCycle: 2, sessionId: 'only-external', revoked: true },
+    } },
+  }))
+  expect(source.owners.get('shared')).toEqual({ kind: 'ambiguous' })
+  expect(source.owners.get('twice')).toEqual({ kind: 'ambiguous' })
+  expect(source.owners.get('only-external')).toEqual({ kind: 'external', groupId: 'org', botId: 'desk', memberCycle: 2, revoked: true })
+})
+
+it('changes the ownership digest on a rebind without including Bot fields or room messages', () => {
+  const original = inspectWorkbenchBotSessions(stateBytes())
+  expect(inspectWorkbenchBotSessions(stateBytes({ bots: { desk: { name: 'private', apiKey: 'local-only' } } })).digest)
+    .toBe(original.digest)
+  expect(inspectWorkbenchBotSessions(stateBytes({ bots: { desk: { sessionId: 'next' } } })).digest)
+    .not.toBe(original.digest)
+})
+
+it.skipIf(process.platform === 'win32')('distinguishes absent data from malformed ownership and rejects untrusted home paths', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-workbench-bot-source-'))
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+  const uid = process.getuid?.() ?? 0
+  expect(readWorkbenchBotSessions(root, 'bot', uid).owners.size).toBe(0)
+  expect(inspectWorkbenchBotSessions(undefined).owners.size).toBe(0)
+  expect(() => readWorkbenchBotSessions(root, '../other', uid)).toThrow(/unavailable/u)
+  chmodSync(root, 0o755)
+  expect(() => readWorkbenchBotSessions(root, 'bot', uid)).toThrow(/unavailable/u)
+  chmodSync(root, 0o700)
+  mkdirSync(join(root, 'bot'), { mode: 0o700 })
+  expect(readWorkbenchBotSessions(root, 'bot', uid).owners.size).toBe(0)
+  writeFileSync(join(root, 'bot', 'state.json'), stateBytes(), { mode: 0o600 })
+  expect(readWorkbenchBotSessions(root, 'bot', uid).owners.get('desk')).toMatchObject({ kind: 'bot' })
+  chmodSync(join(root, 'bot', 'state.json'), 0o666)
+  expect(() => readWorkbenchBotSessions(root, 'bot', uid)).toThrow(/unavailable/u)
+  chmodSync(join(root, 'bot', 'state.json'), 0o600)
+  writeFileSync(join(root, 'bot', 'state.json'), stateBytes({ externalGroup: { cycles: [] } }))
+  expect(() => readWorkbenchBotSessions(root, 'bot', uid)).toThrow(/unavailable/u)
+  rmSync(join(root, 'bot'), { recursive: true })
+  symlinkSync(root, join(root, 'bot'), 'dir')
+  expect(() => readWorkbenchBotSessions(root, 'bot', uid)).toThrow(/unavailable/u)
+  rmSync(join(root, 'bot'))
+  mkdirSync(join(root, 'bot'), { mode: 0o700 })
+  symlinkSync(join(root, 'bot'), join(root, 'bot', 'state.json'))
+  expect(() => readWorkbenchBotSessions(root, 'bot', uid)).toThrow(/ELOOP/u)
+})
+
+it.each(['truncated', 'replaced'] as const)('discards a %s Bot store during inspection', (fault) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-workbench-bot-race-'))
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+  mkdirSync(join(root, 'bot'), { mode: 0o700 })
+  const file = join(root, 'bot', 'state.json')
+  writeFileSync(file, stateBytes(), { mode: 0o600 })
+  const replacement = join(root, 'bot', 'next.json')
+  writeFileSync(replacement, stateBytes({ bots: { desk: { sessionId: 'changed' } } }), { mode: 0o600 })
+  try {
+    if (fault === 'truncated') readFault.before = () => { truncateSync(file, 0) }
+    else readFault.after = () => { renameSync(replacement, file) }
+    expect(() => readWorkbenchBotSessions(root, 'bot', process.getuid?.() ?? 0)).toThrow(/stale/u)
+  } finally {
+    readFault.before = undefined
+    readFault.after = undefined
+  }
+})

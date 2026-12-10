@@ -1,0 +1,174 @@
+import { createHash } from 'node:crypto'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { inspectBotUpgradeState } from './bot-upgrade-state.ts'
+import { HostAuthorityError } from './types.ts'
+
+type RoomBridgeEvidence =
+  | Readonly<{
+    kind: 'binding'
+    namespaceId: string
+    groupId: string
+    bindingId: string
+    bindingVersion: number
+    state: 'active' | 'ended'
+  }>
+  | Readonly<{ kind: 'history_only' }>
+  | Readonly<{ kind: 'none' }>
+
+/** Private ownership evidence for a persisted Session. Room membership alone grants no right to export text. */
+export type WorkbenchBotSessionOwner =
+  | Readonly<{ kind: 'bot'; botId: string; threadId: string; part: number }>
+  | Readonly<{ kind: 'room'; roomId: string; part: number; bridge: RoomBridgeEvidence }>
+  | Readonly<{ kind: 'room_member'; roomId: string; botId: string; part: number; bridge: RoomBridgeEvidence }>
+  | Readonly<{ kind: 'external'; groupId: string; botId: string; memberCycle: number; revoked: boolean }>
+  | Readonly<{ kind: 'ambiguous' }>
+
+type OwnershipSnapshot = Readonly<{ digest: string; owners: ReadonlyMap<string, WorkbenchBotSessionOwner> }>
+
+const MAX_STATE_BYTES = 8 * 1024 * 1024
+const MANAGED_HOME = /^(?:bot|bot-upgrades\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/u
+
+function unavailable(): never { throw new HostAuthorityError('unavailable') }
+
+function record(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return unavailable()
+  return value as Record<string, unknown>
+}
+
+function coordinate(value: unknown): string {
+  if (typeof value !== 'string' || !/^[!-~]{1,256}$/u.test(value) || /[/\\]/u.test(value)
+    || ['.', '..', '__proto__', 'constructor', 'prototype'].includes(value)) return unavailable()
+  return value
+}
+
+function rows(value: unknown): readonly unknown[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return unavailable()
+  return value
+}
+
+function segments(value: unknown): string[] {
+  return rows(value).map(entry => coordinate(record(entry).sessionId))
+}
+
+function bridgeEvidence(roomId: string, room: Record<string, unknown>): RoomBridgeEvidence {
+  if (room.channelBridge != null) {
+    const binding = record(room.channelBridge)
+    const { bindingVersion, state } = binding
+    if (binding.roomId !== roomId || typeof bindingVersion !== 'number'
+      || !Number.isSafeInteger(bindingVersion) || bindingVersion < 1 || (state !== 'active' && state !== 'ended')) {
+      return unavailable()
+    }
+    return { kind: 'binding', namespaceId: coordinate(binding.namespaceId), groupId: coordinate(binding.groupId),
+      bindingId: coordinate(binding.bindingId), bindingVersion, state }
+  }
+  if ((typeof room.bridgeRecordSeq === 'number' && room.bridgeRecordSeq > 0)
+    || rows(room.log).some(line => record(line).sourceKind === 'bridge')) return { kind: 'history_only' }
+  return { kind: 'none' }
+}
+
+/**
+ * Project the released Bot store's ownership coordinates without retaining Bot configuration or room text.
+ * @param bytes - bounded version-one Bot state, or undefined when the store is absent.
+ * @returns private Session ownership and its stable digest for a Workbench source fence.
+ */
+export function inspectWorkbenchBotSessions(bytes: Uint8Array | undefined): OwnershipSnapshot {
+  let state: ReturnType<typeof inspectBotUpgradeState>
+  try { state = inspectBotUpgradeState(bytes) } catch { return unavailable() }
+  const owners = new Map<string, WorkbenchBotSessionOwner>()
+  const add = (sessionId: string, owner: WorkbenchBotSessionOwner) => {
+    owners.set(sessionId, owners.has(sessionId) ? { kind: 'ambiguous' } : owner)
+  }
+  if (state.value) {
+    const bots = record(state.value.bots)
+    for (const [key, raw] of Object.entries(bots)) {
+      const botId = coordinate(key)
+      const bot = record(raw)
+      const chat = [...segments(bot.segments), coordinate(bot.sessionId ?? botId)]
+      chat.forEach((sessionId, part) => add(sessionId, { kind: 'bot', botId, threadId: botId, part }))
+      for (const rawThread of rows(bot.openParts)) {
+        const thread = record(rawThread)
+        const current = coordinate(thread.sessionId)
+        const previous = segments(thread.segments)
+        const threadId = previous[0] ?? current
+        const chat = [...previous, current]
+        chat.forEach((sessionId, part) => add(sessionId, { kind: 'bot', botId, threadId, part }))
+      }
+    }
+    for (const [key, raw] of Object.entries(record(state.value.rooms))) {
+      const roomId = coordinate(key)
+      const room = record(raw)
+      const bridge = bridgeEvidence(roomId, room)
+      const chat = [...segments(room.parts), coordinate(room.sessionId ?? roomId)]
+      chat.forEach((sessionId, part) => add(sessionId, { kind: 'room', roomId, part, bridge }))
+      const previous = room.segments === undefined ? {} : record(room.segments)
+      const current = room.sessions === undefined ? {} : record(room.sessions)
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+        const botId = coordinate(key)
+        const chat = segments(Object.hasOwn(previous, key) ? previous[key] : undefined)
+        if (Object.hasOwn(current, key)) {
+          const members = rows(room.members)
+          if (!Object.hasOwn(bots, botId) || members.filter(id => id === botId).length !== 1) return unavailable()
+          chat.push(coordinate(current[key]))
+        }
+        chat.forEach((sessionId, part) => add(sessionId, { kind: 'room_member', roomId, botId, part, bridge }))
+      }
+    }
+    const external = state.value.externalGroup === undefined ? {} : record(state.value.externalGroup)
+    const cycles = external.cycles === undefined ? {} : record(external.cycles)
+    for (const [key, raw] of Object.entries(cycles)) {
+      const cycle = record(raw)
+      const groupId = coordinate(cycle.groupId), botId = coordinate(cycle.botId)
+      const { memberCycle, revoked } = cycle
+      if (typeof memberCycle !== 'number' || !Number.isSafeInteger(memberCycle) || memberCycle < 1
+        || typeof revoked !== 'boolean' || key !== `${groupId}:${botId}:${memberCycle}`) return unavailable()
+      add(coordinate(cycle.sessionId), { kind: 'external', groupId, botId, memberCycle, revoked })
+    }
+  }
+  const canonical = [...owners.keys()].sort().map(sessionId => [sessionId, owners.get(sessionId)])
+  return { digest: createHash('sha256').update(JSON.stringify(canonical)).digest('hex'), owners }
+}
+
+/**
+ * Read the Host-resolved Bot home under a private Profile without starting the plugin or normalizing live state.
+ * @param profileRoot - owner-private Profile directory selected by the Host.
+ * @param home - effective managed Bot home relative to that Profile.
+ * @param uid - operating-system owner of the Profile and Bot store.
+ * @returns stable source coordinates, or an empty index when state is absent.
+ */
+export function readWorkbenchBotSessions(profileRoot: string, home: string, uid: number): OwnershipSnapshot {
+  if (!MANAGED_HOME.test(home)) return unavailable()
+  const profileStat = lstatSync(profileRoot)
+  if (!profileStat.isDirectory() || profileStat.uid !== uid || (profileStat.mode & 0o077) !== 0) return unavailable()
+  let directory = realpathSync(profileRoot)
+  for (const segment of home.split('/')) {
+    directory = join(directory, segment)
+    const stat = lstatSync(directory, { throwIfNoEntry: false })
+    if (!stat) return inspectWorkbenchBotSessions(undefined)
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o022) !== 0) return unavailable()
+  }
+  const file = join(directory, 'state.json')
+  let fd: number
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return inspectWorkbenchBotSessions(undefined)
+    throw error
+  }
+  try {
+    const before = fstatSync(fd, { bigint: true })
+    if (!before.isFile() || before.uid !== BigInt(uid) || before.nlink !== 1n || (before.mode & 0o022n) !== 0n
+      || before.size < 1n || before.size > BigInt(MAX_STATE_BYTES)) return unavailable()
+    const bytes = Buffer.alloc(Number(before.size))
+    let offset = 0
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset)
+      if (count === 0) throw new HostAuthorityError('stale')
+      offset += count
+    }
+    const after = lstatSync(file, { bigint: true, throwIfNoEntry: false })
+    if (!after || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
+      || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new HostAuthorityError('stale')
+    return inspectWorkbenchBotSessions(bytes)
+  } finally { closeSync(fd) }
+}

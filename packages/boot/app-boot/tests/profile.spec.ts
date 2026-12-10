@@ -424,6 +424,18 @@ describe('loadProfile', () => {
     })
   })
 
+  it('resolves retired bundle cleanup in memory during a read-only Profile inspection', () => {
+    const anchor = stageInstallation({ 'custom-bundle': { patch: '[]\n' } })
+    const dir = join(tmp(), 'read-only-profile')
+    initProfile(dir, ['@deepseek-ai/dsh-experimental-schedule-bundle', 'custom-bundle'])
+    const manifestFile = join(dir, 'package.json')
+    const before = readFileSync(manifestFile)
+    const profile = loadProfileDirectory('t', dir, anchor, { readOnly: true })
+    expect(profile.layers.map(layer => layer.packageName)).toEqual(['custom-bundle'])
+    expect(profile.skippedBundles).toEqual([])
+    expect(readFileSync(manifestFile)).toEqual(before)
+  })
+
   it.each(['missing package', 'invalid manifest', 'not a bundle', 'missing patch', 'invalid patch'])(
     'skips a bundle with %s, retains selections, and retries it on reread', async (failure) => {
       const anchor = stageInstallation({

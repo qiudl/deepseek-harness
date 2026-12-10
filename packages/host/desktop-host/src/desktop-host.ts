@@ -113,7 +113,7 @@ export class DesktopHost {
   private readonly leases = new Map<ProfileViewLeaseId, ViewLease>()
   private readonly generations = new Map<PersonProfileId, number>()
   private readonly ownerGrants = new Map<string, Map<PersonProfileId, ProfileAccessGrant>>()
-  private readonly collaborationRequests = new Map<string, Map<PersonProfileId, Set<AbortController>>>()
+  private readonly profileRequests = new Map<string, Map<PersonProfileId, Set<AbortController>>>()
   private readonly recoveryCandidates = new Map<OfflineProfileRecoveryCandidateId, RecoveryCandidateState>()
   private readonly recoveryOperations = new Map<OfflineProfileRecoveryOperationId, StoredRecoveryOperationState>()
   private readonly profileRecoveries = new Map<PersonProfileId, OfflineProfileRecoveryOperationId>()
@@ -756,6 +756,37 @@ export class DesktopHost {
   }
 
   /**
+   * Fence a Workbench source read to a signed local selector and a verified destination Account.
+   * @param input - authenticated connection, verified selector claims and destination binding.
+   * @param signal - cancellation owned by the calling request.
+   * @param read - bounded Host read, called with the authorized Profile pair and their revocation signal.
+   * @returns the read result while both Profile grants remain current.
+   */
+  async withWorkbenchExportSource<T>(
+    input: Parameters<DesktopHost['authorizeAccountModelText']>[0] & {
+      readonly source: { readonly profileId: PersonProfileId; readonly bindingGeneration: number }
+    },
+    signal: AbortSignal,
+    read: (scope: { readonly sourceProfileId: PersonProfileId; readonly targetProfileId: PersonProfileId },
+      signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    signal.throwIfAborted()
+    const targetProfileId = this.authorizeAccountModelText(input)
+    const sourceInput = { ...input.source, ownerId: input.ownerId }
+    const sourceProfileId = this.authorizeMigrationProfileSelector(sourceInput)
+    if (sourceProfileId !== targetProfileId && this.options.registry.resolveProfile(sourceProfileId)?.kind !== 'local-anonymous') {
+      throw new HostAuthorityError('profile_mismatch')
+    }
+    return this.withProfileRequests(input.ownerId, new Set([sourceProfileId, targetProfileId]), signal, async (owned) => {
+      const result = await read({ sourceProfileId, targetProfileId }, owned)
+      owned.throwIfAborted()
+      this.authorizeMigrationProfileSelector(sourceInput)
+      if (this.authorizeAccountModelText(input) !== targetProfileId) throw new HostAuthorityError('profile_mismatch')
+      return result
+    })
+  }
+
+  /**
    * Authorize the exact challenged Account using this connection's token-verified binding.
    * @param input - Current binding, connection owner and expected Account identity.
    * @returns Nothing; mismatched identity or a revoked/unverified grant throws.
@@ -787,22 +818,40 @@ export class DesktopHost {
   ): Promise<T> {
     signal.throwIfAborted()
     this.authorizeCollaborationRegistration(account)
-    const profileId = this.authorizeAccountModelText(account), controller = new AbortController()
-    const profiles = this.collaborationRequests.get(account.ownerId) ?? new Map<PersonProfileId, Set<AbortController>>()
-    const requests = profiles.get(profileId) ?? new Set<AbortController>()
-    requests.add(controller); profiles.set(profileId, requests); this.collaborationRequests.set(account.ownerId, profiles)
-    const owned = AbortSignal.any([signal, controller.signal, this.options.registry.profileChangeSignal(profileId)])
-    try {
-      owned.throwIfAborted()
+    const profileId = this.authorizeAccountModelText(account)
+    return this.withProfileRequests(account.ownerId, new Set([profileId]), signal, async (owned) => {
       const result = await execute(profileId, owned)
       owned.throwIfAborted()
       this.authorizeCollaborationRegistration(account)
       if (this.authorizeAccountModelText(account) !== profileId) throw new HostAuthorityError('profile_mismatch')
       return result
+    })
+  }
+
+  private async withProfileRequests<T>(
+    ownerId: string, profileIds: ReadonlySet<PersonProfileId>, signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController()
+    const changes = [...profileIds].map(profileId => this.options.registry.profileChangeSignal(profileId))
+    const profiles = this.profileRequests.get(ownerId) ?? new Map<PersonProfileId, Set<AbortController>>()
+    for (const profileId of profileIds) {
+      const requests = profiles.get(profileId) ?? new Set<AbortController>()
+      requests.add(controller)
+      profiles.set(profileId, requests)
+    }
+    this.profileRequests.set(ownerId, profiles)
+    const owned = AbortSignal.any([signal, controller.signal, ...changes])
+    try {
+      owned.throwIfAborted()
+      return await run(owned)
     } finally {
-      requests.delete(controller)
-      if (!requests.size) profiles.delete(profileId)
-      if (!profiles.size) this.collaborationRequests.delete(account.ownerId)
+      for (const profileId of profileIds) {
+        const requests = profiles.get(profileId)
+        requests?.delete(controller)
+        if (!requests?.size) profiles.delete(profileId)
+      }
+      if (!profiles.size) this.profileRequests.delete(ownerId)
     }
   }
 
@@ -868,7 +917,7 @@ export class DesktopHost {
    * @param ownerId - authenticated connection owner to revoke.
    */
   revokeOwner(ownerId: string): void {
-    for (const requests of this.collaborationRequests.get(ownerId)?.values() ?? [])
+    for (const requests of this.profileRequests.get(ownerId)?.values() ?? [])
       for (const controller of requests) controller.abort(new HostAuthorityError('unauthorized'))
     for (const [leaseId, lease] of this.leases) if (lease.ownerId === ownerId) this.leases.delete(leaseId)
     this.ownerGrants.delete(ownerId)
@@ -887,7 +936,7 @@ export class DesktopHost {
    * @param profileId - Profile whose leases must be revoked.
    */
   revokeProfile(profileId: PersonProfileId): void {
-    for (const profiles of this.collaborationRequests.values()) for (const controller of profiles.get(profileId) ?? [])
+    for (const profiles of this.profileRequests.values()) for (const controller of profiles.get(profileId) ?? [])
       controller.abort(new HostAuthorityError('stale'))
     for (const [leaseId, lease] of this.leases) if (lease.profileId === profileId) this.leases.delete(leaseId)
   }
@@ -902,7 +951,7 @@ export class DesktopHost {
     const profiles = this.ownerGrants.get(ownerId) ?? new Map<PersonProfileId, ProfileAccessGrant>()
     const previous = profiles.get(profileId)
     if (previous && (previous.scope !== scope || previous.accountVerified !== accountVerified || previous.operationId !== operationId)) {
-      for (const controller of this.collaborationRequests.get(ownerId)?.get(profileId) ?? [])
+      for (const controller of this.profileRequests.get(ownerId)?.get(profileId) ?? [])
         controller.abort(new HostAuthorityError('unauthorized'))
     }
     profiles.set(profileId, {

@@ -1,4 +1,5 @@
-import { parseHostBotSessionTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { decodeHostControlFrame, encodeHostControlFrame, parseHostBotSessionTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,8 +7,8 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { parseHostCollaborationSourceTarget, parseHostGroupInputFenceChallenge } from '@deepseek-ai/dsh-host-control-protocol'
 import { FileOwnerJsonlMigrationGenerationTarget } from '@deepseek-ai/dsh-session-persistence-jsonl/src/migration-import.ts'
-import { UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
-import { expectSlarkStartupAdmission } from './slark-startup-admission.ts'
+import { HostControlAuthority, UnixHostClient, UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
+import { expectSlarkStartupAdmission, slarkStartupAdmission } from './slark-startup-admission.ts'
 import type { Config } from '../src/startup.ts'
 import type { ProfileWorkerHandle, ProfileWorkerSpec } from '../src/types.ts'
 import { FileProfileClaimMarkerFiles, ProfileClaimMarker } from '../src/legacy-claim-marker.ts'
@@ -222,6 +223,226 @@ it.skipIf(process.platform === 'win32')('wires Slark federation verification thr
     key: accountPrivateKey, kid: 'fixture', issuer: 'https://accounts.dsh.colorbuyai.com',
     subject: randomUUID(), deviceId: config.installationId, now: NOW,
   })
+})
+
+it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session fingerprint through the composed Host', async () => {
+  const { config, root, accountPrivateKey } = fixture()
+  const shutdown = new AbortController()
+  const cleanup: { close?: () => Promise<void> } = {}
+  onTestFinished(async () => {
+    shutdown.abort()
+    await cleanup.close?.()
+    rmSync(root, { recursive: true, force: true })
+  })
+  let now = NOW
+  let authority: HostControlAuthority | undefined
+  let workerStarts = 0
+  let expireDuringRead = false
+  const { startDesktopHostApplication } = await import('../src/startup.ts')
+  const application = await startDesktopHostApplication(config, { now: () => now }, {
+    platform: 'darwin',
+    createServer: (options) => {
+      const read = options.workbenchSessionSource
+      if (!read) throw new Error('missing Session reader')
+      authority = new HostControlAuthority({ ...options, now: () => now,
+        workbenchSessionSource: async (scope, signal) => {
+          const fingerprint = await read(scope, signal)
+          if (expireDuringRead) now += 15_001
+          return fingerprint
+        },
+      })
+      return new UnixHostServer({ ...options,
+        attestPeer: async () => ({ uid: process.getuid!(), executableSignatureDigest: '2'.repeat(64) }),
+      })
+    },
+    profileWorkerFactory: async () => {
+      workerStarts += 1
+      return { viewOrigin: 'http://127.0.0.1:43123', generation: 1,
+        bootstrapCookie: { name: 'fixture', value: 'private' },
+        closeNotifications: () => undefined, abort: () => undefined, done: Promise.resolve() }
+    },
+  })
+  cleanup.close = () => application.close()
+  if (!authority) throw new Error('missing Host authority')
+  const session = authority.openSession('workbench-owner', shutdown.signal)
+  const client = await UnixHostClient.connectAuthenticatedTransport({
+    trustedInstallationId: config.installationId,
+    trustedInstallationPublicKey: config.installationPublicKey,
+    trustedExecutableSignatureDigest: config.executableSignatureDigest,
+    now: () => now,
+  }, {
+    call: async (request, signal) => {
+      const reply = await session.handleRequest(decodeHostControlFrame(encodeHostControlFrame(request)), signal)
+      if (reply.type === 'result' && reply.method === 'profile.workbench_session_source') {
+        expect(Object.keys(reply.result)).toEqual(['source_fingerprint'])
+      }
+      return decodeHostControlFrame(encodeHostControlFrame(reply))
+    },
+    isConnected: () => !shutdown.signal.aborted,
+    close: () => session.close(),
+  })
+  const slarkAccount = slarkStartupAdmission({ key: accountPrivateKey, kid: 'fixture',
+    issuer: 'https://accounts.dsh.colorbuyai.com', subject: randomUUID(), deviceId: config.installationId, now })
+  const { authorityEnvironmentId, accountBindingHandle, authorityBindingVersion } = slarkAccount
+  const binding = { authorityEnvironmentId, accountBindingHandle, authorityBindingVersion }
+  const unlockMaterial = Buffer.alloc(32, 6).toString('base64url')
+  const local = await client.bootstrapLocalProfile({ keyHandle: 'keychain:local-workbench', unlockMaterial })
+  const input = { ...binding, sourceProfileSelector: local.profileSelector }
+  await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await expect(client.inspectWorkbenchPortableSettings(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await expect(client.inspectWorkbenchPluginState(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await expect(client.inspectWorkbenchSkillSource(input)).rejects.toMatchObject({ code: 'unauthorized' })
+  await client.ensureSlarkAccountProfile(slarkAccount)
+  const target = new FileOwnerJsonlMigrationGenerationTarget(
+    join(root, 'profiles', local.profileId, 'persistence'), process.getuid!(), config.schemaGeneration,
+  )
+  const { generation, root: generationRoot } = await target.activePersistenceConfig()
+  const startsBeforeRead = workerStarts
+  const ownerDirectory = join(root, 'profiles', local.profileId, 'migration-owner-state', String(generation))
+  mkdirSync(ownerDirectory, { recursive: true, mode: 0o700 })
+  const settingsPath = join(ownerDirectory, 'settings.yaml')
+  const firstSettings = {
+    locale: { preference: 'zh' }, 'ui-theme': { preference: 'light', fontSize: 16, textFontFamily: 'local-font' },
+    provider: { apiKey: 'fixture-secret', path: '/private/root', model: 'device-bound' },
+  }
+  writeFileSync(settingsPath, JSON.stringify(firstSettings), { mode: 0o600 })
+  const ownerFiles = readdirSync(ownerDirectory)
+  const portable = await client.inspectWorkbenchPortableSettings(input)
+  expect(portable).toEqual({
+    source_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    settings: { locale: 'zh', theme: 'light', textFontSize: 16 },
+  })
+  expect(readdirSync(ownerDirectory)).toEqual(ownerFiles)
+  writeFileSync(settingsPath, JSON.stringify({
+    ...firstSettings, provider: { ...firstSettings.provider, apiKey: 'new-secret' },
+  }))
+  await expect(client.inspectWorkbenchPortableSettings(input)).resolves.toEqual(portable)
+  const nextSettings = { ...firstSettings, 'ui-theme': { ...firstSettings['ui-theme'], preference: 'system' } }
+  const nextSettingsBytes = JSON.stringify(nextSettings)
+  writeFileSync(settingsPath, nextSettingsBytes)
+  const afterSettings = await client.inspectWorkbenchPortableSettings(input)
+  expect(afterSettings.settings).toEqual({ locale: 'zh', theme: 'system', textFontSize: 16 })
+  expect(afterSettings.source_fingerprint).not.toBe(portable.source_fingerprint)
+  expect(readFileSync(settingsPath, 'utf8')).toBe(nextSettingsBytes)
+  await expect(client.inspectWorkbenchPortableSettings({ ...input, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  const profileWeb = join(root, 'profiles', local.profileId, 'profiles/web')
+  const pluginManifest = join(profileWeb, 'package.json')
+  const pluginPatch = join(profileWeb, 'cordis.patch.yml')
+  mkdirSync(profileWeb, { recursive: true, mode: 0o700 })
+  const pluginSource = { dependencies: { 'ds-bot': `file:.bundled-plugins/${createHash('sha256').update('bundled bot archive').digest('hex')}.tgz`,
+    secret: 'git+https://fixture:private@example.invalid/package' }, dsh: { profile: { bundles: ['secret', 'ds-bot'] } } }
+  writeFileSync(pluginManifest, JSON.stringify(pluginSource), { mode: 0o600 })
+  const disabledPatch = '- id: bot\n  disabled: true\n- id: web-search-auto\n  disabled: true\n'
+  writeFileSync(pluginPatch, disabledPatch, { mode: 0o600 })
+  const disabledPlugins = await client.inspectWorkbenchPluginState(input)
+  expect(disabledPlugins).toEqual({ source_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    plugin_state: { plugins: [{ name: 'ds-bot', version: '0.3.8-slark.1', source: 'bundled', enabled: false }], unavailable_count: 1 } })
+  pluginSource.dependencies.secret = 'file:/different/private/path'
+  const afterSecret = JSON.stringify(pluginSource)
+  writeFileSync(pluginManifest, afterSecret)
+  await expect(client.inspectWorkbenchPluginState(input)).resolves.toEqual(disabledPlugins)
+  expect(readFileSync(pluginManifest, 'utf8')).toBe(afterSecret)
+  expect(readFileSync(pluginPatch, 'utf8')).toBe(disabledPatch)
+  writeFileSync(pluginPatch, disabledPatch.replaceAll('true', 'false'))
+  const enabledPlugins = await client.inspectWorkbenchPluginState(input)
+  expect(enabledPlugins.plugin_state.plugins[0]?.enabled).toBe(true)
+  expect(enabledPlugins.source_fingerprint).not.toBe(disabledPlugins.source_fingerprint)
+  await expect(client.inspectWorkbenchPluginState({ ...input, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  const skills = join(root, 'profiles', local.profileId, 'skills')
+  mkdirSync(skills, { recursive: true, mode: 0o700 })
+  const example = '---\nname: preview\ndescription: Local example\n---\nSelected skill body.\n'
+  const skillFile = join(skills, 'preview.md')
+  writeFileSync(skillFile, example, { mode: 0o600 })
+  const skill = (await client.inspectWorkbenchSkillSource(input)).skill_source
+  if (skill.kind !== 'list') throw Error('missing Skill preview')
+  const [previewed] = skill.entries
+  if (!previewed) throw Error('missing local Skill')
+  const { id, markdown_digest } = previewed
+  expect(id).toBe('flat-preview')
+  expect(markdown_digest).toBe(createHash('sha256').update(example).digest('hex'))
+  const selectedSkill = { ...input, selection: { id, markdown_digest } }
+  await expect(client.inspectWorkbenchSkillSource(selectedSkill)).resolves.toMatchObject({ skill_source: {
+    kind: 'markdown', entry: previewed, markdown_base64url: Buffer.from(example).toString('base64url'),
+  } })
+  expect(readFileSync(skillFile, 'utf8')).toBe(example)
+  writeFileSync(skillFile, example.replace('Selected skill body.', 'A later revision.'))
+  await expect(client.inspectWorkbenchSkillSource(selectedSkill)).rejects.toMatchObject({ code: 'stale' })
+  const bundle = join(skills, 'portable')
+  mkdirSync(bundle, { mode: 0o700 })
+  writeFileSync(join(bundle, 'SKILL.md'), example.replace('name: preview', 'name: portable'), { mode: 0o600 })
+  writeFileSync(join(bundle, 'reference.txt'), 'fixture resource', { mode: 0o600 })
+  writeFileSync(join(bundle, '.env'), 'device only', { mode: 0o600 })
+  const list = (await client.inspectWorkbenchSkillSource(input)).skill_source
+  if (list.kind !== 'list') throw Error('missing local Skill list')
+  const picked = list.entries.find(item => item.id === 'bundle-portable')
+  if (!picked) throw Error('missing portable local Skill')
+  const resourceInput = { ...input, selection: { id: picked.id, markdown_digest: picked.markdown_digest } }
+  const { resources } = await client.inspectWorkbenchSkillResources(resourceInput)
+  expect(resources).toMatchObject({ kind: 'manifest', files: [{ relative_path: 'reference.txt', byte_size: 16 }], unavailable_count: 1 })
+  if (resources.kind !== 'manifest') throw Error('missing Skill resource manifest')
+  const [file] = resources.files
+  if (!file) throw Error('missing portable resource')
+  const resourceRead = { ...resourceInput, read: { relative_path: file.relative_path, content_digest: file.content_digest, offset: 0 } }
+  await expect(client.inspectWorkbenchSkillResources(resourceRead)).resolves.toMatchObject({ resources: {
+    kind: 'chunk', file, offset: 0, bytes_base64url: Buffer.from('fixture resource').toString('base64url'),
+  } })
+  await expect(client.inspectWorkbenchSkillResources({ ...resourceRead, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  writeFileSync(join(bundle, 'reference.txt'), 'resource at a later revision')
+  await expect(client.inspectWorkbenchSkillResources(resourceRead)).rejects.toMatchObject({ code: 'stale' })
+  expect(workerStarts).toBe(startsBeforeRead)
+  const empty = await client.inspectWorkbenchSessionSource(input)
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(empty)
+  await target.importSession(generation, {
+    id: SessionId('private-session'), version: SESSION_FORMAT_VERSION, createdAt: now,
+    isSeeded: false, cwd: '/private/local-workspace',
+  }, [])
+  const before = readdirSync(generationRoot)
+  const populated = await client.inspectWorkbenchSessionSource(input)
+  expect(populated).toMatch(/^[a-f0-9]{64}$/u)
+  expect(populated).not.toBe(empty)
+  expect(readdirSync(generationRoot)).toEqual(before)
+  expect(workerStarts).toBe(startsBeforeRead)
+  const botHome = join(root, 'profiles', local.profileId, 'bot')
+  mkdirSync(botHome, { recursive: true, mode: 0o700 })
+  const botStatePath = join(botHome, 'state.json')
+  const bot = { sessionId: 'private-session', apiKey: 'private-local-value' }
+  const botState = { version: 1, mainBotIds: ['bot'], bots: { bot }, rooms: {} }
+  writeFileSync(botStatePath, JSON.stringify(botState), { mode: 0o644 })
+  const withOwnership = await client.inspectWorkbenchSessionSource(input)
+  expect(withOwnership).not.toBe(populated)
+  bot.apiKey = 'a-different-local-value'
+  writeFileSync(botStatePath, JSON.stringify(botState))
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(withOwnership)
+  const readSessions = FileOwnerJsonlMigrationGenerationTarget.prototype.readActiveSessionInspections
+  const sourceRead = vi.spyOn(FileOwnerJsonlMigrationGenerationTarget.prototype, 'readActiveSessionInspections')
+    .mockImplementationOnce(async function (this: FileOwnerJsonlMigrationGenerationTarget, ...args) {
+      const result = await readSessions.apply(this, args)
+      bot.sessionId = 'rebound-session'
+      writeFileSync(botStatePath, JSON.stringify(botState))
+      return result
+    })
+  try {
+    await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'stale' })
+  } finally { sourceRead.mockRestore() }
+  const withRebind = await client.inspectWorkbenchSessionSource(input)
+  expect(withRebind).not.toBe(withOwnership)
+  expect(mocks.loadProfileDirectory).toHaveBeenCalledWith('dsh', join(root, 'profiles', local.profileId, 'profiles/web'),
+    config.dshEntrypointPath, { readOnly: true })
+  await expect(client.inspectWorkbenchSessionSource({ ...input, authorityBindingVersion: 2 }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  const secondBinding = { ...binding, accountBindingHandle: 'binding:second' }
+  const secondSubject = randomUUID()
+  await client.ensureAccountProfile({ ...secondBinding, issuer: 'https://accounts.dsh.colorbuyai.com', subject: secondSubject,
+    accountAccessToken: accountToken(accountPrivateKey, secondSubject), keyHandle: 'keychain:other-workbench', unlockMaterial })
+  const other = await client.inspectWorkbenchSessionSource({ ...input, ...secondBinding })
+  expect(other).not.toBe(withRebind)
+  expireDuringRead = true
+  await expect(client.inspectWorkbenchSessionSource(input)).rejects.toMatchObject({ code: 'stale' })
+  expireDuringRead = false
+  await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(withRebind)
 })
 
 it.skipIf(process.platform === 'win32')('wires profile, extension, and migration owners into one disposable application', async () => {

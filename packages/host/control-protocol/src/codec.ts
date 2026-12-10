@@ -73,6 +73,13 @@ import { parseHostRootPlanningEvidence } from './root-planning-evidence.ts'
 import { parseHostRootPlanningAttemptDescriptor, parseHostRootPlanningAttemptAuthorityChallenge, parseHostRootPlanningAttemptAuthorityAssertion } from './root-planning-attempt-authority.ts'
 import { parseHostSavedAnalysisFields, parseHostRootAnalysisOutput } from './root-analysis-output.ts'
 import { parseHostRootSubmissionTarget, parseHostRootAnalysisInput, parseHostRootSubmissionDescriptor, parseHostRootAuthorityChallenge, parseHostRootAuthorityAssertion, parseHostRootJournalCommand, parseHostRootJournalMetadata } from './root-authority.ts'
+import { parseWorkbenchPortableSettings } from './workbench-portable-settings.js'
+import { parseWorkbenchPluginState } from './workbench-plugin-state.js'
+import { workbenchSkillLocation, WORKBENCH_SKILL_MAX_ENTRIES, WORKBENCH_SKILL_MAX_MARKDOWN_BYTES,
+  type WorkbenchSkillEntry, type WorkbenchSkillSelection, type WorkbenchSkillSource } from './workbench-skill-source.js'
+import { workbenchSkillResourcePath, WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES, WORKBENCH_SKILL_RESOURCE_MAX_BYTES,
+  WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES, type WorkbenchSkillResource, type WorkbenchSkillResourceRead,
+  type WorkbenchSkillResources } from './workbench-skill-resources.js'
 import type {
   ProfileRecoveryMaterialsDescribeRequest, ProfileRecoveryMaterialsDescribeResult,
   ProfileRecoveryMaterialsValidateRequest, ProfileRecoveryMaterialsValidateResult,
@@ -180,6 +187,16 @@ import type {
   ProfileModelTextResult,
   ProfileStatusRequest,
   ProfileStatusResult,
+  ProfileWorkbenchSessionSourceRequest,
+  ProfileWorkbenchSessionSourceResult,
+  ProfileWorkbenchPortableSettingsRequest,
+  ProfileWorkbenchPortableSettingsResult,
+  ProfileWorkbenchPluginStateRequest,
+  ProfileWorkbenchPluginStateResult,
+  ProfileWorkbenchSkillSourceRequest,
+  ProfileWorkbenchSkillSourceResult,
+  ProfileWorkbenchSkillResourcesRequest,
+  ProfileWorkbenchSkillResourcesResult,
   ProfileEnsureRequest,
   ProfileEnsureResult,
   ProfileBootstrapLocalRequest,
@@ -332,6 +349,96 @@ function signature(value: unknown): HostControlSignature {
 function digest(value: unknown): HostControlSha256 {
   if (typeof value !== 'string' || !SHA256.test(value)) reject()
   return value as HostControlSha256
+}
+
+function workbenchSkillSelection(row: Record<string, unknown>): WorkbenchSkillSelection {
+  if (typeof row.id !== 'string' || !workbenchSkillLocation(row.id)) reject()
+  return { id: row.id, markdown_digest: digest(row.markdown_digest) }
+}
+
+function workbenchSkillEntry(input: unknown): WorkbenchSkillEntry {
+  const row = record(input)
+  exactKeys(row, ['id', 'markdown_digest', 'model_invocable', 'user_invocable', 'has_resources'])
+  if (typeof row.model_invocable !== 'boolean' || typeof row.user_invocable !== 'boolean'
+    || typeof row.has_resources !== 'boolean') reject()
+  return { ...workbenchSkillSelection(row), model_invocable: row.model_invocable,
+    user_invocable: row.user_invocable, has_resources: row.has_resources }
+}
+
+function workbenchSkillSource(input: unknown): WorkbenchSkillSource {
+  const row = record(input)
+  if (row.kind === 'list') {
+    exactKeys(row, ['kind', 'entries', 'unavailable_count'])
+    if (!Array.isArray(row.entries) || typeof row.unavailable_count !== 'number' || !Number.isSafeInteger(row.unavailable_count)
+      || row.unavailable_count < 0 || row.unavailable_count + row.entries.length > WORKBENCH_SKILL_MAX_ENTRIES) reject()
+    let previous = ''
+    const entries = row.entries.map((value: unknown) => {
+      const entry = workbenchSkillEntry(value)
+      if (entry.id <= previous) reject()
+      previous = entry.id
+      return entry
+    })
+    return { kind: 'list', entries, unavailable_count: row.unavailable_count }
+  }
+  exactKeys(row, ['kind', 'entry', 'markdown_base64url'])
+  if (row.kind !== 'markdown' || typeof row.markdown_base64url !== 'string'
+    || row.markdown_base64url.length > Math.ceil(WORKBENCH_SKILL_MAX_MARKDOWN_BYTES * 4 / 3)
+    || !/^[A-Za-z0-9_-]+$/u.test(row.markdown_base64url)) reject()
+  const markdown = Buffer.from(row.markdown_base64url, 'base64url')
+  if (!markdown.length || markdown.byteLength > WORKBENCH_SKILL_MAX_MARKDOWN_BYTES
+    || markdown.toString('base64url') !== row.markdown_base64url) reject()
+  return { kind: 'markdown', entry: workbenchSkillEntry(row.entry), markdown_base64url: row.markdown_base64url }
+}
+
+function workbenchSkillResourceNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > WORKBENCH_SKILL_RESOURCE_MAX_BYTES) reject()
+  return value
+}
+
+function workbenchResourceIdentity(row: Record<string, unknown>): Pick<WorkbenchSkillResource, 'relative_path' | 'content_digest'> {
+  const relativePath = workbenchSkillResourcePath(row.relative_path)
+  if (!relativePath) reject()
+  return { relative_path: relativePath, content_digest: digest(row.content_digest) }
+}
+
+function workbenchResourceRead(input: unknown): WorkbenchSkillResourceRead {
+  const row = record(input)
+  exactKeys(row, ['relative_path', 'content_digest', 'offset'])
+  return { ...workbenchResourceIdentity(row), offset: workbenchSkillResourceNumber(row.offset) }
+}
+
+function workbenchSkillResource(input: unknown): WorkbenchSkillResource {
+  const row = record(input)
+  exactKeys(row, ['relative_path', 'content_digest', 'byte_size'])
+  return { ...workbenchResourceIdentity(row), byte_size: workbenchSkillResourceNumber(row.byte_size) }
+}
+
+function workbenchSkillResources(input: unknown): WorkbenchSkillResources {
+  const row = record(input)
+  if (row.kind === 'manifest') {
+    exactKeys(row, ['kind', 'files', 'unavailable_count'])
+    if (!Array.isArray(row.files) || typeof row.unavailable_count !== 'number' || !Number.isSafeInteger(row.unavailable_count)
+      || row.unavailable_count < 0 || row.unavailable_count + row.files.length > WORKBENCH_SKILL_RESOURCE_MAX_ENTRIES) reject()
+    const names = new Set<string>()
+    let previous = ''
+    const files = row.files.map((value: unknown) => {
+      const file = workbenchSkillResource(value)
+      const key = file.relative_path.normalize('NFC').toLowerCase()
+      if (names.has(key) || file.relative_path <= previous) reject()
+      names.add(key)
+      previous = file.relative_path
+      return file
+    })
+    return { kind: 'manifest', files, unavailable_count: row.unavailable_count }
+  }
+  exactKeys(row, ['kind', 'file', 'offset', 'bytes_base64url'])
+  if (row.kind !== 'chunk' || typeof row.bytes_base64url !== 'string' || !/^[A-Za-z0-9_-]*$/u.test(row.bytes_base64url)
+    || row.bytes_base64url.length > Math.ceil(WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES * 4 / 3)) reject()
+  const file = workbenchSkillResource(row.file), offset = workbenchSkillResourceNumber(row.offset)
+  const bytes = Buffer.from(row.bytes_base64url, 'base64url')
+  if (offset >= Math.max(file.byte_size, 1) || bytes.length !== Math.min(file.byte_size - offset, WORKBENCH_SKILL_RESOURCE_CHUNK_BYTES)
+    || bytes.toString('base64url') !== row.bytes_base64url) reject()
+  return { kind: 'chunk', file, offset, bytes_base64url: row.bytes_base64url }
 }
 
 function skillHubPackagePlan(value: unknown): HostSkillHubPackagePlan {
@@ -2094,6 +2201,9 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Request
   | ProfileRecoveryMaterialsDescribeRequest | ProfileRecoveryMaterialsValidateRequest
   | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
+  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
+  | ProfileWorkbenchSkillSourceRequest
+  | ProfileWorkbenchSkillResourcesRequest
   | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest | ProfileOpenRequest | ProfileOpenLocalRequest
   | ProfileRecoveryInspectRequest | ProfileRecoverOfflineAccountRequest
   | ProfileOpenOfflineAccountRequest | ProfileRecoveryStatusRequest
@@ -2515,6 +2625,31 @@ function decodeProfileRequest(frame: Record<string, unknown>):
       params: { ...authorized(params), profile_selector: profileSelector(params.profile_selector),
         package_receipt: skillHubPackageReceipt(params.package_receipt),
         execution: skillHubExecutionReport(params.execution) } }
+  }
+  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings'
+    || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source'
+    || frame.method === 'profile.workbench_skill_resources') {
+    const selected = frame.method === 'profile.workbench_skill_resources'
+      || frame.method === 'profile.workbench_skill_source' && Object.hasOwn(params, 'selection')
+    const range = frame.method === 'profile.workbench_skill_resources' && Object.hasOwn(params, 'read')
+    exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
+      'authority_binding_version', 'source_profile_selector', ...(selected ? ['selection'] : []), ...(range ? ['read'] : [])])
+    const selection = selected ? record(params.selection) : undefined
+    if (selection) exactKeys(selection, ['id', 'markdown_digest'])
+    const binding = {
+      ...authorized(params), authority_environment_id: uuid(params.authority_environment_id) as HostAuthorityEnvironmentId,
+      account_binding_handle: opaqueHandle(params.account_binding_handle),
+      authority_binding_version: generation(params.authority_binding_version),
+      source_profile_selector: profileSelector(params.source_profile_selector),
+    }
+    if (frame.method === 'profile.workbench_skill_resources') {
+      return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
+        ...binding, selection: workbenchSkillSelection(record(params.selection)),
+        ...(range ? { read: workbenchResourceRead(params.read) } : {}),
+      } }
+    }
+    return { version: 1, type: 'request', request_id: requestId, method: frame.method,
+      params: { ...binding, ...(selection ? { selection: workbenchSkillSelection(selection) } : {}) } }
   }
   if (frame.method === 'profile.status' || frame.method === 'profile.open') {
     exactKeys(params, [
@@ -3032,6 +3167,9 @@ function decodeProfileResult(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Result
   | ProfileRecoveryMaterialsDescribeResult | ProfileRecoveryMaterialsValidateResult
   | ProfileStatusResult | ProfileEnsureResult | ProfileRestoreResult
+  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
+  | ProfileWorkbenchSkillSourceResult
+  | ProfileWorkbenchSkillResourcesResult
   | ProfileBootstrapLocalResult | ProfileRestoreLocalResult | ProfileOpenResult | ProfileOpenLocalResult
   | ProfileRecoveryInspectResult | ProfileRecoverOfflineAccountResult
   | ProfileOpenOfflineAccountResult | ProfileRecoveryStatusResult
@@ -3180,6 +3318,35 @@ function decodeProfileResult(frame: Record<string, unknown>):
   }
   if (frame.method === 'profile.extensions') {
     return { version: 1, type: 'result', request_id, method: 'profile.extensions', result: extensionResponse(result) }
+  }
+  if (frame.method === 'profile.workbench_session_source') {
+    exactKeys(result, ['source_fingerprint'])
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint) } }
+  }
+  if (frame.method === 'profile.workbench_portable_settings') {
+    exactKeys(result, ['source_fingerprint', 'settings'])
+    const settings = parseWorkbenchPortableSettings(result.settings)
+    if (!settings) return reject()
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint), settings } }
+  }
+  if (frame.method === 'profile.workbench_plugin_state') {
+    exactKeys(result, ['source_fingerprint', 'plugin_state'])
+    const pluginState = parseWorkbenchPluginState(result.plugin_state)
+    if (!pluginState) return reject()
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint), plugin_state: pluginState } }
+  }
+  if (frame.method === 'profile.workbench_skill_source') {
+    exactKeys(result, ['source_fingerprint', 'skill_source'])
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint), skill_source: workbenchSkillSource(result.skill_source) } }
+  }
+  if (frame.method === 'profile.workbench_skill_resources') {
+    exactKeys(result, ['source_fingerprint', 'resources'])
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint), resources: workbenchSkillResources(result.resources) } }
   }
   if (frame.method === 'profile.status') {
     if (result.state === 'ready') {

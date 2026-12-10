@@ -1,4 +1,4 @@
-/** Owner-only reader for an active uncompressed migration generation. */
+/** Owner-only readers for active JSONL session generations. */
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
@@ -10,7 +10,7 @@ import { historicalChildCatalogSource } from '@deepseek-ai/dsh-session-format-v3
 import type { SessionFormatArtifact, SessionFormatHeader, SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
 import { parseGenerationLogFilename, scanLog } from './format.ts'
 import { LEASE_FILENAME } from './lease-filename.ts'
-import { createZstdFrameDecoder, scanZstdFrames } from './zstd.ts'
+import { createZstdFrameDecoder, decompressZstdFrame, scanZstdFrames } from './zstd.ts'
 import {
   migrationSourceInventoryDigest,
   type MigrationExportSource,
@@ -19,17 +19,24 @@ import {
 
 const MAX_LOG_BYTES = 256 * 1024 * 1024
 
-type Stored = Readonly<{
-  path: string
-  header: SessionHeader
+/** Count and aggregate byte limits for a local Session preview. */
+export type SessionReadLimits = Readonly<{ maxSessions: number; maxBytes: number }>
+/** Parsed Session events and an opaque revision, kept inside the storage owner. */
+export type StoredSessionInspection = Readonly<{
   inspection: SessionInspection
   revision: ReturnType<typeof SessionPersistenceRevision>
 }>
+type Stored = Readonly<{
+  path: string
+  header: SessionHeader
+  sizeBytes: number
+}> & StoredSessionInspection
 type HistoricalStored = Readonly<{
   path: string
   header: SessionFormatHeader
   artifact: SessionFormatArtifact
   plaintext: Buffer
+  sizeBytes: number
   revision: ReturnType<typeof SessionPersistenceRevision>
 }>
 
@@ -73,15 +80,14 @@ export class SchemaAwareMigrationOwnerStateSource {
 
 /** Production source adapter; it follows no links and decodes through the package-owned JSONL parser. */
 export class FileJsonlMigrationExportSource implements MigrationExportSource {
-  private readonly root: string
+  private readonly reader: FileJsonlSessionReader
 
   constructor(
     root: string,
-    private readonly expectedUid: number,
+    expectedUid: number,
     private readonly ownerState: { read(signal?: AbortSignal): Promise<MigrationOwnerStateBundle> },
   ) {
-    this.root = resolve(root)
-    if (!Number.isSafeInteger(expectedUid) || expectedUid < 0) throw new Error('migration_export_source_invalid')
+    this.reader = new FileJsonlSessionReader(root, expectedUid)
   }
 
   async inventoryDigest(signal?: AbortSignal): Promise<string> {
@@ -96,11 +102,11 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
   }
 
   async listSnapshots(signal?: AbortSignal): Promise<SessionPersistenceSnapshot[]> {
-    return (await this.scan(signal)).map(row => ({ header: structuredClone(row.header), revision: row.revision }))
+    return (await this.reader.scan(signal)).map(row => ({ header: structuredClone(row.header), revision: row.revision }))
   }
 
   async inspect(id: ReturnType<typeof SessionId>, signal?: AbortSignal): Promise<SessionInspection> {
-    const rows = (await this.scan(signal)).filter(row => row.header.id === id)
+    const rows = (await this.reader.scan(signal)).filter(row => row.header.id === id)
     if (rows.length !== 1) throw new Error('migration_source_not_found')
     return structuredClone(rows[0]?.inspection as SessionInspection)
   }
@@ -109,14 +115,44 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
     id: ReturnType<typeof SessionId>,
     signal?: AbortSignal,
   ): Promise<ReturnType<typeof SessionPersistenceRevision> | undefined> {
-    const rows = (await this.scan(signal)).filter(row => row.header.id === id)
+    const rows = (await this.reader.scan(signal)).filter(row => row.header.id === id)
     return rows[0]?.revision
   }
+}
 
-  private async scan(signal?: AbortSignal): Promise<Stored[]> {
+/**
+ * Read session inspections for a Host-owned preview without materializing owner state or a successor generation.
+ * The inspections contain raw local events and must be projected before crossing the Host boundary.
+ * @param root - active session root selected by the authenticated Host.
+ * @param expectedUid - system user that owns the source root and files.
+ * @param limits - positive limits for selected sessions and their aggregate byte footprint.
+ * @param signal - optional cancellation for the read.
+ * @returns inspected events and opaque local revisions, sorted by session ID.
+ */
+export async function readStoredSessionInspections(
+  root: string, expectedUid: number, limits: SessionReadLimits, signal?: AbortSignal,
+): Promise<StoredSessionInspection[]> {
+  if (!Number.isSafeInteger(limits.maxSessions) || limits.maxSessions < 1
+    || !Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1) {
+    throw new Error('migration_export_source_invalid')
+  }
+  const rows = await new FileJsonlSessionReader(root, expectedUid).scan(signal, limits)
+  return rows.map(({ inspection, revision }) => ({ inspection, revision }))
+}
+
+class FileJsonlSessionReader {
+  private readonly root: string
+
+  constructor(root: string, private readonly expectedUid: number) {
+    this.root = resolve(root)
+    if (!Number.isSafeInteger(expectedUid) || expectedUid < 0) throw new Error('migration_export_source_invalid')
+  }
+
+  async scan(signal?: AbortSignal, limits?: SessionReadLimits): Promise<Stored[]> {
     signal?.throwIfAborted()
     const root = await this.checkedDirectory(this.root)
     const pending: (Stored | HistoricalStored)[] = []
+    let totalBytes = 0
     for (const project of await readdir(root, { withFileTypes: true })) {
       signal?.throwIfAborted()
       if (project.name === 'owner-state.json' && project.isFile() && !project.isSymbolicLink()) continue
@@ -149,8 +185,11 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
         const selected = generations.sort((left, right) => right.version - left.version)[0]
         /* v8 ignore next -- validation established a nonempty locally built array, with no async boundary before selection. */
         if (!selected) throw new Error('migration_export_source_unsafe')
-        pending.push(await this.readLog(join(sessionPath, selected.name), compressedGenerations.length > 0,
-          selected.version, signal))
+        if (limits && pending.length >= limits.maxSessions) throw new Error('migration_export_source_too_large')
+        const row = await this.readLog(join(sessionPath, selected.name), compressedGenerations.length > 0,
+          selected.version, signal, limits && limits.maxBytes - totalBytes)
+        totalBytes += row.sizeBytes
+        pending.push(row)
       }
     }
     const ids = new Set<string>()
@@ -171,19 +210,27 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
       childrenByParent.set(parent, children)
     }
     const rows: Stored[] = pending.map((row) => {
+      signal?.throwIfAborted()
       if (!('artifact' in row)) return row
-      const decoded = scanLog(this.upgradeForeignLog(row.plaintext, childrenByParent.get(row.header.id) ?? []))
+      const availableBytes = limits && limits.maxBytes - totalBytes + row.sizeBytes
+      const normalized = this.upgradeForeignLog(row.plaintext, childrenByParent.get(row.header.id) ?? [], availableBytes)
+      const sizeBytes = Math.max(row.sizeBytes, normalized.byteLength)
+      totalBytes += sizeBytes - row.sizeBytes
+      const decoded = scanLog(normalized)
       return { path: row.path, header: decoded.meta,
         inspection: { meta: decoded.meta, inheritedEventCount: decoded.inheritedEventCount, events: decoded.events },
-        revision: row.revision }
+        revision: row.revision, sizeBytes }
     })
     for (const row of pending) {
+      signal?.throwIfAborted()
       if (physicalRevision(await lstat(row.path, { bigint: true })) !== row.revision) throw new Error('migration_source_changed')
     }
     return rows.sort((left, right) => left.header.id.localeCompare(right.header.id, 'en'))
   }
 
-  private async readLog(path: string, zstd: boolean, generationVersion: number, signal?: AbortSignal): Promise<Stored | HistoricalStored> {
+  private async readLog(
+    path: string, zstd: boolean, generationVersion: number, signal?: AbortSignal, remainingBytes?: number,
+  ): Promise<Stored | HistoricalStored> {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
     try {
       const before = await handle.stat({ bigint: true })
@@ -192,7 +239,20 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
         throw new Error('migration_export_source_unsafe')
       }
       signal?.throwIfAborted()
-      const bytes = await readFile(handle)
+      let bytes: Buffer
+      if (remainingBytes === undefined) {
+        bytes = await readFile(handle)
+      } else {
+        if (before.size > BigInt(remainingBytes)) throw new Error('migration_export_source_too_large')
+        bytes = Buffer.alloc(Number(before.size))
+        let offset = 0
+        while (offset < bytes.length) {
+          signal?.throwIfAborted()
+          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+          if (bytesRead === 0) throw new Error('migration_source_changed')
+          offset += bytesRead
+        }
+      }
       signal?.throwIfAborted()
       const after = await handle.stat({ bigint: true })
       if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size
@@ -204,19 +264,38 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
         const frames = scanZstdFrames(bytes)
         if (frames.frames.length === 0 || frames.tornStart !== undefined
           || frames.frames.at(-1)?.end !== bytes.byteLength) throw new Error('migration_export_source_corrupt')
-        const decoder = createZstdFrameDecoder()
         const decodedFrames: Buffer[] = []
         let decodedBytes = 0
-        try {
-          for (const frame of decoder.decode(bytes, frames.frames)) {
+        if (remainingBytes === undefined) {
+          const decoder = createZstdFrameDecoder()
+          try {
+            for (const frame of decoder.decode(bytes, frames.frames)) {
+              signal?.throwIfAborted()
+              decodedBytes += frame.byteLength
+              if (decodedBytes > MAX_LOG_BYTES) throw new Error('migration_export_source_too_large')
+              decodedFrames.push(Buffer.from(frame))
+            }
+          } finally { decoder.close() }
+        } else {
+          const cap = Math.min(MAX_LOG_BYTES, remainingBytes)
+          for (const range of frames.frames) {
             signal?.throwIfAborted()
+            if (decodedBytes >= cap) throw new Error('migration_export_source_too_large')
+            const frame = await decompressZstdFrame(bytes.subarray(range.start, range.end), cap - decodedBytes)
+              .catch((error: unknown) => {
+                if (error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE') {
+                  throw new Error('migration_export_source_too_large')
+                }
+                throw error
+              })
             decodedBytes += frame.byteLength
-            if (decodedBytes > MAX_LOG_BYTES) throw new Error('migration_export_source_too_large')
-            decodedFrames.push(Buffer.from(frame))
+            decodedFrames.push(frame)
           }
-        } finally { decoder.close() }
+          signal?.throwIfAborted()
+        }
         plaintext = Buffer.concat(decodedFrames, decodedBytes)
       }
+      const sizeBytes = Math.max(bytes.byteLength, plaintext.byteLength)
       const newline = plaintext.indexOf(0x0A)
       let physicalHeader: { version?: unknown } | null
       try {
@@ -239,13 +318,13 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
         // stays blocked pending decision A (P5 durable-scope routing, REQ-0019).
         if (!(error instanceof SessionFormatUnsupportedError)) throw error
         const artifact = this.restoreForeignLog(plaintext)
-        return { path, header: artifact.header, artifact, plaintext, revision: physicalRevision(before) }
+        return { path, header: artifact.header, artifact, plaintext, revision: physicalRevision(before), sizeBytes }
       }
       const revision = physicalRevision(before)
       return {
         path, header: decoded.meta,
         inspection: { meta: decoded.meta, inheritedEventCount: decoded.inheritedEventCount, events: decoded.events },
-        revision,
+        revision, sizeBytes,
       }
     } finally {
       await handle.close()
@@ -268,7 +347,9 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
   }
 
   /** Convert only after the complete source inventory supplies child relationships. */
-  private upgradeForeignLog(plaintext: Buffer, children: readonly SessionFormatJsonObject[]): Buffer {
+  private upgradeForeignLog(
+    plaintext: Buffer, children: readonly SessionFormatJsonObject[], maxBytes?: number,
+  ): Buffer {
     const lines = plaintext.toString('utf8').split('\n').filter(line => line.length !== 0)
     const restore = createSessionFormatCatalogWithChildren(children).createRestore(JSON.parse(lines[0] as string), {
       recovery: 'recoverable', validation: 'current',
@@ -278,9 +359,16 @@ export class FileJsonlMigrationExportSource implements MigrationExportSource {
     const header = JSON.stringify(
       sessionFormatCatalog.encodeCurrentHeader(current.header, current.inheritedEventCount),
     )
-    const rows = current.events.map(event => JSON.stringify(sessionFormatCatalog.encodeCurrentEvent(event)))
-    if (rows.length === 0) return Buffer.from(`${header}\n`, 'utf8')
-    return Buffer.from(`${header}\n${rows.join('\n')}\n`, 'utf8')
+    const linesToEncode = [`${header}\n`]
+    let size = Buffer.byteLength(header) + 1
+    if (maxBytes !== undefined && size > maxBytes) throw new Error('migration_export_source_too_large')
+    for (const event of current.events) {
+      const line = `${JSON.stringify(sessionFormatCatalog.encodeCurrentEvent(event))}\n`
+      size += Buffer.byteLength(line)
+      if (maxBytes !== undefined && size > maxBytes) throw new Error('migration_export_source_too_large')
+      linesToEncode.push(line)
+    }
+    return Buffer.from(linesToEncode.join(''), 'utf8')
   }
 
   private async checkedDirectory(path: string): Promise<string> {
