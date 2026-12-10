@@ -44,6 +44,7 @@ import { parseHostCollaborationArchiveStateValue,
 import type { ProfileWorkerHandle, ProfileWorkerSpec } from './types.ts'
 import { HostAuthorityError } from './types.ts'
 import { openRemoteUiWorkerStream } from './remote-ui-stream-client.ts'
+import { PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES } from '@deepseek-ai/dsh-host-control-protocol'
 import { parsePrivateTwinWorkerCommand, parsePrivateTwinWorkerReply, PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES,
   PRIVATE_TWIN_WORKER_PATH, type PrivateTwinWorkerCommand, type PrivateTwinWorkerReply } from './private-twin-worker-protocol.ts'
 
@@ -223,7 +224,7 @@ export class DshWebProfileWorkerFactory {
     this.generation += 1
     return this.handle(child, activated.origin, activated.bootstrapCookie, this.generation,
       modelToken, remoteSessionToken, remoteUiToken, workspaceModelToken, archiveTransitionToken,
-      sourceToken, analysisToken, deliveryToken, referenceToken, workerId, privateTwinToken)
+      sourceToken, analysisToken, deliveryToken, referenceToken, privateTwinToken)
   }
 
   private async waitForOrigin(child: ChildProcess): Promise<{
@@ -291,7 +292,6 @@ export class DshWebProfileWorkerFactory {
     analysisToken: string,
     deliveryToken: string,
     referenceToken: string,
-    workerId: string,
     privateTwinToken?: string,
   ): ProfileWorkerHandle {
     let requestedStop = false
@@ -895,7 +895,8 @@ export class DshWebProfileWorkerFactory {
       body: JSON.stringify(command), signal: active,
     })
     return this.readPrivateResponse(response, active, signal, stopped,
-      command.operation === 'claim' ? PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES : 1024,
+      command.operation === 'execution-session-snapshot' ? PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES + 32
+        : command.operation === 'claim' || command.operation === 'execution-claim' ? PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES : 1024,
       bytes => parsePrivateTwinWorkerReply(command, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))), 'detach')
   }
 
