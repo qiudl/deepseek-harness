@@ -189,8 +189,14 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   const { namespace_id:_namespace,...wire }=business
   const grant={ ...wire,command_digest:collaborationJournalDigest(business),consumer_attempt_id:randomUUID(),consumer_step_id:randomUUID(),
     issued_at:new Date(Date.now()-1000).toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),dispatch_granted:true }
-  const checkpoint = mode === 'checkpoint_failure' ? vi.spyOn(ctx.sessions,'flush').mockRejectedValueOnce(Error('checkpoint persistence failed'))
-    : mode === 'checkpoint_false' ? vi.spyOn(ctx.sessions,'flush').mockResolvedValueOnce(false) : undefined
+  const flush = ctx.sessions.flush.bind(ctx.sessions)
+  const checkpoint = mode === 'checkpoint_failure' || mode === 'checkpoint_false'
+    ? vi.spyOn(ctx.sessions, 'flush').mockImplementation(async (session) => {
+      if (session !== agent.session || !session.snapshotEvents().some(event => event.type === 'step/start')) return flush(session)
+      checkpoint?.mockRestore()
+      if (mode === 'checkpoint_failure') throw Error('checkpoint persistence failed')
+      return false
+    }) : undefined
   const start = { ...query,action:'consumer_start',grant }
   if (mode === 'cancel') {
     const parent = new AbortController(), entered = Promise.withResolvers<undefined>()
@@ -211,8 +217,8 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
     expect(started.status).toBe(200)
     await started.body?.cancel() // Parent loses the reply after the Profile completes its durable operation.
   }
-  checkpoint?.mockRestore()
   await agent.whenIdle()
+  checkpoint?.mockRestore()
   await actualDsBot?.settled()
   expect(adapter.requests).toHaveLength(mode === 'origin' ? 2 : mode === 'success' || mode === 'cancel' ? 1 : 0)
   for(let n=0;n<20;n++) expect((await post(start)).status).toBe(200)

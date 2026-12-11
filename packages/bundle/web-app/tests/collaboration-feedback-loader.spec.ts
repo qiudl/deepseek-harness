@@ -123,11 +123,11 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
   const before = await beforeResponse.json() as { value: { event_count: number; log_digest: string } }
   const enqueue = { ...query, action: 'enqueue', expected_event_count: before.value.event_count, expected_log_digest: before.value.log_digest }
   if (loss === 'before_flush' || loss === 'after_flush') {
-    const persist = ctx.sessionPersistence.flush.bind(ctx.sessionPersistence)
-    const fault = vi.spyOn(ctx.sessionPersistence, 'flush').mockImplementation(async () => {
-      if (agent.inbox.nextStep.length !== 1) return persist()
+    const persist = ctx.sessions.flush.bind(ctx.sessions)
+    const fault = vi.spyOn(ctx.sessions, 'flush').mockImplementation(async (session) => {
+      if (session !== agent.session || agent.inbox.nextStep.length !== 1) return persist(session)
       fault.mockRestore()
-      if (loss === 'after_flush') await persist()
+      if (loss === 'after_flush') await persist(session)
       throw Error('lost storage acknowledgment')
     })
   }
@@ -147,12 +147,13 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
     expect(await (await post(query)).json()).toMatchObject({ value: { status: 'context_applied', continuation_observed: false } })
     checkpoint.mockRestore()
   }
-  const flush = ctx.sessionPersistence.flush.bind(ctx.sessionPersistence)
-  const delayed = vi.spyOn(ctx.sessionPersistence, 'flush').mockImplementationOnce(async () => {
-    await flush()
+  const flush = ctx.sessions.flush.bind(ctx.sessions)
+  const delayed = vi.spyOn(ctx.sessions, 'flush').mockImplementationOnce(async (session) => {
+    const result = await flush(session)
     // New events can arrive after this barrier while the private read awaits membership/storage.
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '结合协作结果继续' }] }))
     await agent.whenIdle()
+    return result
   })
   const bounded: unknown = await (await post(query)).json()
   expect(bounded).toMatchObject({ value: { status: loss === 'model_checkpoint' ? 'context_applied' : 'queued', continuation_observed: false } })
