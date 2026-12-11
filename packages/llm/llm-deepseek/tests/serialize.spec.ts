@@ -23,6 +23,16 @@ const capable = resolveAdapterOptions({ models: [{ id: MODEL, systemPromptUpdate
 const nativeBody = (messages: Message[]) => serialize(options({ messages }), capable, messages, new Map(), () => undefined)
 
 describe('Messages request conversion', () => {
+  it('sends imported text with the original assistant role and without replay blocks', () => {
+    expect(body([
+      user(), { role: 'assistant', content: [{ type: 'text', text: 'previous account answer' }] }, user('follow up'),
+    ]).messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'previous account answer' }] },
+      { role: 'user', content: [{ type: 'text', text: 'follow up' }] },
+    ])
+  })
+
   it('omits saved empty assistant text without changing tool ids or thinking signatures', () => {
     const id = 'toolu_example|toolu_example'
     const content: ContentBlock[] = [

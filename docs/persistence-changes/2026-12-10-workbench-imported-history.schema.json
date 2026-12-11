@@ -1,0 +1,22 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {"key":"event:request/imported-history","kind":"event","event":"request/imported-history","surface":false,"digest":"5b324386270b5b9c20dc8da1f862c6291a3126f871d8470920997387ec883e28"}
+  ],
+  "types": [],
+  "nodes": {
+    "0657d3ca5ac4e7bf": {"kind":"primitive","type":"number"},
+    "229c115f8000c2c3": {"kind":"literal","value":"account-workbench"},
+    "2ecac352952a2c84": {"kind":"array","element":"b56900829f89d6fa"},
+    "3cf4dc8906d0b7a7": {"kind":"object","properties":[{"name":"messages","type":"2ecac352952a2c84","optional":false},{"name":"source","type":"229c115f8000c2c3","optional":false},{"name":"truncated","type":"aa93010d0e521ad7","optional":false}],"indices":[]},
+    "4cd48f3e5108bd6e": {"kind":"primitive","type":"string"},
+    "5b324386270b5b9c": {"kind":"object","properties":[{"name":"data","type":"3cf4dc8906d0b7a7","optional":false},{"name":"ignorable","type":"dacf3d5f3e4ff619","optional":true},{"name":"seq","type":"0657d3ca5ac4e7bf","optional":false},{"name":"time","type":"0657d3ca5ac4e7bf","optional":false},{"name":"type","type":"97986a444a2f03fe","optional":false}],"indices":[]},
+    "68f44f59e91c4139": {"kind":"literal","value":"user"},
+    "8bced3a73c6b25a8": {"kind":"union","types":["68f44f59e91c4139","95c0e88fcf0bafb2"]},
+    "95c0e88fcf0bafb2": {"kind":"literal","value":"assistant"},
+    "97986a444a2f03fe": {"kind":"literal","value":"request/imported-history"},
+    "aa93010d0e521ad7": {"kind":"primitive","type":"boolean"},
+    "b56900829f89d6fa": {"kind":"object","properties":[{"name":"content","type":"4cd48f3e5108bd6e","optional":false},{"name":"role","type":"8bced3a73c6b25a8","optional":false}],"indices":[]},
+    "dacf3d5f3e4ff619": {"kind":"literal","value":true}
+  }
+}

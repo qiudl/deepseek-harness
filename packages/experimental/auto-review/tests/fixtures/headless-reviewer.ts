@@ -21,7 +21,7 @@ export function apply(ctx: Context, config: Config): void {
       yield* next()
       return
     }
-    const texts = options.messages.map(message => message.content.find(block => block.type === 'text')?.text ?? '')
+    const texts = options.messages.map(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])[0] ?? '')
     if (!texts.some(text => text.includes('"role": "user-instruction"'))) {
       throw new Error('headless task has no user authority')
     }

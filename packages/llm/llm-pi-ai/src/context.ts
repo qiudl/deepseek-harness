@@ -22,8 +22,7 @@ import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } f
 /** Join the text blocks of a harness message. */
 function flattenText(message: RequestMessage): string {
   return message.content
-    .filter(block => block.type === 'text')
-    .map(block => block.text)
+    .flatMap(block => block.type === 'text' ? [block.text] : [])
     .join('')
 }
 
@@ -201,7 +200,7 @@ function appendDeveloper(message: Extract<Message, { role: 'developer' }>, optio
 }
 
 function appendAssistant(
-  message: Extract<Message, { role: 'assistant' }>,
+  message: Extract<RequestMessage, { role: 'assistant' }>,
   messages: PiMessage[],
   toolNames: Map<ToolCallId, string>,
   onReplayDegrade?: (reason: string) => void,

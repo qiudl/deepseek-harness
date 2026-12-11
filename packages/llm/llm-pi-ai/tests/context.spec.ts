@@ -82,6 +82,17 @@ function history(role: 'system' | 'assistant', content: ContentBlock[]): Message
 }
 
 describe('pi-ai request context conversion', () => {
+  it('retains portable assistant text as foreign history', () => {
+    const messages = toPiContext(request([
+      user([{ type: 'text', text: 'previous question' }]),
+      { role: 'assistant', content: [{ type: 'text', text: 'previous account answer' }] },
+      user([{ type: 'text', text: 'follow up' }]),
+    ])).messages
+    expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'user'])
+    expect(messages[1]).toMatchObject({ role: 'assistant', api: 'dsh-foreign',
+      content: [{ type: 'text', text: 'previous account answer' }] })
+  })
+
   it.each(['user', 'system', 'assistant', 'tool'] as const)('rejects tool-change blocks in %s history', (role) => {
     for (const type of ['tool-addition', 'tool-removal'] as const) {
       const message = { id: 'invalid', role, source: { kind: 'test' }, content: [{ type, toolName: 'search' }] } as unknown as Message

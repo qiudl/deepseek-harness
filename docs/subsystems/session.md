@@ -150,6 +150,12 @@ interface SessionEventMap {
    * call's capability, not this snapshot from an earlier request.
    */
   'request/context': RequestContext
+  /** Original roles and text from the account history used by this Session's requests. */
+  'request/imported-history': {
+    source: 'account-workbench'
+    truncated: boolean
+    messages: readonly { role: 'user' | 'assistant'; content: string }[]
+  }
   /**
    * Separates inherited or restored history from later lifecycle-owned work.
    * This log-only marker need not be at {@link Session.firstLiveSeq}: a fork
@@ -644,6 +650,14 @@ declare class Session {
    */
   toolHistory(): ToolHistory;
   /**
+   * Derive the exact provider inputs from the Session log, including imported
+   * Account history between the leading system prompt and the live turn.
+   * Imported roles lack provider replay metadata and never enter the native
+   * transcript or tool history.
+   * @returns a fresh array of frozen messages in model order.
+   */
+  deriveRequestMessages(): RequestMessage[];
+  /**
    * Derive the LLM message history by walking the ordered sequences of
    * message-producing events maintained by `surfaceOp` markers. The
    * surface is the single source of derived history: every message-producing
@@ -674,14 +688,16 @@ declare class Session {
 
 ## Derived history: `deriveMessages()` and `deriveEventMessage()`
 
-`Session.deriveMessages()` projects the event log into the `Message[]` the model sees — cached (each surface node projected once, when first seen; a surface rewrite rebuilds) and frozen (a fresh array per call over shared, deep-frozen messages, so mutating logged history through a projection is unrepresentable). `deriveEventMessage(event)` is the per-node pure function the fold applies — public so external reconstructors project a log prefix with exactly the same rules and cannot disagree with the cache. The projection rules:
+`Session.deriveMessages()` projects the messages recorded in the Session log. Each surface node is projected on first read. A surface rewrite rebuilds the cache. Every call returns a fresh array over shared, deeply frozen messages. `deriveEventMessage(event)` applies the same pure projection to one node so an external reader can reconstruct a log prefix.
 
 - `user/message` → a user message carrying exact `content`; an optional envelope remains log-only display metadata.
 - `assistant/message` → an assistant message with the provider and model that produced it plus optional adapter-private replay state. Its embedded compact stream is replay, usage, and UI evidence rather than a second message. An **empty-content** `assistant/message` is also skipped — a max-tokens step cut off with no content still records an `assistant/message` to hold its stream, usage, provider, and model, but a content-less assistant turn must not enter the provider transcript.
 - `tool/result` → a first-class tool-role message carrying its result content and tool-call identity.
 - `user/message` (injected context, i.e. non-`user` source) → a user-role message carrying its `content` verbatim at its chronological position; its typed source names the producer and carries any producer-specific data.
 
-Everything else (`turn/*`, `step/*`, `assistant/attempt`, plugin-owned `llm/retry`) is structural and does not project into a message. Token accounting expands the embedded stream on each `assistant/message` or `assistant/attempt`, while the message's top-level `usage` remains the committed-message authority when present. A failed model-request attempt therefore retains its provider usage without fabricating an assistant message. Current logical validation rejects request headers and assistant messages that omit provider/model instead of guessing a route; supported historical representations are normalized and validated by their adjacent format edge before a current Session exists.
+`deriveRequestMessages()` also includes the text recorded by `request/imported-history` after the leading system prompt. It preserves the imported user and assistant roles for complete request reconstruction.
+
+Other events such as `turn/*`, `step/*`, `assistant/attempt`, and plugin-owned `llm/retry` remain structural outside that projection. Token accounting expands the embedded stream on each `assistant/message` or `assistant/attempt`, while the message's top-level `usage` remains the committed-message authority when present. A failed model-request attempt therefore retains its provider usage without fabricating an assistant message. Current logical validation rejects request headers and assistant messages that omit provider/model instead of guessing a route; supported historical representations are normalized and validated by their adjacent format edge before a current Session exists.
 
 ## Live-session fork API
 

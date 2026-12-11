@@ -408,6 +408,12 @@ export interface SessionEventMap {
    * call's capability, not this snapshot from an earlier request.
    */
   'request/context': RequestContext
+  /** Original roles and text from the account history used by this Session's requests. */
+  'request/imported-history': {
+    source: 'account-workbench'
+    truncated: boolean
+    messages: readonly { role: 'user' | 'assistant'; content: string }[]
+  }
   /**
    * Separates inherited or restored history from later lifecycle-owned work.
    * This log-only marker need not be at {@link Session.firstLiveSeq}: a fork
