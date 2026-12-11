@@ -101,7 +101,8 @@ async function harness(root?: string, existingCwd?: string, isolateDomain: boole
       binding: { kind: 'resolved' as const, target: { project_id: '212', agent_id: 'guide' }, capability_snapshot: 'a'.repeat(64) },
     }],
   })
-  return { root, cwd, ctx, fixtureCtx, controller, controllerContext, workspace, sessionId, source, adapter, prepare, stream, resume, backend, events,
+  return { root, cwd, ctx, fixtureCtx, controller, controllerContext, workspace, sessionId,
+    source, adapter, prepare, stream, resume, backend, events,
     removeDomain, removePersistence,
     sourceFile: join(root, 'state', 'collaboration_source_v2.json'),
     dispose: async () => { await ctx.fiber.dispose(); await facility.closeAll(); await backend.close() },
@@ -409,7 +410,9 @@ describe('Profile-owned collaboration Source capture', () => {
     expect(next.ctx.workspaceRegistry.collaborationSessionIds).toContain(next.sessionId)
     expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(false)
     expect(next.ctx.sessions.get(next.sessionId)).toBeUndefined()
-    const attached = await createLiveSession(next.fixtureCtx, { id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1, isSeeded: false } })
+    const attached = await createLiveSession(next.fixtureCtx, {
+      id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1, isSeeded: false },
+    })
     attached.append('model/selection', { provider: 'fixture', model: 'selected' })
     expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(false)
     const { workspace_id, session_id, source_message_id, source_revision } = captured.snapshot
@@ -441,7 +444,9 @@ describe('Profile-owned collaboration Source capture', () => {
     expect(h.stream).not.toHaveBeenCalled()
     await h.dispose()
     const next = await harness(h.root, h.cwd)
-    const reopened = await createLiveSession(next.fixtureCtx, { id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1, isSeeded: false } })
+    const reopened = await createLiveSession(next.fixtureCtx, {
+      id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1, isSeeded: false },
+    })
     reopened.append('model/selection', { provider: 'fixture', model: 'selected' })
     expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(true)
     await next.dispose()
@@ -2500,11 +2505,13 @@ it.each(['persistence', 'prefix', 'session', 'cancelled'] as const)(
       else f.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [] })
       return root
     })
-    const cancellation = new AbortController(), flush = f.disk.sessionPersistence.flush.bind(f.disk.sessionPersistence)
-    if (mode === 'session' || mode === 'cancelled') vi.spyOn(f.disk.sessionPersistence, 'flush').mockImplementationOnce(async () => {
-      await flush()
+    const cancellation = new AbortController(), sessions = f.h.controllerContext.sessions
+    const flush = sessions.flush.bind(sessions)
+    if (mode === 'session' || mode === 'cancelled') vi.spyOn(sessions, 'flush').mockImplementationOnce(async (session) => {
+      const flushed = await flush(session)
       if (mode === 'session') { await f.unregister(); f.detach() }
       else cancellation.abort(Error('operation-origin-cancelled'))
+      return flushed
     })
     await expect(f.h.controller.captureCollaborationOperationOrigin(command, cancellation.signal)).rejects
       .toThrow(mode === 'cancelled' ? 'operation-origin-cancelled' : 'operation_origin_' + mode)

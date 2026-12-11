@@ -207,6 +207,12 @@ async function waitForCollaborationSourceRead<T>(read: Promise<T>, signal: Abort
   finally { signal.removeEventListener('abort', onAbort) }
 }
 
+/** Compare the service instances behind their scoped Cordis proxies. */
+function sameService(left: object | undefined, right: object | undefined): boolean {
+  return left !== undefined && right !== undefined
+    && (Reflect.get(left, symbols.original) ?? left) === (Reflect.get(right, symbols.original) ?? right)
+}
+
 /** Host service backing the generated `ctx.remote.session` namespace. */
 export class SessionController extends TypertRemoteService {
   /** Whether `create({ sessionId, exactAdopt: true })` keeps that identity or fails without minting another. */
@@ -288,8 +294,6 @@ export class SessionController extends TypertRemoteService {
       const selected = [...this.collaborationConsumerLive.entries()].find(([, value]) => value.commandId === commandId
         && value.sessionId === agent.id), live = selected?.[1]
       const loop = ctx.get('agentLoop'), persistence = ctx.get('sessionPersistence'), session = agent.session
-      const sameService = (left: object | undefined, right: object | undefined) => left !== undefined && right !== undefined
-        && (Reflect.get(left, symbols.original) ?? left) === (Reflect.get(right, symbols.original) ?? right)
       const current = () => ctx.fiber.state === FiberState.ACTIVE && ctx.agents.get(agent.id) === agent
         && ctx.sessions.get(agent.id) === session && sameService(ctx.get('agentLoop'), loop)
         && sameService(ctx.get('sessionPersistence'), persistence)
@@ -514,7 +518,6 @@ export class SessionController extends TypertRemoteService {
       return Promise.resolve({
         meta: attached.header,
         inheritedEventCount: attached.inheritedEventCount,
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
         events: attached.snapshotEvents(),
       })
     }
@@ -537,7 +540,6 @@ export class SessionController extends TypertRemoteService {
     signal?: AbortSignal,
   ): Promise<WorkspaceModelSelection> {
     const { attached, inspection, agent } = await this.inspectCollaborationMembership(sessionId, workspaceId, signal)
-    // oxlint-disable-next-line typescript/no-deprecated -- Capture the attached log after membership revalidation.
     const state = foldModelSelection(attached?.snapshotEvents() ?? inspection.events)
     const latestRequest = inspection.events.findLast(event => event.type === 'request/header')
     const latestHeader = latestRequest?.type === 'request/header' ? latestRequest.data.header : undefined
@@ -1032,14 +1034,15 @@ export class SessionController extends TypertRemoteService {
     const persistence = this.ctx.get('sessionPersistence')
     if (!persistence) throw Error('collaboration_operation_origin_persistence')
     const sessionId = SessionId(command.target.session_id), session = this.ctx.sessions.get(sessionId), count = session?.seq
-    if (count !== undefined) { await persistence.flush(); signal.throwIfAborted() }
+    if (session !== undefined && !await this.ctx.sessions.flush(session)) throw Error('collaboration_operation_origin_persistence')
+    signal.throwIfAborted()
     const handle = await persistence.open(sessionId, 'read', { signal })
     try {
       const { events } = await handle.read(0, count, { signal })
-      if (count === undefined) await persistence.flush()
-      else if (events.length !== count) throw Error('collaboration_operation_origin_prefix')
+      if (count !== undefined && events.length !== count) throw Error('collaboration_operation_origin_prefix')
       await this.inspectCollaborationMembership(sessionId, WorkspaceId(command.target.workspace_id), signal)
       if (this.ctx.sessions.get(sessionId) !== session) throw Error('collaboration_operation_origin_session')
+      if (!sameService(this.ctx.get('sessionPersistence'), persistence)) throw Error('collaboration_operation_origin_persistence')
       signal.throwIfAborted()
       return { root, record: result.record, events, inheritedEventCount: handle.inheritedEventCount,
         consumptionCommitDigest: (collaborationConsumptionCommit(result.record) as
@@ -1443,15 +1446,16 @@ export class SessionController extends TypertRemoteService {
       const observe = async (): Promise<CollaborationFeedbackObservation> => {
         // Read through a fresh storage handle: a live query can include events that have not reached disk.
         const count = session?.seq
-        if (count !== undefined) { await persistence.flush(); await current() }
+        if (session !== undefined && !await this.ctx.sessions.flush(session))
+          throw Error('collaboration_feedback_persistence_unconfirmed')
+        await current()
         const handle = await persistence.open(sessionId, 'read', { signal: owned })
         try {
-          // Cold reads capture their prefix before flushing; live reads cap at the pre-barrier Session sequence.
-          const cold = count === undefined ? await handle.read(0, undefined, { signal: owned }) : undefined
-          if (cold) { await persistence.flush(); await current() }
-          const { events } = cold ?? await handle.read(0, count, { signal: owned })
+          // A detached read is already durable. For a live Session use the pre-flush cut.
+          const { events } = await handle.read(0, count, { signal: owned })
           if (count !== undefined && events.length !== count) throw Error('collaboration_feedback_persistence_unconfirmed')
           await current()
+          if (!sameService(this.ctx.get('sessionPersistence'), persistence)) throw Error('collaboration_feedback_persistence_unavailable')
           persistedEvents = events
           return observeCollaborationFeedback(events, message)
         } finally { await handle.close() }
@@ -2063,7 +2067,9 @@ export class SessionController extends TypertRemoteService {
    * @returns Registered desktop applications for the requested path.
    */
   @Remote('workspacePathApplications')
-  async workspacePathApplications(request: { readonly path: string }, signal: AbortSignal): Promise<readonly SessionWorkspacePathApplication[]> {
+  async workspacePathApplications(
+    request: { readonly path: string }, signal: AbortSignal,
+  ): Promise<readonly SessionWorkspacePathApplication[]> {
     const files = this.ctx.get('desktopFiles')
     return files === undefined ? [] : files.applications(request, signal)
   }

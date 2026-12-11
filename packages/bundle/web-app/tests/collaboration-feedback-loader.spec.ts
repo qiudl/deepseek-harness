@@ -1,4 +1,3 @@
-import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 /** REQ-20261004-0008: real Loader, AgentLoop, JSONL writer and private HTTP feedback path. */
 import { Context } from '@deepseek-ai/cordis'
@@ -70,8 +69,8 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
   ctx.provide('attachments', { imageLimits: { maxImageBytes: 1, maxImagesPerMessage: 1, maxMessageImageBytes: 1, maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
   ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
   ctx.provide('fs', {} as never)
-  installSessionReadTestServices(ctx)
-  const plugins = { storage: Storage, sessions: SessionStore, sessionData: PersistedSessionDataService, persistence: JsonlPersistence, agents: AgentRegistry, llm: LlmRuntime,
+  await installSessionReadTestServices(ctx)
+  const plugins = { storage: Storage, sessions: SessionStore, persistence: JsonlPersistence, agents: AgentRegistry, llm: LlmRuntime,
     prompt: SystemPrompt, tools: Tools, executor: NativeToolRegistry, loop: AgentLoop,
     workspace: WorkspaceRegistry, controller: SessionController, web: WebApp,
     domain: { name: 'feedback-domain', inject: ['storage'], apply(c: Context) {

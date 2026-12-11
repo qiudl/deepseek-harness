@@ -95,11 +95,13 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   const header: SessionHeader = { version: SESSION_FORMAT_VERSION, id: SessionId('source-session'), cwd, createdAt: 1, isSeeded: false }
   ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: async () => [header],
     inspect: async () => ({ meta: header, events: [] }) }) as never)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
+  const fixtureCtx = ctx.isolate('sessionData')
+  await fixtureCtx.plugin(MemorySessionDataService)
   const plugins = {
     ...(sourceOnly ? { commands: CommandRuntime, uploads: FileUploads } : {}),
     // #190 made the analysis owner inject 'tools' (which needs 'systemPrompt'); shipped bundles provide both.
-    storage: Storage, sessions: SessionStore, sessionData: MemorySessionDataService, agents: AgentRegistry, llm: LlmRuntime, workspace: WorkspaceRegistry,
+    storage: Storage, sessions: SessionStore, agents: AgentRegistry, llm: LlmRuntime, workspace: WorkspaceRegistry,
     prompt: SystemPrompt, tools: Tools,
     controller: SessionController, web: WebApp,
     extensions: DeepSeekLlmApiExtensions, inventory: PluginInventory,
@@ -202,7 +204,9 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   ctx.llm.registerAdapter(['fixture'], adapter)
   const workspace = await ctx.workspaceRegistry.create(cwd), sessionId = SessionId('source-session')
   await workspace.attachSession(sessionId)
-  const session = await createLiveSession(ctx, { id: sessionId, meta: { cwd, createdAt: header.createdAt, isSeeded: header.isSeeded } })
+  const session = await createLiveSession(fixtureCtx, {
+    id: sessionId, meta: { cwd, createdAt: header.createdAt, isSeeded: header.isSeeded },
+  })
   session.append('model/selection', { provider: 'fixture', model: 'selected' })
   const referenceText = '\ufeff范围说明😀\r\n只读分析，不修改文件'
   const referenceMessage = createUserMessage({ content: [{ type: 'text', text: referenceText }], source: { kind: 'user' } })

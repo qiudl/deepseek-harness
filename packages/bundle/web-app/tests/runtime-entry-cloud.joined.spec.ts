@@ -1,4 +1,3 @@
-import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { ProjectOperationMemoryNativeDatabase } from '../../../host/desktop-host/src/project-operation-memory-native-database.ts'
 import { readRuntimeEntryFrontier } from '../../../api/session-controller/src/runtime-entry-journal.ts'
 import {
@@ -443,10 +442,10 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
     } as never)
     ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
     ctx.provide('fs', {} as never)
-    installSessionReadTestServices(ctx)
+    await installSessionReadTestServices(ctx)
     const plugins = {
       storage: Storage,
-      sessions: SessionStore, sessionData: PersistedSessionDataService,
+      sessions: SessionStore,
       persistence: JsonlPersistence,
       agents: AgentRegistry,
       llm: LlmRuntime,

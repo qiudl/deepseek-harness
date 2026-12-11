@@ -1,4 +1,3 @@
-import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { DatabaseSync } from 'node:sqlite'
 import { ProjectOperationMemoryDatabase } from '../../../host/desktop-host/src/project-operation-memory-database.ts'
 import { ProjectOperationMemoryDatabaseFiles } from '../../../host/desktop-host/src/project-operation-memory-database-files.ts'
@@ -231,8 +230,8 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
     ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
     ctx.provide('fs', {} as never)
-    installSessionReadTestServices(ctx)
-    const plugins = { storage: Storage, sessions: SessionStore, sessionData: PersistedSessionDataService, persistence: JsonlPersistence, agents: AgentRegistry,
+    await installSessionReadTestServices(ctx)
+    const plugins = { storage: Storage, sessions: SessionStore, persistence: JsonlPersistence, agents: AgentRegistry,
       llm: LlmRuntime, prompt: SystemPrompt, tools: Tools, executor: NativeToolRegistry, loop: AgentLoop,
       workspace: WorkspaceRegistry, controller: SessionController, web: WebApp,
       domain: { name: 'joined-domain', inject: ['storage'], apply(c: Context) {
