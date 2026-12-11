@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinCommand,
+import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinCommand, parseHostPrivateTwinRunHistory,
   parseHostPrivateTwinResult, type HostPrivateTwinCommand, type HostPrivateTwinResult } from '@deepseek-ai/dsh-host-control-protocol'
 import { parsePrivateTwinExecutionResult, parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult, privateTwinFile,
   type PrivateTwinWorkerCommand, type PrivateTwinWorkerReply } from './private-twin-worker-protocol.ts'
@@ -38,6 +38,16 @@ interface Lease {
   upload?: { readonly bytes: Buffer; readonly digest: string; offset: number }
 }
 
+interface HistoryUpload {
+  readonly receipt: string
+  readonly ticket: string
+  readonly digest: string
+  readonly bytes: Buffer
+  readonly receiver: PrivateTwinWorkerReceiver
+  readonly lifetime: AbortSignal
+  offset: number
+}
+
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const stale = (): never => { throw new HostAuthorityError('stale') }
 const MAX_WORKBENCH_TRANSFERS = 8
@@ -47,6 +57,7 @@ export class PrivateTwinTransfer {
   private lease: Lease | undefined
   private readonly executions = new Map<string, ExecutionBinding>()
   private readonly snapshots = new Map<string, Lease>()
+  private readonly historyUploads = new Map<string, HistoryUpload>()
   private tail: Promise<void> | undefined
   private pending = 0
 
@@ -56,6 +67,7 @@ export class PrivateTwinTransfer {
   clear(): void {
     this.lease = undefined
     this.snapshots.clear()
+    this.historyUploads.clear()
     for (const binding of this.executions.values()) this.revokeExecution(binding)
   }
 
@@ -97,6 +109,7 @@ export class PrivateTwinTransfer {
           command.operation === 'execution-release') return await this.executionControl(command, authority, profile)
       if (command.operation === 'execution-session-prepare' || command.operation === 'execution-session-prompt' ||
           command.operation === 'execution-session-snapshot') return await this.sessionControl(command, authority, profile)
+      if (command.operation === 'execution-session-history') return await this.uploadHistory(command, authority, profile)
       if (command.operation === 'execution-session-read') {
         const entry = Array.from(this.snapshots).find(([, snapshot]) => snapshot.ticket === command.ticket)
         if (!entry) return stale()
@@ -177,6 +190,55 @@ export class PrivateTwinTransfer {
 
   private executionForTicket(ticket: string): ExecutionBinding | undefined {
     return Array.from(this.executions.values()).find(binding => binding.lease?.ticket === ticket)
+  }
+
+  private async uploadHistory(command: Extract<HostPrivateTwinCommand, { operation: 'execution-session-history' }>,
+    authority: TransferAuthority, profile: string): Promise<HostPrivateTwinResult> {
+    const { receipt, ticket } = command
+    const scope = JSON.stringify([authority.key, profile, receipt])
+    let upload = this.historyUploads.get(scope)
+    if (!upload) {
+      if (command.offset !== 0) return stale()
+      if (this.historyUploads.size >= MAX_WORKBENCH_TRANSFERS) throw new HostAuthorityError('busy')
+      const receiver = authority.capture(profile)
+      receiver.assertCurrent()
+      const lifetime = AbortSignal.timeout(12_000)
+      const created: HistoryUpload = { receipt, ticket, digest: command.digest,
+        bytes: Buffer.alloc(command.total_bytes), receiver, lifetime, offset: 0 }
+      this.historyUploads.set(scope, created)
+      lifetime.addEventListener('abort', () => {
+        if (this.historyUploads.get(scope) === created) this.historyUploads.delete(scope)
+      }, { once: true })
+      upload = created
+    }
+    const live = upload
+    const signal = AbortSignal.any([this.connection, authority.signal, live.lifetime])
+    try {
+      signal.throwIfAborted()
+      if (ticket !== live.ticket || command.digest !== live.digest || command.total_bytes !== live.bytes.length ||
+          command.offset !== live.offset || authority.authorize() !== profile) return stale()
+      live.receiver.assertCurrent()
+      const part = Buffer.from(command.bytes, 'base64url')
+      part.copy(live.bytes, live.offset)
+      live.offset += part.length
+      if (live.offset < live.bytes.length) return { state: 'staged', ticket, next_offset: live.offset }
+      if (digest(live.bytes) !== live.digest) return stale()
+      const history = parseHostPrivateTwinRunHistory(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(live.bytes)))
+      const remaining = history.expiresAtMs - Date.now()
+      if (remaining <= 0) return stale()
+      const active = AbortSignal.any([signal, AbortSignal.timeout(Math.min(remaining, 120_000))])
+      const worker = { operation: command.operation, receipt: live.receipt, history } as const
+      parsePrivateTwinWorkerReply(worker, await live.receiver.operate(worker, active))
+      active.throwIfAborted()
+      if (this.historyUploads.get(scope) !== live || authority.authorize() !== profile ||
+          history.expiresAtMs <= Date.now()) return stale()
+      live.receiver.assertCurrent()
+      this.historyUploads.delete(scope)
+      return { state: 'completed', ticket }
+    } catch (error) {
+      this.historyUploads.delete(scope)
+      throw error
+    }
   }
 
   private async sessionControl(command: Extract<HostPrivateTwinCommand, {

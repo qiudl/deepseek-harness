@@ -187,6 +187,8 @@ No runtime invariant companion is published: the codec validates the complete wi
 
 The Main-only `profile.private_twin` method uses the existing Account-bound connection. The codec bounds each payload fragment to 24 KiB. Claim metadata includes the Profile, ticket, total byte count and SHA-256 digest. The Native Host validates the current worker, offsets and digest before returning a result to the worker.
 
+An Account Workbench run can send portable history over this connection. The upload binds the run receipt, conversation head and lease to the Account connection and the worker captured for its first fragment. It accepts at most 32 user or assistant messages and 64 KiB of UTF-8 text. The worker receives one typed payload after the complete byte count, digest and lease expiry have been checked.
+
 A Main client explicitly opts into Slark reads by calling `claim` with `slarkRead: true`. Only that claim may carry a read request from the Worker. The Account, Profile and ticket checks remain in force for every result fragment. Slark authorizes the target resource before completing the request.
 
 `parseHostRemoteSessionJson` exposes the existing Host JSON limits to private-worker consumers. It detaches parsed data and rejects nonfinite numbers, unsafe keys, excess depth/count and oversized strings; it grants no operation authority.

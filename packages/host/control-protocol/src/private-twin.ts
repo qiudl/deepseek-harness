@@ -9,6 +9,8 @@ export const PRIVATE_TWIN_CONTROL_RESULT_BYTES = 6 * 128 * 1024 + 8192
 export const PRIVATE_TWIN_EXECUTION_RESULT_BYTES = 65_536
 /** Maximum serialized size of one private Workbench session snapshot. */
 export const PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES = 1_048_576
+/** Maximum serialized portable history, including JSON escaping and its scope metadata. */
+export const PRIVATE_TWIN_RUN_HISTORY_BYTES = 6 * 65_536 + 8192
 /** Preset for the dedicated native Workbench session associated with one receipt. */
 export const PRIVATE_TWIN_WORKBENCH_PRESET = 'private-workbench-turn'
 
@@ -25,6 +27,7 @@ export type HostPrivateTwinCommand =
   | { readonly operation: 'execution-claim'; readonly receipt: string }
   | { readonly operation: 'execution-release'; readonly receipt: string }
   | { readonly operation: 'execution-session-prepare'; readonly receipt: string }
+  | ({ readonly operation: 'execution-session-history'; readonly receipt: string; readonly offset: number; readonly bytes: string } & PrivateTwinTransfer)
   | { readonly operation: 'execution-session-prompt'; readonly receipt: string; readonly encoded_content: string }
   | { readonly operation: 'execution-session-snapshot'; readonly receipt: string }
   | { readonly operation: 'execution-session-read'; readonly ticket: string; readonly offset: number }
@@ -41,6 +44,18 @@ export type HostPrivateTwinMainBot = Readonly<{
   revision: number
   botId: string
   sessionId: string
+}>
+
+/** Main-private portable history for one account run at a fixed conversation head. */
+export type HostPrivateTwinRunHistory = Readonly<{
+  workbenchId: string
+  conversationId: string
+  generation: string
+  headRevision: string
+  leaseEpoch: string
+  expiresAtMs: number
+  historyTruncated: boolean
+  history: readonly Readonly<{ role: 'user' | 'assistant'; content: string }>[]
 }>
 
 /** Project binding proof for one Bot, scoped to its committed home assignments. */
@@ -124,6 +139,34 @@ function transfer(row: Record<string, unknown>, max: number): PrivateTwinTransfe
 }
 
 /**
+ * Validate the portable user and assistant text and its run scope.
+ * @param value - Untrusted history payload.
+ * @returns A detached history with its conversation head and lease.
+ */
+export function parseHostPrivateTwinRunHistory(value: unknown): HostPrivateTwinRunHistory {
+  const row = record(value, ['workbenchId', 'conversationId', 'generation', 'headRevision', 'leaseEpoch',
+    'expiresAtMs', 'historyTruncated', 'history'])
+  const { generation, headRevision, leaseEpoch, historyTruncated, history } = row
+  if (typeof generation !== 'string' || /^[1-9][0-9]{0,18}$/u.exec(generation)?.[0] !== generation ||
+      typeof headRevision !== 'string' || /^(0|[1-9][0-9]{0,18})$/u.exec(headRevision)?.[0] !== headRevision ||
+      typeof leaseEpoch !== 'string' || /^[1-9][0-9]{0,18}$/u.exec(leaseEpoch)?.[0] !== leaseEpoch ||
+      typeof historyTruncated !== 'boolean' || !Array.isArray(history) || history.length > 32) return invalid()
+  let totalBytes = 0
+  const messages = Array.from(history, (entry: unknown): HostPrivateTwinRunHistory['history'][number] => {
+    const { role, content } = record(entry, ['role', 'content'])
+    if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string' || !content.trim() || content.includes('\0'))
+      return invalid()
+    const bytes = Buffer.from(content, 'utf8')
+    totalBytes += bytes.length
+    if (bytes.length > 32_768 || totalBytes > 65_536 || bytes.toString('utf8') !== content) return invalid()
+    return { role, content }
+  })
+  return { workbenchId: profileId(row.workbenchId), conversationId: profileId(row.conversationId),
+    generation, headRevision, leaseEpoch, expiresAtMs: bounded(row.expiresAtMs, 1, Number.MAX_SAFE_INTEGER),
+    historyTruncated, history: messages }
+}
+
+/**
  * Validate a bounded transfer command.
  * @param value - Untrusted control frame payload.
  * @returns A detached command with an exact shape.
@@ -160,6 +203,13 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
       const content = bytes.toString('utf8')
       if (!content.trim() || content.includes('\0') || !Buffer.from(content, 'utf8').equals(bytes)) return invalid()
       return { operation, receipt: executionReceipt(row.receipt), encoded_content }
+    }
+    case 'execution-session-history': {
+      record(row, ['operation', 'receipt', 'ticket', 'total_bytes', 'digest', 'offset', 'bytes'])
+      const header = transfer(row, PRIVATE_TWIN_RUN_HISTORY_BYTES)
+      const offset = bounded(row.offset, 0, header.total_bytes - 1)
+      const bytes = base64(row.bytes, Math.min(PRIVATE_TWIN_CONTROL_CHUNK_BYTES, header.total_bytes - offset))
+      return { operation, receipt: executionReceipt(row.receipt), ...header, offset, bytes }
     }
     case 'project-role':
       record(row, ['operation', 'botId'])
