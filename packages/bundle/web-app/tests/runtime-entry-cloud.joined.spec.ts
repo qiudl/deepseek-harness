@@ -479,9 +479,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
             config:
               id === 'persistence'
                 ? { root: join(root, 'sessions'), compression: 'none' }
-                : id === 'controller'
-                  ? { nativeOpen: false }
-                  : {},
+                : {},
           })),
       ),
     )

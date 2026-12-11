@@ -240,7 +240,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       } } }
     await writeFile(join(root, 'cordis.yml'), JSON.stringify(Object.keys(plugins).filter(id => id !== 'web').map(id => ({
       id, name: `joined:${id}`, config: id === 'persistence' ? { root: join(root, 'sessions'), compression: 'none' }
-        : id === 'controller' ? { nativeOpen: false } : {},
+        : {},
     }))))
     ctx.baseUrl = pathToFileURL(root).href + '/'
     await ctx.plugin(Loader); ctx.loader.builtins.include = Include

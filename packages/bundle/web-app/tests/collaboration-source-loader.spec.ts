@@ -116,7 +116,7 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   await writeFile(join(directory, 'cordis.yml'), JSON.stringify(Object.keys(plugins).map(id => ({ id, name: `source-test:${id}`,
     ...(id === 'web' && mode === 'analysis-missing-domain' ? { isolate: { storageDomain: true } } : {}),
     config: id === 'web' ? { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] }
-      : id === 'controller' ? { nativeOpen: false } : {} }))))
+      : {} }))))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include

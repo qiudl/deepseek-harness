@@ -116,7 +116,7 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   await writeFile(join(directory, 'cordis.yml'), JSON.stringify(Object.keys(plugins).map(id => ({ id, name: `feedback:${id}`,
     config: id === 'persistence' ? { root: join(directory, 'sessions'), compression: 'none' }
       : id === 'web' ? { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] }
-        : id === 'controller' ? { nativeOpen: false } : {} }))))
+        : {} }))))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader); ctx.loader.builtins.include = Include
   const internal = ctx.loader.internal
