@@ -12,7 +12,7 @@ Source: [`packages/skill/skill/src/index.ts`](../../packages/skill/skill/src/ind
 
 The registry is host+per-scope layered, the shape the [tools registry](tools.md) established over [dsh-scope](../../packages/core/scope): a registration files into the layer of its calling context's scope, so host rows and repository plugins land in the global layer while a plugin mounted by an agent preset's standing composition lands in that preset's layer, and provider names are unique per layer rather than process-wide. A read merges the global layer with the viewing scope's chain — the nearest layer's entry wins a duplicate skill name outright, and the rank order below decides duplicates only within one layer. Discovery caches are keyed by the resolved scope chain, so re-parenting a scope (a blank-session recompose) is visible to the next read without a registry mutation.
 
-Within one layer, duplicate names resolve by rank, provider order, then local order; summaries sort by name. A rejected `list()` is logged and omitted from an incomplete observation, while an explicit incomplete observation contributes usable candidates without making the result cacheable; malformed candidates fail fast. Each provider factory receives a registration-scoped control whose `invalidate()` clears completed catalogs only while that exact registration remains active and whose signal aborts on failed registration or disposal. An in-flight discovery retries once when its provider generation changes; a second change returns the latest candidates incomplete and uncached. Provider and runtime mutations emit the unfiltered `skills/change` invalidation event; it carries no diff, so consumers refetch `snapshot()` with their own lookup options.
+Within one layer, duplicate names resolve by rank, provider order, then local order; summaries sort by name. A rejected `list()` is logged and omitted from an incomplete observation, while an explicit incomplete observation contributes usable candidates without making the result cacheable; malformed candidates fail fast as `SkillError` with `SKILL_INVALID_DEFINITION`. Each provider factory receives a registration-scoped control whose `invalidate()` clears completed catalogs only while that exact registration remains active and whose signal aborts on failed registration or disposal. An in-flight discovery retries once when its provider generation changes; a second change returns the latest candidates incomplete and uncached. Provider and runtime mutations emit the unfiltered `skills/change` invalidation event; it carries no diff, so consumers refetch `snapshot()` with their own lookup options.
 
 An array returned by `SkillProvider.list()` is complete-discovery shorthand. `SkillProviderObservation` lets a provider expose candidates that remain directly loadable while reporting that the observation is not authoritative.
 
@@ -36,7 +36,7 @@ interface SkillProvider {
    * plugins register synchronously during `apply()`; remote initialization,
    * authentication, and discovery are awaited inside this method. Implementations
    * should settle promptly when `options.signal` aborts.
-   * @param options - lookup options; `cwd` selects workspace-sensitive skills and `signal` cancels work.
+   * @param options - lookup options; `cwd` and `environment` select workspace-sensitive skills and `signal` cancels work.
    * @returns provider candidates as a complete-array shorthand, or an explicit
    *   observation when usable candidates came from incomplete discovery.
    */
@@ -44,7 +44,7 @@ interface SkillProvider {
   /**
    * Load a complete skill body for a previously listed candidate.
    * @param candidate - the winning candidate originally returned by this provider.
-   * @param options - lookup options; `cwd` selects workspace-sensitive skills and `signal` cancels work.
+   * @param options - lookup options; `cwd` and `environment` select workspace-sensitive skills and `signal` cancels work.
    * @returns the full skill body, or `undefined` if it is no longer loadable.
    */
   readonly get: (candidate: SkillCandidate, options: SkillLookupOptions) => Promise<SkillDefinition | undefined>
@@ -187,7 +187,7 @@ type SkillRegistration = Omit<SkillDefinition, 'invocation' | 'provider'> & {
 
 ## Lookup and configuration
 
-Skill lookup is cwd-sensitive because providers may expose workspace-local skills, and its optional signal cancels provider work for the caller. Registry reads additionally take the viewing scope — consumers pass the calling agent, which is its own scope key — through `SkillViewOptions`; the registry consumes `scope` for layer selection, and providers read only their `SkillLookupOptions` contract from the same borrowed options object. Cancellation is checked before and after catalog selection, including cache hits, and races both discovery and full-definition loading. If no git root is found, the local provider treats the supplied cwd itself as the project root.
+Skill lookup is cwd-sensitive because providers may expose workspace-local skills; `environment` names the non-local tool environment whose filesystem holds `cwd`, so a provider reads project skills there and keeps host-installed skills on the host, and the registry neither serves nor stores such a lookup from its catalog cache because no provider watches another machine's files. Its optional signal cancels provider work for the caller. Registry reads additionally take the viewing scope — consumers pass the calling agent, which is its own scope key — through `SkillViewOptions`; the registry consumes `scope` for layer selection, and providers read only their `SkillLookupOptions` contract from the same borrowed options object. Cancellation is checked before and after catalog selection, including cache hits, and races both discovery and full-definition loading. If no git root is found, the local provider treats the supplied cwd itself as the project root.
 
 Full definitions are not cached by the registry. Each `get()` calls the winning provider with the selected candidate, so the local provider rereads the current body. A definition whose name no longer matches that candidate is rejected and invalidates the exact provider for rediscovery.
 
@@ -196,6 +196,11 @@ Full definitions are not cached by the registry. Each `get()` calls the winning 
 interface SkillLookupOptions {
   /** Workspace selector for the current lookup. */
   readonly cwd?: string | undefined
+  /**
+   * Handle of the non-local tool environment whose filesystem holds `cwd`; undefined for the host's own files.
+   * Providers read workspace-sensitive skills there and keep reading host-installed skills on the host.
+   */
+  readonly environment?: string | undefined
   /** Abort discovery or loading work for the current caller. */
   readonly signal?: AbortSignal | undefined
 }
@@ -318,7 +323,8 @@ register(skill: SkillRegistration): () => void
  * model or user invocation policy at their operational boundary. Lookup
  * options and provider candidates are readonly same-process values borrowed
  * throughout discovery.
- * @param options - view options; `scope` selects the viewing agent's layers, `cwd` selects project roots, and `signal` cancels discovery.
+ * @param options - view options; `scope` selects the viewing agent's layers, `cwd` and `environment` select project roots, and
+ *   `signal` cancels discovery. A lookup that names an `environment` is never served from or stored in the catalog cache.
  * @returns all sorted winning summaries.
  */
 async list(options: SkillViewOptions = {}): Promise<SkillSummary[]>
@@ -327,7 +333,8 @@ async list(options: SkillViewOptions = {}): Promise<SkillSummary[]>
  * Observe the current invocation-neutral catalog and whether discovery completed within a stable revision.
  * Incomplete observations are never cached, allowing consumers to retain last-good state and
  * retry on their next request boundary.
- * @param options - view options; `scope` selects the viewing agent's layers, `cwd` selects project roots, and `signal` cancels discovery.
+ * @param options - view options; `scope` selects the viewing agent's layers, `cwd` and `environment` select project roots, and
+ *   `signal` cancels discovery. A lookup that names an `environment` is never served from or stored in the catalog cache.
  * @returns sorted summaries plus discovery-completeness state.
  */
 async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot>
@@ -338,13 +345,37 @@ async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot>
  * loading so an uncooperative provider cannot hang the caller.
  * @param name - kebab-case skill name.
  * @param options - view options; `scope` selects the viewing agent's layers,
- *   `cwd` selects workspace-sensitive skills, and `signal` cancels work.
+ *   `cwd` and `environment` select workspace-sensitive skills, and `signal` cancels work.
  * @returns the full skill, including body content, or `undefined`.
  */
 async get(name: string, options: SkillViewOptions = {}): Promise<SkillDefinition | undefined>
 ```
 
 Source: [`packages/skill/skill/src/index.ts`](../../packages/skill/skill/src/index.ts)
+
+<a id="ctxupstreamskills--upstreamskills"></a>
+
+### `ctx.upstreamSkills` — `UpstreamSkills`
+
+Holds what CLI app plugins register: for each plugin, the entry skill and the download of the upstream files it indexes.
+
+```ts cordis-catalog
+/**
+ * Register the calling plugin's entry skill and start downloading the upstream files unless they are in place. The
+ * download starts at load so that a session without a client also gets the skill; a failure is logged as a warning
+ * and the files stay missing until a call of `install()` downloads them. In a profile, the files go to that
+ * profile's own directory for the plugin, and the registration deletes the other pins there once, the first time its
+ * own pin is in place. The registration belongs to the calling plugin: unloading that plugin aborts the download and
+ * removes the entry skill.
+ * @param registration - the plugin's provider name, entry, pinned files, and optional skills directory.
+ * @returns the handle the plugin reads the files' presence from and waits for the download through.
+ * @throws when the entry has no skill name or description in its frontmatter, `skillsDir` is not a directory, or a
+ *   skill provider named `name` is already registered.
+ */
+register(registration: UpstreamSkillsRegistration): UpstreamSkillsHandle
+```
+
+Source: [`packages/connector/upstream-skills/src/index.ts`](../../packages/connector/upstream-skills/src/index.ts)
 
 <a id="skills-events"></a>
 

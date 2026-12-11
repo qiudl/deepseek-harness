@@ -3,9 +3,10 @@ import { createRef, useCallback, useMemo, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { useTextInteraction } from '../src/client/chat/text-interaction.ts'
-import { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TextInteractionBinding } from '../src/client/chat/text-interaction.ts'
 import type { TextInteractionGesture, TextInteractionRequest } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const rect = (left: number, top: number, width: number, height: number): DOMRect => new DOMRect(left, top, width, height)
 let selectionRect = rect(100, 120, 40, 20)
@@ -50,7 +51,7 @@ function Area({ id = 'action', admit, onBinding, enabled = true, composer = fals
   const dispatch = useCallback((gesture: TextInteractionGesture): string | null => {
     if (!enabled) return null
     let opened = false
-    const request: TextInteractionRequest = { ...gesture, sessionId: SessionId(id), open: () => { opened = true } }
+    const request: TextInteractionRequest = { ...gesture, sessionId: brandString<SessionId>(id), open: () => { opened = true } }
     if (admit === undefined) { if (request.trigger === 'selection') request.open() }
     else admit(request)
     return opened ? id : null
@@ -116,6 +117,28 @@ describe('area text interactions', () => {
     fireEvent.scroll(view.container.querySelector('[data-viewport]')!)
     await layout()
     expect(view.queryByRole('button', { name: 'action' })).toBeNull()
+  })
+
+  it('opens for a paragraph selection that ends at the element after the source', () => {
+    const admitted: string[] = []
+    const view = render(<Area admit={(request) => { admitted.push(request.readText() ?? ''); request.open() }} />)
+    const source = view.container.querySelectorAll('[data-text-interaction-source]')[1]!
+    const range = document.createRange()
+    range.setStart(source.firstChild!, 0)
+    range.setEnd(view.container.querySelector('[data-surface]')!, 0)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    fireEvent(document, new Event('selectionchange'))
+    expect(admitted).toEqual(['Other text'])
+    expect(view.getByRole('button', { name: 'action' })).toBeTruthy()
+
+    fireEvent.pointerDown(source, { button: 0 })
+    expect(view.queryByRole('button', { name: 'action' })).toBeNull()
+    fireEvent.pointerUp(document)
+    fireEvent(document, new Event('selectionchange'))
+    expect(view.queryByRole('button', { name: 'action' })).toBeNull()
+    expect(admitted).toEqual(['Other text'])
   })
 
   it('dismisses on Escape, cancellation and blur', () => {

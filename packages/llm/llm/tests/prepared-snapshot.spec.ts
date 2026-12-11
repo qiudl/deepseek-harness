@@ -116,10 +116,10 @@ describe('prepared configuration snapshot', () => {
       const call = await h.ctx.llm.prepareSnapshot(config(), signal())
       h.ctx.on('llm/stream', async function* (_options, next) { for await (const _chunk of next()) { /* Consume the first terminal before another next(). */ } yield* next() })
       const checked = vi.fn()
-      const chunks = await collect(call.stream({ ...call.config, messages: [], tools: [] }, checked))
+      await expect(collect(call.stream({ ...call.config, messages: [], tools: [] }, checked)))
+        .rejects.toThrow('next() called multiple times')
       expect(checked).toHaveBeenCalledTimes(1)
       expect(adapter.sent).toHaveLength(1)
-      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_PREPARED_CALL' } } })
     } finally { await h.ctx.fiber.dispose() }
   })
   it('checks the final request before any adapter send and preserves cancellation', async () => {

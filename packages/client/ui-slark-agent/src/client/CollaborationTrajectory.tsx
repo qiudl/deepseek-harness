@@ -1,6 +1,6 @@
 /** Original-Session cloud audit history inside the Trajectory tab. */
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CollaborationResultsInjected } from './CollaborationResultsDock.tsx'
 import type { zh } from './locales.ts'
 import css from './CollaborationResultsDock.module.css'

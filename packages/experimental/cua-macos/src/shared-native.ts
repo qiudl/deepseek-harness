@@ -1,4 +1,5 @@
 /** Per-Agent byte connections to the per-user native screenshot process. */
+import type { Config } from './index.ts'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises'
 import { Socket } from 'node:net'
@@ -38,6 +39,8 @@ async function untilAbort<T>(operation: Promise<T>, signal: AbortSignal): Promis
   finally { signal.removeEventListener('abort', abort) }
 }
 
+type ActivityConfig = Pick<Config, 'recentActivityWindowMs' | 'inputGap'>
+
 class SharedNativeChannel implements NativeChannel {
   readonly stdin: Writable
   readonly stdout = new PassThrough()
@@ -56,7 +59,8 @@ class SharedNativeChannel implements NativeChannel {
   private cleanupTimer: ReturnType<typeof setTimeout> | undefined
   private cleanupFailure: Error | undefined
 
-  constructor(private readonly owner: { subprocess: Pick<SubprocessRuntime, 'spawn'> }, private readonly config: NativeClientConfig) {
+  constructor(private readonly owner: { subprocess: Pick<SubprocessRuntime, 'spawn'> }, private readonly config: NativeClientConfig,
+    private readonly activity: ActivityConfig) {
     this.stdin = new Writable({
       write: (chunk: Buffer, encoding, callback) => {
         void this.ready.promise.then((socket) => {
@@ -166,6 +170,12 @@ class SharedNativeChannel implements NativeChannel {
     if (!range.value) throw transportError('NATIVE_CLEANUP', 'Native launcher process range did not close')
     if (outcome.status === 'rejected') throw outcome.reason
     if (outcome.value.exitCode !== 0 || outcome.value.signal !== null) {
+      const stdout = this.launcher.collected.stdout?.readFrom(0).text ?? ''
+      let response: unknown
+      try { response = JSON.parse(stdout) }
+      catch (_error) { /* Missing or incomplete output uses the retained process diagnostics below. */ }
+      const refusal = Refusal.safeParse(response)
+      if (refusal.success) throw transportError(refusal.data.code, refusal.data.message)
       const stderr = this.launcher.collected.stderr?.readFrom(0).text ?? ''
       throw transportError('NATIVE_STARTUP', `Native launcher failed (exit ${outcome.value.exitCode}, signal ${outcome.value.signal})${stderr ? `: ${stderr}` : ''}`)
     }
@@ -208,7 +218,9 @@ class SharedNativeChannel implements NativeChannel {
       const { maxRequestBytes, maxResponseBytes, axTimeoutMs, textEventIntervalMs, maxClickHoldMs,
         screenshotTimeoutMs, timeoutMs, graceMs } = this.config
       socket.write(JSON.stringify({ type: 'hello', protocol: 1, runtimeKey,
-        config: { maxRequestBytes, maxResponseBytes, axTimeoutMs, textEventIntervalMs, maxClickHoldMs, screenshotTimeoutMs, timeoutMs, graceMs } }) + '\n')
+        config: { maxRequestBytes, maxResponseBytes, axTimeoutMs, textEventIntervalMs, maxClickHoldMs,
+          screenshotTimeoutMs, timeoutMs, graceMs, recentActivityWindowMs: this.activity.recentActivityWindowMs,
+          inputGap: this.activity.inputGap } }) + '\n')
     })
     const receive = (chunk: Buffer): void => {
       const newline = chunk.indexOf(10)
@@ -280,8 +292,11 @@ class SharedNativeChannel implements NativeChannel {
  * Prepare or join the native process; writes wait for identity-checked readiness.
  * @param owner - Provider owning the short-lived native startup command.
  * @param config - Native runtime identity, operation limits and connection deadlines.
+ * @param activity - Per-connection lookback and foreground timing settings.
  * @returns One independently disposable Agent connection, without operation replay.
  */
-export function createSharedNativeChannel(owner: { subprocess: Pick<SubprocessRuntime, 'spawn'> }, config: NativeClientConfig): NativeChannel {
-  return new SharedNativeChannel(owner, config)
+export function createSharedNativeChannel(
+  owner: { subprocess: Pick<SubprocessRuntime, 'spawn'> }, config: NativeClientConfig, activity: ActivityConfig,
+): NativeChannel {
+  return new SharedNativeChannel(owner, config, activity)
 }

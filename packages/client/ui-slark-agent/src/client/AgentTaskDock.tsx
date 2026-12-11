@@ -1,7 +1,7 @@
 /** Session-bound employee Agent task strip, backed by Slark's durable invocation list. */
 import { useEffect, useState } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DesktopAgentInvocation } from './index.ts'
 
 type Props = PropsRuntime<'conversation.input.dock'> & PropsLocale<'slarkAgent'> & {

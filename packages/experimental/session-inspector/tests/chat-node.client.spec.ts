@@ -31,7 +31,7 @@ it('nests group members, includes hidden Nodes, and leaves row order unchanged o
   const binding: ConversationBinding = {
     snapshot, openTurn: createSnapshotStore<number | undefined>(undefined),
     retainActivity: () => () => {}, registerActivity: () => () => {},
-    activate: vi.fn(), target: () => { throw new Error('unused') },
+    activate: vi.fn(), target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn(),
   }
   const model = new ChatNodeModel(binding)
   const changed = vi.fn()
@@ -88,7 +88,7 @@ it('places unlisted assistant steps by event anchor without inventing group memb
   const snapshot = createSnapshotStore<ConversationSnapshot>({ views, activeTargets: new Set(['chat']) })
   const model = new ChatNodeModel({ snapshot, openTurn: createSnapshotStore<number | undefined>(undefined),
     retainActivity: () => () => {}, registerActivity: () => () => {},
-    activate: vi.fn(), target: () => { throw new Error('unused') } })
+    activate: vi.fn(), target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn() })
   onTestFinished(model.subscribe(vi.fn()))
   expect(model.getSnapshot().map(row => row.key)).toEqual([
     'node:turn-start:1:', 'group:process', 'node:first-member:', 'node:second-member:',
@@ -117,7 +117,7 @@ it('shares activation while observed and retires groups and queued updates when 
   const model = new ChatNodeModel({
     snapshot, retainActivity: () => () => {}, registerActivity: () => () => {}, activate,
     openTurn: createSnapshotStore<number | undefined>(undefined),
-    target: () => { throw new Error('unused') } })
+    target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn() })
   expect(model.getSnapshot()).toEqual([])
   expect(model.pick({ nodeKey: 'missing' })).toBeUndefined()
   const releases: Array<() => void> = []
@@ -181,7 +181,7 @@ it('keeps an unavailable group source empty and orders unlisted nodes with equal
   const model = new ChatNodeModel({
     snapshot, retainActivity: () => () => {}, registerActivity: () => () => {}, activate: vi.fn(),
     openTurn: createSnapshotStore<number | undefined>(undefined),
-    target: () => { throw new Error('unused') } })
+    target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn() })
   onTestFinished(model.subscribe(vi.fn()))
   expect(model.getSnapshot().map(row => row.key)).toEqual(['group:loading-group', 'node:a:', 'node:b:'])
   expect(model.row('group:loading-group')?.getSnapshot()).toBeUndefined()

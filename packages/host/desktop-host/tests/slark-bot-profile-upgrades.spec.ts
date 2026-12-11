@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,7 @@ import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-
 import { FileOwnerJsonlMigrationGenerationTarget } from '@deepseek-ai/dsh-session-persistence-jsonl/src/migration-import.ts'
 import type { MigrationOwnerStateBundle } from '@deepseek-ai/dsh-session-persistence-jsonl/src/migration-export.ts'
 import { BundledPluginCatalog } from '../src/bundled-plugins.ts'
+import { verifyLegacyBundledBotSource } from '../src/bundled-plugin-recovery.ts'
 import { BotUpgradePolicies } from '../src/slark-bot-upgrade-policy.ts'
 import { BotProfileUpgrades } from '../src/slark-bot-profile-upgrades.ts'
 import { ProfileUpgradeJournal } from '../src/profile-upgrade-journal.ts'
@@ -25,10 +26,12 @@ const posixIt = it.skipIf(process.platform === 'win32') // These are the POSIX p
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 type Failure = 'none' | 'install' | 'after-activation' | 'after-selection' | 'rollback-interrupted' | 'store-loss' | 'preparation' | 'revoked'
 
-async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind: 'local-anonymous' | 'account' = 'local-anonymous') {
+async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind: 'local-anonymous' | 'account' = 'local-anonymous', legacy = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bot-profile-upgrade-')))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
-  const uid = process.getuid!(), profileRoot = join(root, 'profile'), control = join(root, 'control'), resources = join(root, 'resources')
+  const uid = process.getuid!(), profileRoot = join(root, 'profile'), control = join(root, 'control')
+  const appResources = join(root, 'Slark.app/Contents/Resources')
+  const resources = legacy ? join(appResources, 'dsh-runtime/private-twin-plugins') : join(root, 'resources')
   const web = join(profileRoot, 'profiles/web')
   for (const path of [profileRoot, control, resources, web]) await mkdir(path, { recursive: true, mode: 0o700 })
   const source = async (version: string, target: boolean) => {
@@ -49,7 +52,15 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
   let predecessor = { ...old }
   const row = { name: 'ds-bot', version: next.version, file: `ds-bot-${next.version}.tgz`, sha256: next.sha256,
     repository: 'https://example.com/fixture', sourceSha: '1'.repeat(40), entryIds: ['bot'] }
-  await writeFile(join(resources, 'catalog.v1.json'), JSON.stringify({ schemaVersion: 1, plugins: [row] }), { mode: 0o600 })
+  const oldRow = { ...row, version: old.version, file: `ds-bot-${old.version}.tgz`, sha256: old.sha256 }
+  const defaultResources = join(appResources, 'dsh-default-plugins')
+  const legacyArchive = join(defaultResources, oldRow.file)
+  if (legacy) {
+    await mkdir(defaultResources, { mode: 0o700 })
+    await cp(old.file, legacyArchive)
+    await writeFile(join(defaultResources, 'catalog.v1.json'), JSON.stringify({ schemaVersion: 1, plugins: [oldRow] }), { mode: 0o600 })
+  }
+  await writeFile(join(resources, 'catalog.v1.json'), JSON.stringify({ schemaVersion: 1, plugins: legacy ? [row, oldRow] : [row] }), { mode: 0o600 })
   await writeFile(join(resources, 'profile-upgrades.v1.json'), JSON.stringify({ schemaVersion: 1, upgrades: [{
     policy: 'ds-bot-v1', name: 'ds-bot', targetVersion: next.version, targetSha256: next.sha256,
     sources: [{ version: old.version, sha256: old.sha256 }],
@@ -57,11 +68,17 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
   let catalog = BundledPluginCatalog.load(resources, uid)
   let policies = BotUpgradePolicies.load(resources, uid, catalog)
   await mkdir(join(web, '.bundled-plugins'), { mode: 0o700 })
-  await cp(old.file, join(web, '.bundled-plugins', `${old.sha256}.tgz`))
+  if (!legacy) await cp(old.file, join(web, '.bundled-plugins', `${old.sha256}.tgz`))
   const installed = join(web, 'node_modules/ds-bot')
   await mkdir(join(web, 'node_modules'), { mode: 0o700 }); await cp(old.pkg, installed, { recursive: true })
   const manifest = (digest: string) => JSON.stringify({ dependencies: { 'ds-bot': `file:.bundled-plugins/${digest}.tgz` }, dsh: { profile: { bundles: ['ds-bot'] } } })
-  await writeFile(join(web, 'package.json'), manifest(old.sha256), { mode: 0o600 })
+  const legacySource = `file:${legacyArchive}`
+  await writeFile(join(web, 'package.json'),
+    legacy ? manifest(old.sha256).replace(`file:.bundled-plugins/${old.sha256}.tgz`, legacySource) : manifest(old.sha256),
+    { mode: 0o600 })
+  if (legacy) {
+    await writeFile(join(web, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ds-bot:\n        specifier: ${JSON.stringify(legacySource)}\n        version: ${JSON.stringify(`file:${relative(web, legacyArchive)}`)}\n`, { mode: 0o600 })
+  }
   await writeFile(join(web, 'cordis.patch.yml'), '[]\n', { mode: 0o600 })
   const originalHome = join(profileRoot, 'bot'); await mkdir(originalHome, { mode: 0o700 })
   const state = { version: 1, revision: 1, mainBotIds: ['b'], bots: { b: { id: 'b', name: 'Bot', sessionId: 'history' } },
@@ -123,7 +140,9 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
   },
   togglePlan: () => ({ patch: '', expected: [], disabled: [], previousExpected: [], previousDisabled: [] }),
   acknowledgeToggle: async () => {},
-  upgradePlan: async () => ({ patch: '[]\n', rollback: { spec: `bundled:ds-bot@${predecessor.version}`, digest: predecessor.sha256 } }),
+  upgradePlan: async (_profile, _name, _target, _patch, dependency, repair) => ({ patch: '[]\n',
+    rollback: repair && dependency === legacySource ? await verifyLegacyBundledBotSource(catalog, web, dependency, uid)
+      : { spec: `bundled:ds-bot@${predecessor.version}`, digest: predecessor.sha256 } }),
   bundledPlugin: () => ({ entryIds: ['bot'], dependency: `file:.bundled-plugins/${next.sha256}.tgz` }),
   verifyUpgradeTarget: async () => {
     const identity: unknown = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'))
@@ -162,9 +181,10 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
   const executor = new ProfilePluginExecutor(executorOptions)
   const operations = new ProfileExtensionOperations(receipts, executor, { now: Date.now })
   onTestFinished(() => operations.dispose())
-  const start = async () => {
+  const start = async (repairLegacySource = false) => {
     const authority = () => { if (!authorized) throw Error('authority revoked'); return id }
-    const plan = await operations.prepare(authority, 'plugin', JSON.stringify({ action: 'update', packageName: 'ds-bot', spec: `bundled:ds-bot@${next.version}` }))
+    const plan = await operations.prepare(authority, 'plugin', JSON.stringify({ action: 'update', packageName: 'ds-bot', spec: `bundled:ds-bot@${next.version}`,
+      ...(repairLegacySource ? { repairLegacySource } : {}) }))
     const operationId = randomUUID(); operations.commit(authority, plan.planId, operationId); await operations.settled()
     return operationId
   }
@@ -196,9 +216,41 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
   }
   return { nextTarget, executor, executorOptions, originalManifest: manifest(old.sha256), targetManifest: manifest(next.sha256),
     installedBarrier, releaseInstall, revoke: () => { authorized = false },
-    root, profileRoot, web, target, journal, receipts, workers, upgrades, options, start, run, home, original, originalHome,
+    root, profileRoot, web, target, journal, receipts, workers, upgrades, options, start, run, home, original, originalHome, old,
     calls: () => ({ installCalls, rollbackCalls }), changeOwner: () => { profile = { ...profile, personIndex: 'another-owner' } }, id }
 }
+
+posixIt('requires explicit legacy upgrade intent and preserves the original account data', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+  await expect(f.start()).rejects.toThrow('profile_upgrade_source_unsupported')
+  await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
+  const op = await f.start(true)
+  expect(f.receipts.read(op)?.state).toBe('succeeded')
+  expect(f.journal.read(f.id, op).phase).toBe('committed')
+  expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
+  expect(hash(await readFile(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`)))).toBe(f.old.sha256)
+})
+
+posixIt('refuses a legacy lockfile pointing at a different archive before any Profile write', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+  const lock = join(f.web, 'pnpm-lock.yaml')
+  const content = await readFile(lock, 'utf8')
+  await writeFile(lock, content.replace(/version: .*$/mu, 'version: "file:elsewhere.tgz"'))
+  await expect(f.start(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+  expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
+  await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+posixIt('restores verified legacy code and source data before activation', async () => {
+  const f = await fixture('install', '0.3.8-slark.0', 'account', true)
+  const op = await f.start(true)
+  expect(f.receipts.read(op)?.state).toBe('failed')
+  expect(f.journal.read(f.id, op).phase).toBe('restored')
+  expect(await f.target.activeGeneration()).toBe(1)
+  expect(await readFile(join(f.web, 'package.json'), 'utf8')).toBe(f.originalManifest)
+  expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
+})
 
 posixIt('commits exact package and separate Bot/session generations while retaining original history and attachments', async () => {
   const f = await fixture(), op = await f.start()

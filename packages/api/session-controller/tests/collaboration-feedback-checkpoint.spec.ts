@@ -1,6 +1,8 @@
 /** Provider dispatch requires the original live Session and a completed durability listener. */
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { expect, it, onTestFinished } from 'vitest'
 import { installCollaborationFeedbackCheckpoint } from '../src/collaboration-feedback.ts'
@@ -11,8 +13,12 @@ it.each(['missing_session', 'missing_persistence', 'unconfirmed', 'changed'] as 
     const ctx = new Context()
     onTestFinished(async () => { await ctx.fiber.dispose() })
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(LlmRuntime)
-    const id = SessionId('original'), session = ctx.sessions.prepare(id)
+    const id = SessionId('original')
+    const data = await ctx.sessionData.create(id)
+    onTestFinished(async () => { await data.close() })
+    const session = ctx.sessions.prepare(data, { mode: 'create' })
     const detach = mode === 'missing_session' ? () => {} : ctx.sessions.enter(session)
     onTestFinished(detach)
     if (mode !== 'missing_persistence') ctx.provide('sessionPersistence', testSessionPersistence(ctx, {}))

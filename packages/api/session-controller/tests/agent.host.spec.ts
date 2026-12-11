@@ -1,13 +1,16 @@
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { AgentModel } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { AgentModel, foldModelSelection, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -20,9 +23,8 @@ import {
   ApiSessionNotFound,
   inspectApiSession,
 } from '../src/agent.ts'
-import { foldModelSelection } from '@deepseek-ai/dsh-agent'
-import { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
-import { installSessionReadTestServices, testSessionPersistence } from './test-remote.ts'
+import { attachStoredSession, installSessionReadTestServices, mountTestPersistence, storeSession } from './test-remote.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const roots: Context[] = []
 
@@ -39,9 +41,11 @@ async function harness(): Promise<{ ctx: Context; agents: ApiSessionAgentControl
   roots.push(ctx)
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
-  installSessionReadTestServices(ctx)
+  await mountTestPersistence(ctx)
+  await installSessionReadTestServices(ctx)
   await ctx.sessionProjections.register(agentPresetProjectionDefinition)
   await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
   ctx.provide('agentDefaultModel', {
@@ -56,26 +60,37 @@ async function harness(): Promise<{ ctx: Context; agents: ApiSessionAgentControl
 function header(id: string, cwd: string | null = '/workspace'): SessionHeader {
   return {
     version: SESSION_FORMAT_VERSION,
-    id: SessionId(id),
+    id: brandString<SessionId>(id),
     createdAt: 1,
     isSeeded: false,
     ...(cwd === null ? {} : { cwd }),
   }
 }
 
-function providePersistence(ctx: Context, persistence: Record<string, unknown>): () => void {
-  return ctx.provide('sessionPersistence', testSessionPersistence(ctx, persistence) as never)
-}
-
-function agent(ctx: Context, meta: SessionHeader): Agent {
-  const session = ctx.sessions.create(meta.id, { meta })
+/** An Agent over a Session created live on the mounted provider, which stores it. */
+async function agent(ctx: Context, meta: SessionHeader): Promise<Agent> {
+  const session = await createLiveSession(ctx, { id: meta.id, meta })
   const model = new AgentModel(() => {
-    // oxlint-disable-next-line typescript/no-deprecated -- this fixture tests a missing projection registration.
+    // This fixture exercises the missing registration diagnostic.
+    // oxlint-disable-next-line typescript/no-deprecated
     const state = ctx.sessionProjections.stateOf(session, 'modelSelection')
     if (state === undefined) throw new Error('required modelSelection projection')
     return modelSelectionProjectionDefinition.stateSchema.parse(state)
   }, session, { provider: 'fixture', model: 'fixture-model' })
   return { id: meta.id, session, model, status: 'idle', ctx } as Partial<Agent> as Agent
+}
+
+/** A retained observation of an ordinary stored Session, as the Host hands one to a resume. */
+function observationOf(meta: SessionHeader): SessionObservation {
+  return {
+    source: 'prepared',
+    header: meta,
+    events: [],
+    cursor: -1,
+    projections: { asOfSeq: -1, values: {} },
+    retain: vi.fn(),
+    [Symbol.dispose]: vi.fn(),
+  } as unknown as SessionObservation
 }
 
 function unpublishedAgent(ctx: Context, meta: SessionHeader): Agent {
@@ -89,11 +104,11 @@ function unpublishedAgent(ctx: Context, meta: SessionHeader): Agent {
 
 describe('ApiSession identity failures', () => {
   it('describes cwd conflicts with and without a recorded cwd', () => {
-    expect(new ApiSessionCwdConflict(SessionId('missing-cwd'), '/wanted', undefined).message)
+    expect(new ApiSessionCwdConflict(brandString<SessionId>('missing-cwd'), '/wanted', undefined).message)
       .toContain('records no cwd')
-    expect(new ApiSessionCwdConflict(SessionId('wrong-cwd'), '/wanted', '/existing').message)
+    expect(new ApiSessionCwdConflict(brandString<SessionId>('wrong-cwd'), '/wanted', '/existing').message)
       .toContain('belongs to "/existing"')
-    expect(new ApiSessionPresetConflict(SessionId('no-preset'), 'wanted', undefined, true).message)
+    expect(new ApiSessionPresetConflict(brandString<SessionId>('no-preset'), 'wanted', undefined, true).message)
       .toContain('runs agent preset "(none)"')
   })
 })
@@ -103,10 +118,10 @@ describe('ApiSession Agent lookup and recovery', () => {
     const { ctx } = await harness()
     const observe = vi.spyOn(ctx.sessionQuery, 'observeSession')
     observe.mockRejectedValueOnce(new SessionQueryError('missing', 'SESSION_QUERY_SESSION_NOT_FOUND'))
-    await expect(inspectApiSession(ctx, SessionId('absent'))).rejects.toBeInstanceOf(ApiSessionNotFound)
+    await expect(inspectApiSession(ctx, brandString<SessionId>('absent'))).rejects.toBeInstanceOf(ApiSessionNotFound)
     const failure = new Error('storage failed')
     observe.mockRejectedValueOnce(failure)
-    await expect(inspectApiSession(ctx, SessionId('broken'))).rejects.toBe(failure)
+    await expect(inspectApiSession(ctx, brandString<SessionId>('broken'))).rejects.toBe(failure)
   })
   it('resumes directly from a retained observation and rejects an invalid observed header', async () => {
     const { ctx, agents } = await harness()
@@ -116,15 +131,7 @@ describe('ApiSession Agent lookup and recovery', () => {
       agent: resumed,
       dispose: () => Promise.resolve(),
     })
-    const observed = {
-      source: 'prepared',
-      header: meta,
-      events: [],
-      cursor: -1,
-      projections: { asOfSeq: -1, values: {} },
-      retain: vi.fn(),
-      [Symbol.dispose]: vi.fn(),
-    } as unknown as SessionObservation
+    const observed = observationOf(meta)
 
     await expect(agents.resolveObservedAgent(observed)).resolves.toEqual({ agent: resumed })
     expect(resume).toHaveBeenCalledWith(expect.objectContaining({ resumeSessionId: meta.id }))
@@ -140,66 +147,47 @@ describe('ApiSession Agent lookup and recovery', () => {
 
   it('projects live Agent contexts and maps missing cold identities through Typert lookup failures', async () => {
     const { ctx } = await harness()
-    const live = agent(ctx, header('live'))
+    const live = await agent(ctx, header('live'))
     await ctx.agents.register(live)
-    providePersistence(ctx, {
-      list: () => Promise.resolve([]),
-      inspect: vi.fn(),
-    })
     const host = ctx.typert.contexts.getHost('agent')
     if (host === undefined) throw new Error('Agent Context resolver was not registered')
 
     await expect(host.resolve(live.id)).resolves.toBe(live.ctx)
-    await expect(host.resolve(SessionId('missing'))).rejects.toMatchObject({ code: 'session/not-found' })
+    await expect(host.resolve(brandString<SessionId>('missing'))).rejects.toMatchObject({ code: 'session/not-found' })
   })
 
   it('returns raced ordinary Agents and ownership failures after resume throws', async () => {
     const ordinary = await harness()
-    const ordinaryMeta = header('ordinary-race')
-    providePersistence(ordinary.ctx, {
-      list: () => Promise.resolve([ordinaryMeta]),
-      inspect: () => Promise.resolve({ meta: ordinaryMeta, events: [] }),
-    })
-    const winner = agent(ordinary.ctx, ordinaryMeta)
+    const ordinaryMeta = await storeSession(ordinary.ctx, header('ordinary-race'))
+    // The raced winner publishes the stored log live, as another resume of the same Session would.
     vi.spyOn(ordinary.ctx.agents, 'resume').mockImplementation(async () => {
-      await ordinary.ctx.agents.register(winner)
+      const session = await attachStoredSession(ordinary.ctx, ordinaryMeta.id)
+      await ordinary.ctx.agents.register({ id: session.id, session, status: 'idle', ctx: ordinary.ctx } as Agent)
       throw new Error('raced publication')
     })
-    await expect(ordinary.agents.resolveAgent(ordinaryMeta.id)).resolves.toEqual({ agent: winner })
+    const resolved = await ordinary.agents.resolveAgent(ordinaryMeta.id)
+    expect(resolved).toEqual({ agent: ordinary.ctx.agents.get(ordinaryMeta.id) })
 
+    // A retained observation of an ordinary Session races with a subagent child created under its id.
     const child = await harness()
     const childMeta = header('child-race')
-    providePersistence(child.ctx, {
-      list: () => Promise.resolve([childMeta]),
-      inspect: () => Promise.resolve({ meta: childMeta, events: [] }),
-    })
     vi.spyOn(child.ctx.agents, 'resume').mockImplementation(async () => {
-      child.ctx.sessions.create(childMeta.id, {
-        meta: { ...childMeta, parentSession: SessionId('parent'), origin: 'subagent' },
-      })
+      await agent(child.ctx, { ...childMeta, parentSession: brandString<SessionId>('parent'), origin: 'subagent' })
       throw new Error('raced child publication')
     })
-    await expect(child.agents.resolveAgent(childMeta.id)).resolves.toMatchObject({
+    await expect(child.agents.resolveObservedAgent(observationOf(childMeta))).resolves.toMatchObject({
       error: { code: 'session/agent-busy' },
     })
   })
 
   it('reports not-found and ordinary resume failures without fabricating an Agent', async () => {
     const missing = await harness()
-    providePersistence(missing.ctx, {
-      list: () => Promise.resolve([]),
-      inspect: vi.fn(),
-    })
-    await expect(missing.agents.resolveAgent(SessionId('missing'))).resolves.toMatchObject({
+    await expect(missing.agents.resolveAgent(brandString<SessionId>('missing'))).resolves.toMatchObject({
       error: { code: 'session/not-found' },
     })
 
     const failed = await harness()
-    const meta = header('failed')
-    providePersistence(failed.ctx, {
-      list: () => Promise.resolve([meta]),
-      inspect: () => Promise.resolve({ meta, events: [] }),
-    })
+    const meta = await storeSession(failed.ctx, header('failed'))
     vi.spyOn(failed.ctx.agents, 'resume').mockRejectedValue(new Error('factory unavailable'))
     await expect(failed.agents.resolveAgent(meta.id)).resolves.toMatchObject({
       error: { code: 'gateway/internal', message: expect.stringContaining('factory unavailable') as string },
@@ -208,11 +196,7 @@ describe('ApiSession Agent lookup and recovery', () => {
 
   it('identifies a held Session writer without classifying other resume failures as contention', async () => {
     const { ctx, agents } = await harness()
-    const meta = header('owned-session')
-    providePersistence(ctx, {
-      list: () => Promise.resolve([meta]),
-      inspect: () => Promise.resolve({ meta, events: [] }),
-    })
+    const meta = await storeSession(ctx, header('owned-session'))
     const resume = vi.spyOn(ctx.agents, 'resume').mockRejectedValue(new SessionAlreadyOwnedError(meta.id))
     await expect(agents.resolveAgent(meta.id)).resolves.toMatchObject({
       error: { code: 'session/writer-held', details: { sessionId: meta.id } },
@@ -227,10 +211,10 @@ describe('ApiSession Agent lookup and recovery', () => {
     })
   })
 
-  it('retains resume diagnostics without a persistence service', async () => {
+  it('retains resume diagnostics for a Session the backend stores', async () => {
     const { ctx, agents } = await harness()
-    const meta = header('memory-only-resume')
-    ctx.sessions.create(meta.id, { meta })
+    const meta = header('stored-resume')
+    await createLiveSession(ctx, { id: meta.id, meta })
     vi.spyOn(ctx.agents, 'resume').mockRejectedValue(new Error('factory unavailable'))
     await expect(agents.resolveAgent(meta.id)).resolves.toMatchObject({
       error: { code: 'gateway/internal', message: expect.stringContaining('factory unavailable') as string },
@@ -258,7 +242,7 @@ describe('ApiSession Agent lookup and recovery', () => {
 describe('ApiSession model selection', () => {
   it('replays adapter-defaulted effort as absent and consumes matching pending intent', async () => {
     const { ctx } = await harness()
-    const logged = agent(ctx, header('default-effort'))
+    const logged = await agent(ctx, header('default-effort'))
     logged.session.append('model/selection', { provider: 'provider', model: 'model' })
     logged.session.append('request/header', {
       header: { config: { provider: 'provider', model: 'model', reasoningEffort: 'high' as never },
@@ -273,7 +257,7 @@ describe('ApiSession model selection', () => {
 
   it('refolds version 2 cached model selection from the durable events', async () => {
     const { ctx } = await harness()
-    const logged = agent(ctx, header('old-model-cache'))
+    const logged = await agent(ctx, header('old-model-cache'))
     logged.session.append('model/selection', { provider: 'actual', model: 'model' })
     const { checkpoint } = ctx.sessionProjections.restore({
       modelSelection: { ver: 2, seq: SessionSeq(0), val: { lastUsed: null, pending: { provider: 'stale', model: 'model' } } },
@@ -283,7 +267,7 @@ describe('ApiSession model selection', () => {
 
   it('requires the model-selection projection', async () => {
     const { ctx, agents } = await harness()
-    const live = agent(ctx, header('missing-model-projection'))
+    const live = await agent(ctx, header('missing-model-projection'))
     vi.spyOn(ctx.sessionProjections, 'stateOf').mockReturnValue(undefined)
 
     expect(() => live.model.current()).toThrow('required modelSelection projection')
@@ -292,7 +276,7 @@ describe('ApiSession model selection', () => {
 
   it('reads a reasoning-free request and consumes only the exact pending selection', async () => {
     const { ctx, agents } = await harness()
-    const logged = agent(ctx, header('logged-model'))
+    const logged = await agent(ctx, header('logged-model'))
     logged.session.append('request/header', {
       header: { config: { provider: 'logged-provider', model: 'logged-model' } },
       reason: 'initial',
@@ -303,7 +287,7 @@ describe('ApiSession model selection', () => {
     })
     expect(agents.inspectSelectionFor(logged)).toEqual({ provider: 'logged-provider', model: 'logged-model' })
 
-    const pending = agent(ctx, header('pending-model'))
+    const pending = await agent(ctx, header('pending-model'))
     const selection = pending.model
     selection.select({
       provider: 'selected-provider',
@@ -322,7 +306,7 @@ describe('ApiSession model selection', () => {
     })
     expect(selection.current()).toEqual({ provider: 'selected-provider', model: 'selected-model', reasoningEffort: 'high' })
 
-    const untouched = agent(ctx, header('uninstalled-model'))
+    const untouched = await agent(ctx, header('uninstalled-model'))
     expect(agents.inspectSelectionFor(untouched)).toEqual({ provider: 'fixture', model: 'fixture-model' })
     vi.spyOn(untouched.model, 'selected').mockReturnValue(undefined)
     expect(agents.inspectSelectionFor(untouched)).toEqual({ provider: 'fixture', model: 'fixture-model' })
@@ -334,8 +318,8 @@ describe('ApiSession create or adoption', () => {
     const { ctx, agents } = await harness()
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-missing-'))
     tempDirs.push(cwd)
-    const id = SessionId('new-persisted-identity')
-    const created = agent(ctx, header(id, cwd))
+    const id = brandString<SessionId>('new-persisted-identity')
+    const created = await agent(ctx, header(id, cwd))
     const observe = vi.spyOn(ctx.sessionQuery, 'observeSession')
     observe.mockRejectedValueOnce(new SessionQueryError('missing', 'SESSION_QUERY_SESSION_NOT_FOUND'))
     const create = vi.spyOn(ctx.agents, 'create').mockResolvedValue({ agent: created, dispose: () => Promise.resolve() })
@@ -344,9 +328,9 @@ describe('ApiSession create or adoption', () => {
 
     const failure = new SessionQueryError('storage failed', 'SESSION_QUERY_PERSISTENCE_FAILED')
     observe.mockRejectedValueOnce(failure)
-    await expect(agents.adoptExactSession(SessionId('broken-identity'), cwd, true)).rejects.toBe(failure)
+    await expect(agents.adoptExactSession(brandString<SessionId>('broken-identity'), cwd, true)).rejects.toBe(failure)
 
-    const childId = SessionId('persisted-child')
+    const childId = brandString<SessionId>('persisted-child')
     observe.mockResolvedValueOnce({ header: { ...header(childId, cwd), origin: 'subagent' },
       [Symbol.dispose]: () => {} } as SessionObservation)
     await expect(agents.adoptExactSession(childId, cwd, true)).rejects.toBeInstanceOf(ApiSessionSubagentOwnership)
@@ -356,7 +340,7 @@ describe('ApiSession create or adoption', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-controller-concurrent-'))
     tempDirs.push(cwd)
     const meta = header('concurrent-create', cwd)
-    const created = agent(ctx, meta)
+    const created = await agent(ctx, meta)
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
     const create = vi.spyOn(ctx.agents, 'create').mockImplementation(async () => {
@@ -378,7 +362,7 @@ describe('ApiSession create or adoption', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-controller-create-'))
     tempDirs.push(cwd)
     const ordinaryMeta = header('create-race', cwd)
-    const winner = agent(ordinary.ctx, ordinaryMeta)
+    const winner = await agent(ordinary.ctx, ordinaryMeta)
     vi.spyOn(ordinary.ctx.agents, 'create').mockImplementation(async () => {
       await ordinary.ctx.agents.register(winner)
       throw new Error('raced creation')
@@ -388,10 +372,10 @@ describe('ApiSession create or adoption', () => {
     const child = await harness()
     const childCwd = mkdtempSync(join(tmpdir(), 'dsh-session-controller-child-'))
     tempDirs.push(childCwd)
-    const childId = SessionId('create-child-race')
+    const childId = brandString<SessionId>('create-child-race')
     vi.spyOn(child.ctx.agents, 'create').mockImplementation(async () => {
-      child.ctx.sessions.create(childId, {
-        meta: { cwd: childCwd, parentSession: SessionId('parent'), origin: 'subagent' },
+      await createLiveSession(child.ctx, { id: childId,
+        meta: { cwd: childCwd, parentSession: brandString<SessionId>('parent'), origin: 'subagent' },
       })
       throw new Error('raced child creation')
     })
@@ -405,7 +389,7 @@ describe('ApiSession create or adoption', () => {
     tempDirs.push(childCwd)
     const childMeta = {
       ...header('returned-child', childCwd),
-      parentSession: SessionId('parent'),
+      parentSession: brandString<SessionId>('parent'),
       origin: 'subagent' as const,
     }
     const childAgent = unpublishedAgent(child.ctx, childMeta)
@@ -437,10 +421,7 @@ describe('ApiSession create or adoption', () => {
       time: 1,
       data: { agentPreset: 'minimal' },
     }] as SessionEvent[]
-    providePersistence(ctx, {
-      list: () => Promise.resolve([meta]),
-      inspect: () => Promise.resolve({ meta, events }),
-    })
+    await storeSession(ctx, meta, events)
     ctx.provide('agentPresets', {
       resolve: (id?: string) => Promise.resolve({ id: id ?? 'minimal' }),
       presetForSession: () => 'minimal',
@@ -472,29 +453,21 @@ describe('ApiSession create or adoption', () => {
   it('rejects an ownership race before resume and a persisted cwd conflict', async () => {
     const child = await harness()
     const childMeta = header('resume-child-race')
-    providePersistence(child.ctx, {
-      list: () => Promise.resolve([childMeta]),
-      inspect: () => Promise.resolve({ meta: childMeta, events: [] }),
-    })
+    // The preset resolution of a retained observation overlaps with a subagent child created under its id.
     child.ctx.provide('agentPresets', {
-      resolve: () => {
-        child.ctx.sessions.create(childMeta.id, {
-          meta: { ...childMeta, parentSession: SessionId('parent'), origin: 'subagent' },
-        })
+      resolve: async () => {
+        await agent(child.ctx, { ...childMeta, parentSession: brandString<SessionId>('parent'), origin: 'subagent' })
         return Promise.resolve({ id: 'standard' })
       },
       mount: () => Promise.resolve(),
     } as never)
-    await expect(child.agents.resolveAgent(childMeta.id)).resolves.toMatchObject({
+    await expect(child.agents.resolveObservedAgent(observationOf(childMeta))).resolves.toMatchObject({
       error: { code: 'session/agent-busy' },
     })
 
     const conflict = await harness()
     const stored = header('stored-cwd-conflict', '/stored')
-    providePersistence(conflict.ctx, {
-      list: () => Promise.resolve([stored]),
-      inspect: () => Promise.resolve({ meta: stored, events: [] }),
-    })
+    await storeSession(conflict.ctx, stored)
     await expect(conflict.agents.adoptExactSession(stored.id, '/requested', true))
       .rejects.toBeInstanceOf(ApiSessionCwdConflict)
   })
@@ -502,7 +475,7 @@ describe('ApiSession create or adoption', () => {
   it('rejects a different preset when adopting a persisted identity', async () => {
     const { ctx, agents } = await harness()
     const meta = { ...header('preset-conflict'), agentPreset: 'original' }
-    providePersistence(ctx, { list: () => Promise.resolve([meta]), inspect: () => Promise.resolve({ meta, events: [] }) })
+    await storeSession(ctx, meta)
     await expect(agents.adoptExactSession(meta.id, '/workspace', true, 'different'))
       .rejects.toBeInstanceOf(ApiSessionPresetConflict)
   })
@@ -512,11 +485,11 @@ describe('ApiSession create or adoption', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-started-session-'))
     tempDirs.push(cwd)
     const meta = header('already-started', cwd)
-    const existing = agent(ctx, meta)
+    const existing = await agent(ctx, meta)
     existing.session.append('turn/start', { turn: 1 })
     await ctx.agents.register(existing)
     const create = vi.spyOn(ctx.agents, 'create').mockImplementation(async options => ({
-      agent: agent(ctx, header(String(options.sessionId), cwd)), dispose: () => Promise.resolve(),
+      agent: await agent(ctx, header(String(options.sessionId), cwd)), dispose: () => Promise.resolve(),
     }))
     const created = await agents.createSession({ sessionId: meta.id, cwd, reusable: () => true })
     expect(created.agent.id).not.toEqual(meta.id)
@@ -528,7 +501,7 @@ describe('ApiSession create or adoption', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-claim-order-'))
     tempDirs.push(cwd)
     const meta = header('ordered-claim', cwd)
-    const existing = agent(ctx, meta)
+    const existing = await agent(ctx, meta)
     let enter!: () => void
     let release!: () => void
     const entered = new Promise<void>((resolve) => { enter = resolve })
@@ -540,7 +513,7 @@ describe('ApiSession create or adoption', () => {
         await ctx.agents.register(existing)
         return { agent: existing, dispose: () => Promise.resolve() }
       }
-      return { agent: agent(ctx, header(String(options.sessionId), cwd)), dispose: () => Promise.resolve() }
+      return { agent: await agent(ctx, header(String(options.sessionId), cwd)), dispose: () => Promise.resolve() }
     })
     const exact = agents.adoptExactSession(meta.id, cwd, false)
     await entered
@@ -557,7 +530,7 @@ describe('ApiSession create or adoption', () => {
     const { ctx, agents } = await harness()
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-session-preset-queue-'))
     tempDirs.push(cwd)
-    const existing = agent(ctx, header('preset-queue', cwd))
+    const existing = await agent(ctx, header('preset-queue', cwd))
     existing.session.append('agent-preset/selected', { agentPreset: 'first' })
     await ctx.agents.register(existing)
     let enter!: () => void
@@ -592,7 +565,7 @@ describe('ApiSession create or adoption', () => {
 
   it('checks the named Session cwd before resolving a requested preset', async () => {
     const { ctx, agents } = await harness()
-    const existing = agent(ctx, header('named-preset-order', '/existing'))
+    const existing = await agent(ctx, header('named-preset-order', '/existing'))
     await ctx.agents.register(existing)
     const resolve = vi.fn(() => Promise.reject(new Error('preset missing')))
     ctx.provide('agentPresets', { resolve } as never)
@@ -607,7 +580,7 @@ describe('ApiSession create or adoption', () => {
     tempDirs.push(parent)
     const file = join(parent, 'file')
     writeFileSync(file, 'not a directory')
-    await expect(agents.adoptExactSession(SessionId('mkdir-failure'), join(file, 'child'), false))
+    await expect(agents.adoptExactSession(brandString<SessionId>('mkdir-failure'), join(file, 'child'), false))
       .rejects.toThrow('failed to ensure project directory')
     await expect(agents.createSession({ cwd: join(file, 'child'), reusable: () => false }))
       .rejects.toThrow('failed to ensure project directory')

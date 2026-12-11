@@ -20,7 +20,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
@@ -33,6 +35,7 @@ import {
 } from '@deepseek-ai/dsh-storage-domain'
 import SessionProjectionCache from '../src/index.ts'
 import { checkpointRow, projectionCacheDomainSpec } from '../src/spec.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 // Declarations must match the shipped title unit's exactly (the repo-wide
 // compile face sees both).
@@ -106,6 +109,7 @@ async function storageHarness(root: string) {
 async function harness(root: string) {
   const ctx = await storageHarness(root)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.sessionProjections.register(titleUnit)
   await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 100, writeIntervalMs: 60_000 })
@@ -126,7 +130,7 @@ async function placeDoc(root: string, id: string, name: string): Promise<Fixture
  * format stamps, lineage, and the freshly folded title.
  */
 async function assertRewrite(ctx: Context, root: string, id: SessionId): Promise<void> {
-  const session = ctx.sessions.create(id)
+  const session = await createLiveSession(ctx, { id })
   session.append('fixtures-test/set-title', { title: '重写标题' })
   await ctx.sessionProjectionCache.write(session)
   const path = join(root, projectionCacheDomainSpec.name, 'sessions', `${id}.json`)
@@ -148,7 +152,7 @@ afterEach(async () => {
 describe('checkpoint JSON preservation', () => {
   it('preserves opaque keys through StorageDomain read, put, and reopen', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-opaque-'))
-    const id = SessionId('opaque-fixture')
+    const id = brandString<SessionId>('opaque-fixture')
     const archived = await placeDoc(root, id, 'v7-opaque-session-doc.json')
     expect(archived.version).toBe(7)
     const ctx = await storageHarness(root)
@@ -203,11 +207,11 @@ describe('archived version recovery', () => {
 
     const { ctx, cache } = await harness(root)
     expect(cache.cachedSnapshot(
-      headerFor(SessionId(sid), record.identity),
+      headerFor(brandString<SessionId>(sid), record.identity),
       ['title'],
     )).toBeUndefined()
     expect(cache.cachedPredecessorTitle(
-      headerFor(SessionId(sid), record.identity),
+      headerFor(brandString<SessionId>(sid), record.identity),
     )).toEqual({
       asOfSeq: record.rows.title?.seq,
       values: { title: record.rows.title?.val },
@@ -219,7 +223,7 @@ describe('archived version recovery', () => {
     ) as { version: number }
     expect(migrated.version).toBe(projectionCacheDomainSpec.version)
 
-    await assertRewrite(ctx, root, SessionId(sid))
+    await assertRewrite(ctx, root, brandString<SessionId>(sid))
   })
 
   for (const [fixture, storedVersion] of [
@@ -229,7 +233,7 @@ describe('archived version recovery', () => {
   ] as const) {
     it(`opens ${fixture} without serving its unbound fold, then rewrites it current`, async () => {
       const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-fx-'))
-      const id = SessionId('fixture-session')
+      const id = brandString<SessionId>('fixture-session')
       const doc = await placeDoc(root, id, fixture)
       expect(doc.version).toBe(storedVersion)
 
@@ -276,7 +280,7 @@ describe('archived version recovery', () => {
     const { cache } = await harness(root)
     const listed = (id: string): SessionHeader => ({
       version: SESSION_FORMAT_VERSION,
-      id: SessionId(id),
+      id: brandString<SessionId>(id),
       createdAt: 10,
       cwd: '/work',
       isSeeded: false,
@@ -293,7 +297,7 @@ describe('archived version recovery', () => {
 
   it('refuses a lineage-less archive for a seeded caller (lifecycle mismatch, cold rebuild)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-fx-'))
-    const id = SessionId('fixture-seeded')
+    const id = brandString<SessionId>('fixture-seeded')
     const doc = await placeDoc(root, id, 'v5-lineageless-doc.json')
 
     const { cache } = await harness(root)
@@ -312,7 +316,7 @@ describe('archived version recovery', () => {
       version: projectionCacheDomainSpec.version,
       record: { identity: { createdAt: 'not-a-number' }, rows: 'not-an-object' },
     }))
-    const good = await placeDoc(root, SessionId('survivor'), 'v5-session-doc.json')
+    const good = await placeDoc(root, brandString<SessionId>('survivor'), 'v5-session-doc.json')
 
     const ctx = new Context()
     contexts.push(ctx)
@@ -320,6 +324,7 @@ describe('archived version recovery', () => {
     await ctx.plugin({ name: storageJsonName, inject: storageJsonInject, apply: storageJsonApply, Config: storageJsonConfig }, { root })
     await ctx.plugin({ name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig }, { backend: 'json' })
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.sessionProjections.register(titleUnit)
     const error = vi.spyOn(ctx.logger, 'error').mockImplementation(() => {})
@@ -341,12 +346,12 @@ describe('archived version recovery', () => {
     // The broken record reads as absent; its predecessor-stamped neighbor
     // remains available for a safe current rewrite.
     const cache = ctx.sessionProjectionCache
-    expect(cache.cachedSnapshot(headerFor(SessionId('broken'), { createdAt: 0 })))
+    expect(cache.cachedSnapshot(headerFor(brandString<SessionId>('broken'), { createdAt: 0 })))
       .toBeUndefined()
     expect(cache.cachedSnapshot(
-      headerFor(SessionId('survivor'), good.record.identity),
+      headerFor(brandString<SessionId>('survivor'), good.record.identity),
       ['title'],
     )).toBeUndefined()
-    await assertRewrite(ctx, root, SessionId('survivor'))
+    await assertRewrite(ctx, root, brandString<SessionId>('survivor'))
   })
 })

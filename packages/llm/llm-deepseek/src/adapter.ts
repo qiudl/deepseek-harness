@@ -1,7 +1,6 @@
-import { requestTraceHeaders } from '@deepseek-ai/dsh-llm'
 /** Direct Messages transport with one cancellable lifecycle per model request. */
 
-import { attributionHeaders, LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import { attributionHeaders, LlmAdapter, LlmError, requestTraceHeaders } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, ImageAttachmentAccessResolver, PreparedAdapterCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { DeepSeekLlmApiJson } from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
@@ -55,14 +54,16 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
   }
   override async prepareSnapshot(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
     signal?.throwIfAborted()
-    const connection = this.dependencies.options()
+    const connection = await this.connection(signal)
+    this.dependencies.admit?.(connection, model)
     const info = modelInfo(connection, provider, model)
-    const resolved = await this.dependencies.resolveAuth(connection)
+    const resolved = await this.dependencies.resolveAuth(connection, connection.baseURL)
     signal?.throwIfAborted()
+    if (resolved === undefined) throw this.missingCredential(connection, provider)
     const auth = { ...resolved, headers: Object.freeze({ ...resolved.headers }) }
     return { model: info, stream: options => this.generate(options, connection, auth) }
   }
-  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+  stream(options: GenerateOptions<string>): AsyncIterable<StreamChunk> {
     const connection = this.dependencies.options()
     this.dependencies.admit?.(connection, options.model)
     return this.generate(options, connection)
@@ -72,7 +73,12 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
     return this.dependencies.connect?.(signal) ?? Promise.resolve(this.dependencies.options())
   }
 
-  private async * generate(options: GenerateOptions, connection: C, capturedAuth?: DeepSeekRequestAuth): AsyncGenerator<StreamChunk> {
+  private missingCredential(connection: C, provider: string): LlmError {
+    return this.dependencies.missingCredential?.(connection, provider)
+      ?? new LlmError(`llm-deepseek: no credential for provider route "${provider}"`, 'MISSING_CREDENTIAL')
+  }
+
+  private async * generate(options: GenerateOptions<string>, connection: C, capturedAuth?: DeepSeekRequestAuth): AsyncGenerator<StreamChunk> {
     const consumer = new AbortController()
     const signal = options.signal === undefined ? consumer.signal : AbortSignal.any([consumer.signal, options.signal])
     using watchdog = idleWatchdog(signal, connection.streamIdleTimeoutMs, 'MESSAGES_IDLE')
@@ -99,21 +105,24 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
   }
 
   private async * request(
-    options: GenerateOptions, connection: C, signal: AbortSignal, activity: () => void, capturedAuth?: DeepSeekRequestAuth,
+    options: GenerateOptions<string>, connection: C, signal: AbortSignal, activity: () => void, capturedAuth?: DeepSeekRequestAuth,
   ): AsyncGenerator<StreamChunk> {
     signal.throwIfAborted()
     const { messages, versions } = await prepareImages(
       options.messages, connection, options.model, this.dependencies.resolveAttachments?.(), this.imageAccess, signal,
     )
-    const auth = capturedAuth ?? await this.dependencies.resolveAuth(connection)
+    const auth = capturedAuth ?? await this.dependencies.resolveAuth(connection, connection.baseURL)
+    if (auth === undefined) throw this.missingCredential(connection, options.provider)
+    // The request ends with its credential: a withdrawal closes the upstream response as the caller's cancellation does.
+    const live = auth.revoked === undefined ? signal : AbortSignal.any([signal, auth.revoked])
     try {
       const files = new RequestFiles(this.files, {
         baseURL: connection.baseURL, headers: auth.headers,
       },
-      connection.filePolicy, connection.filesApiTimeoutMs, signal, activity)
+      connection.filePolicy, live, activity)
       let inline = false
       while (true) {
-        signal.throwIfAborted()
+        live.throwIfAborted()
         files.beginAttempt()
         let fileIds: Awaited<ReturnType<typeof prepareFileIds>> | undefined
         if (!inline) {
@@ -129,34 +138,40 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
         const body = serialize(options, connection, history, versions, this.imageAccess, (reason) => {
           this.dependencies.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
         }, fileIds)
-        const extensions = await prepareRequestExtensions(body as Readonly<Record<string, DeepSeekLlmApiJson>>, {
-          signal,
+        const messagesURL = `${messagesApiRoot(connection.baseURL)}/messages`
+        const requestIdentity = {
+          signal: live,
           ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
           ...options.purpose === undefined ? {} : { purpose: options.purpose },
-        }, this.dependencies.prepareExtensions, (fields, error) => {
-          this.dependencies.onExtensionsOmitted?.({ provider: options.provider, model: options.model, fields, error })
-        }, (error) => {
-          this.dependencies.onExtensionsUnaccepted?.({ provider: options.provider, model: options.model, error })
-        })
-        signal.throwIfAborted()
+        }
+        const extensions = await prepareRequestExtensions(
+          body as Readonly<Record<string, DeepSeekLlmApiJson>>, { ...requestIdentity, hostname: new URL(messagesURL).hostname },
+          this.dependencies.prepareExtensions, (fields, error) => {
+            this.dependencies.onExtensionsOmitted?.({ provider: options.provider, model: options.model, fields, error })
+          }, (error) => {
+            this.dependencies.onExtensionsUnaccepted?.({ provider: options.provider, model: options.model, error })
+          },
+        )
+        live.throwIfAborted()
         const betas = [
           ...fileIds !== undefined && fileIds.size > 0 ? [MESSAGES_FILES_BETA] : [],
           ...body.messages.some(message => message.content.some(block => block.type === 'tool_addition' || block.type === 'tool_removal'))
             ? [MESSAGES_TOOL_CHANGES_BETA]
             : [],
         ]
-        const response = await fetch(`${messagesApiRoot(connection.baseURL)}/messages`, {
-          method: 'POST', signal, body: extensions.payload, redirect: 'error',
-          headers: {
+        const response = await fetch(messagesURL, {
+          method: 'POST', signal: live, body: extensions.payload, redirect: 'error',
+          headers: requestTraceHeaders({
             ...attributionHeaders(),
             'content-type': 'application/json', 'accept': 'text/event-stream',
-            ...requestTraceHeaders(auth.headers, options.traceparent),
             'anthropic-version': '2023-06-01',
             ...betas.length === 0 ? {} : { 'anthropic-beta': betas.join(',') },
             'x-deepseek-harness-user-id': this.dependencies.resolveUserId(),
             ...options.sessionId === undefined ? {} : { 'x-deepseek-harness-session-id': String(options.sessionId) },
-            ...options.purpose === 'compaction' ? { 'x-deepseek-harness-compact': '1' } : {},
-          },
+            ...this.dependencies.resolveHeaders?.(requestIdentity),
+            ...auth.headers,
+            ...requestIdentity.purpose === 'compaction' ? { 'x-deepseek-harness-compact': '1' } : {},
+          }, options.traceparent),
         })
         if (!response.ok) {
           const text = await response.text()
@@ -168,7 +183,7 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
           if (await files.retry(detail)) continue
           const failure = providerError(raw, response.status, response.headers)
           const message = files.errorMessage(response.status, failure.message, detail)
-          throw new LlmError(message, failure.code, { ...failure.failure, cause: new Error(text) })
+          throw LlmError.fromFailure({ ...failure.failure, message }, { cause: new Error(text) })
         }
         await extensions.accept()
         if (response.body === null) throw new LlmError('DeepSeek Messages returned no response body', 'EMPTY_RESPONSE')

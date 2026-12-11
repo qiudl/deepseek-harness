@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cancelDesktopAttachmentSave, desktopAttachmentSaveAvailable, presentDesktopAttachmentSave,
   saveDesktopAttachment,
-} from '../src/attachment-save.ts'
+} from '../src/client/attachment-save.ts'
 
 afterEach(() => { Reflect.deleteProperty(globalThis, '__DSH_DESKTOP_HOST__') })
 

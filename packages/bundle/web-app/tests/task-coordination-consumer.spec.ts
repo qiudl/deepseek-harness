@@ -5,7 +5,7 @@ import { parseHostRemoteSessionJson, decodeHostControlFrame, encodeHostControlFr
 import { HostControlAuthority, UnixHostClient } from '../../../host/desktop-host/src/unix-transport.ts'
 import { ProfileWorkerSupervisor } from '../../../host/desktop-host/src/worker-supervisor.ts'
 import { taskFixture } from '../../../host/desktop-host/tests/task-coordination.test-support.ts'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { actualTaskLoader } from './task-coordination-loader.test-support.ts'
 
 it.each(['attached_fence', 'legacy_fence', 'late_attach', 'legacy_before_start', 'prepared_inventory', 'account_revoke', 'ignored_abort', 'clock_expired', 'flush_denied', 'scoped_native_allowed', 'scoped_native_fence', 'replaced_before_batch', 'unsupported_pregrant', 'allowed'] as const)(
@@ -17,9 +17,8 @@ it.each(['attached_fence', 'legacy_fence', 'late_attach', 'legacy_before_start',
     const rt = await actualTaskLoader({ profileId: f.profile.profileId, workerId: f.workerId, environment: f.environment,
       body: async () => { bodyCount++; if (mode === 'flush_denied') denyFlush = true; bodyEntered.resolve(undefined); if (mode === 'ignored_abort') await finishBody.promise; return 'actual isolated effect' } })
     if (mode === 'scoped_native_allowed' || mode === 'scoped_native_fence')
-      rt.agent.ctx.tools.setExecutor(new NativeToolExecutor(rt.agent.ctx))
-    if (mode === 'unsupported_pregrant') rt.agent.ctx.tools.setExecutor({ describe: () => ({ schemas: [] }),
-      execute: async () => { throw Error('unsupported executor reached') } })
+      rt.agent.ctx.tools.setRoot(new NativeToolRegistry())
+    if (mode === 'unsupported_pregrant') rt.agent.ctx.tools.setRoot(new class extends NativeToolRegistry {}())
     rt.ctx.on('tools/execute', async (exec, next) => {
       entered.resolve(undefined)
       exec.signal.addEventListener('abort', () => { cancelled.resolve(undefined) }, { once: true })
@@ -83,7 +82,7 @@ it.each(['attached_fence', 'legacy_fence', 'late_attach', 'legacy_before_start',
       if (mode === 'replaced_before_batch') {
         rt.adapter.beforeResponse = () => {
           rt.adapter.beforeResponse = undefined
-          rt.agent.ctx.tools.setExecutor(new NativeToolExecutor(rt.agent.ctx))
+          rt.agent.ctx.tools.setRoot(new NativeToolRegistry())
         }
         release.resolve(undefined)
         await expect(client.collaborationAnalysis({ ...account, command: { action: 'root_feedback', operation: rt.start } }))
@@ -107,8 +106,9 @@ it.each(['attached_fence', 'legacy_fence', 'late_attach', 'legacy_before_start',
         release.resolve(undefined)
       }
       if (mode === 'flush_denied') {
-        const originalFlush = rt.ctx.sessions.flush.bind(rt.ctx.sessions)
-        vi.spyOn(rt.ctx.sessions, 'flush').mockImplementation((...args) => denyFlush ? Promise.resolve(false) : originalFlush(...args))
+        const witness = rt.ctx.agentLoop.readOriginalInvocationEntrySession.bind(rt.ctx.agentLoop)
+        vi.spyOn(rt.ctx.agentLoop, 'readOriginalInvocationEntrySession')
+          .mockImplementation(agent => denyFlush ? Promise.resolve(undefined) : witness(agent))
         release.resolve(undefined)
       }
       const original = client.collaborationAnalysis({ ...account, command: { action: 'root_feedback', operation: rt.start } })
@@ -172,7 +172,7 @@ it.each(['attached_fence', 'legacy_fence', 'late_attach', 'legacy_before_start',
       if (mode === 'account_revoke') expect(result).toMatchObject({ ok: false, error: { code: 'unauthorized' } })
       else expect(result.ok).toBe(true)
       expect(rt.ctx.get('collaborationTaskExecutions')?.read(rt.agent.id, 1)).toBeNull()
-      expect(await rt.ctx.sessions.flush(rt.agent.session)).toBe(true)
+      expect(await rt.ctx.agentLoop.readOriginalInvocationEntrySession(rt.agent)).toBeDefined()
       const stored = await rt.ctx.sessionPersistence.open(rt.agent.id, 'read')
       try {
         const { events } = await stored.read()

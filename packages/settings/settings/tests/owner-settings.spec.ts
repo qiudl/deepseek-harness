@@ -123,9 +123,9 @@ it('refuses stale revisions after another owner-file edit', async () => {
 it('restores the owner document and live consumer if a plugin rejects the applied update', async () => {
   const { ctx, ownerSettingsPath } = await configurationFixture({ ownerSettings: { first: { count: 5 } },
     apply: (probe) => {
-      probe.on('internal/update', (config, _noSave, next) => {
+      probe.on('internal/update', (config, next) => {
         if ((config as { count: { get(): number } }).count.get() === 6) throw new Error('fixture rejected update')
-        next()
+        return next()
       })
     },
   })
@@ -141,7 +141,7 @@ it('retains ordinary stored fields without allowing them to redirect plugin conf
     first: { path: '/another-profile', count: 5, unavailable: 'retained' },
   }, schema: z.object({ path: z.string().default('/host-owned'), count: z.number().min(1).default(2).volatile() }) })
   const entry = ctx.configEditor.entries().find(row => row.options.id === 'first')!
-  expect((entry.fiber!.config as { path: string }).path).toBe('/host-owned')
+  expect((entry.fiber!.effectiveConfig as { path: string }).path).toBe('/host-owned')
   await ctx.settings.update('first', { count: 6 })
   expect(parse(readFileSync(ownerSettingsPath, 'utf8'))).toMatchObject({ first: { path: '/another-profile', count: 6, unavailable: 'retained' } })
   const before = readFileSync(ownerSettingsPath, 'utf8')
@@ -162,7 +162,7 @@ it('resets owner overrides without pinning inherited configuration expressions',
   await restored.fiber.dispose()
   const restarted = await start()
   const first = restarted.configEditor.entries().find(row => row.options.id === 'first')!
-  expect((first.fiber!.config as { ordinary: string }).ordinary).toBe('inherited-expression')
+  expect((first.fiber!.effectiveConfig as { ordinary: string }).ordinary).toBe('inherited-expression')
 })
 
 it('applies owner settings when a layer clears the inherited config', async () => {

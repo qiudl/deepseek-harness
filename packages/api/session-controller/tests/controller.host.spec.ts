@@ -1,3 +1,4 @@
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,18 +7,19 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
-import type { BrowserAuth } from '@deepseek-ai/dsh-client-connection/src/browser-auth.ts'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { LlmAttemptId, createUserMessage } from '@deepseek-ai/dsh-llm'
-import type TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { createLiveSession, mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { type LlmAttemptId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
+import { SESSION_FORMAT_VERSION, type SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import SessionController from '../src/index.ts'
 import type { ApiSessionAgentController } from '../src/agent.ts'
-import { createSessionTestController, testSessionPersistence } from './test-remote.ts'
+import { createSessionTestController, mountTestPersistence, testSessionPersistence } from './test-remote.ts'
 
 const defaults = {
   defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
@@ -36,7 +38,7 @@ describe('SessionController facade', () => {
     await mountAgentLoopTestHarness(ctx)
     const gateway: Partial<TypertGatewayService> = { getPendingRemoteEvents: () => [] }
     ctx.provide('typertGateway', gateway as TypertGatewayService)
-    const session = ctx.sessions.create(SessionId('assistant-interleave'), { meta: { cwd: '/workspace' } })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('assistant-interleave'), meta: { cwd: '/workspace' } })
     const partial: Partial<Agent> = { id: session.id, session, status: 'running', ctx }
     const agent = partial as Agent
     const entered = Promise.withResolvers<undefined>()
@@ -44,7 +46,7 @@ describe('SessionController facade', () => {
     const original = ctx.sessionProjections.register.bind(ctx.sessionProjections)
     let first = true
     vi.spyOn(ctx.sessionProjections, 'register').mockImplementation(async (...args: Parameters<typeof original>) => {
-      if (first) {
+      if (first && args[0].key === 'imageLimits') {
         first = false
         entered.resolve(undefined)
         await gate.promise
@@ -56,7 +58,7 @@ describe('SessionController facade', () => {
     // An Agent start racing the list read must not be lost before the controller publishes.
     ctx.emit('agent/assistant-stream', {
       agent,
-      frame: { type: 'start', attemptId: LlmAttemptId('boot-attempt'), revision: 1, turn: 1, step: 1 },
+      frame: { type: 'start', attemptId: brandString<LlmAttemptId>('boot-attempt'), revision: 1, turn: 1, step: 1 },
     })
     gate.resolve(undefined)
     const controller = await mounting
@@ -76,7 +78,7 @@ describe('SessionController facade', () => {
     await mountAgentLoopTestHarness(ctx)
     const gateway: Partial<TypertGatewayService> = { getPendingRemoteEvents: () => [] }
     ctx.provide('typertGateway', gateway as TypertGatewayService)
-    const session = ctx.sessions.create(SessionId('assistant-remount'), { meta: { cwd: '/workspace' } })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('assistant-remount'), meta: { cwd: '/workspace' } })
     const agent = { id: session.id, session, status: 'running', ctx } as Agent
     const listeners = () => ctx.events._hooks['agent/assistant-stream']?.length ?? 0
     const before = listeners()
@@ -101,13 +103,13 @@ describe('SessionController facade', () => {
       await original.await()
       expect(listeners()).toBe(before + 1)
       ctx.emit('agent/assistant-stream', {
-        agent, frame: { type: 'start', attemptId: LlmAttemptId('original-attempt'), revision: 1, turn: 1, step: 1 },
+        agent, frame: { type: 'start', attemptId: brandString<LlmAttemptId>('original-attempt'), revision: 1, turn: 1, step: 1 },
       })
     }
     await original.dispose()
     expect(listeners()).toBe(before)
     ctx.emit('agent/assistant-stream', {
-      agent, frame: { type: 'start', attemptId: LlmAttemptId('disposed-attempt'), revision: 1, turn: 1, step: 1 },
+      agent, frame: { type: 'start', attemptId: brandString<LlmAttemptId>('disposed-attempt'), revision: 1, turn: 1, step: 1 },
     })
     let replacement: SessionController | undefined
     const remounted = ctx.plugin({
@@ -137,8 +139,8 @@ describe('SessionController facade', () => {
     const gateway: Partial<TypertGatewayService> = { getPendingRemoteEvents: () => [] }
     ctx.provide('typertGateway', gateway as TypertGatewayService)
     const controller = await createSessionTestController(ctx, defaults)
-    const sessionId = SessionId('passive-facade')
-    ctx.sessions.create(sessionId, { meta: { cwd: '/workspace' } })
+    const sessionId = brandString<SessionId>('passive-facade')
+    await createLiveSession(ctx, { id: sessionId, meta: { cwd: '/workspace' } })
     const address = { kind: 'session' as const, sessionId }
     const signal = new AbortController().signal
 
@@ -163,8 +165,8 @@ describe('SessionController facade', () => {
     onTestFinished(() => ctx.fiber.dispose())
     await mountAgentLoopTestDependencies(ctx)
     await mountAgentLoopTestHarness(ctx)
-    new HostConnectionService(ctx, [], {} as BrowserAuth)
-    const sessionId = SessionId('controller-session')
+    new HostConnectionService(ctx, [])
+    const sessionId = brandString<SessionId>('controller-session')
     const header: SessionHeader = {
       version: SESSION_FORMAT_VERSION,
       id: sessionId,
@@ -172,16 +174,7 @@ describe('SessionController facade', () => {
       cwd: '/workspace',
       isSeeded: false,
     }
-    const events: SessionEvent[] = []
-    const inspect = vi.fn(() => Promise.resolve({
-      meta: header,
-      inheritedEventCount: SessionLogOffset(0),
-      events,
-    }))
-    ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
-      list: () => Promise.resolve([header]),
-      inspect,
-    }) as never)
+    await mountTestPersistence(ctx)
     let uploadResolver: ((sessionId: SessionId) => Promise<Agent>) | undefined
     ctx.provide('fileUploads', {
       registerAgentResolver: (resolve: (sessionId: SessionId) => Promise<Agent>) => {
@@ -200,7 +193,7 @@ describe('SessionController facade', () => {
     ctx.on('api-session/error', failure)
     ctx.on('api-session/activity', activity)
 
-    const session = ctx.sessions.create(sessionId, { meta: header })
+    const session = await createLiveSession(ctx, { id: sessionId, meta: header })
     const agent = {
       id: sessionId,
       session,
@@ -241,7 +234,8 @@ describe('SessionController facade', () => {
     expect(ctx.sessionProjections.snapshot(session).values.modelSelection).toEqual({
       lastUsed: { provider: 'fixture', model: 'fixture-model' }, next: { provider: 'fixture', model: 'fixture-model' },
     })
-    const unowned = ctx.sessions.create(SessionId('controller-unowned'), {
+    const unowned = await createLiveSession(ctx, {
+      id: brandString<SessionId>('controller-unowned'),
       meta: { cwd: '/workspace' },
     })
     unowned.append('request/header', {
@@ -274,7 +268,7 @@ describe('SessionController facade', () => {
     await mountAgentLoopTestDependencies(ctx)
     await ctx.plugin(JsonlPersistence, { root: join(root, 'sessions'), compression: 'none' })
     await mountAgentLoopTestHarness(ctx)
-    const sessionId = SessionId('persisted-follow')
+    const sessionId = brandString<SessionId>('persisted-follow')
     const original = await ctx.agents.create({ sessionId, meta: { cwd: root } })
     original.agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'original conversation' }], source: { kind: 'user' },
@@ -308,9 +302,10 @@ describe('SessionController facade', () => {
     async (outcome) => {
       const ctx = new Context()
       await ctx.plugin(SessionStore)
+      await ctx.plugin(PersistedSessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(AgentRegistry)
-      const sessionId = SessionId(`background-${outcome}`)
+      const sessionId = brandString<SessionId>(`background-${outcome}`)
       const header: SessionHeader = {
         version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace', isSeeded: false,
       }
@@ -366,9 +361,10 @@ describe('SessionController facade', () => {
   it('waits for an admitted background promotion during teardown', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
-    const sessionId = SessionId('background-disposal')
+    const sessionId = brandString<SessionId>('background-disposal')
     const header: SessionHeader = {
       version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace', isSeeded: false,
     }
@@ -414,7 +410,7 @@ describe('SessionController facade', () => {
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
-    const sessionId = SessionId('background-cancel-on-unload')
+    const sessionId = brandString<SessionId>('background-cancel-on-unload')
     const header: SessionHeader = {
       version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace', isSeeded: false,
     }

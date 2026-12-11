@@ -15,9 +15,10 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -229,9 +230,9 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
     ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
     ctx.provide('fs', {} as never)
-    installSessionReadTestServices(ctx)
+    await installSessionReadTestServices(ctx)
     const plugins = { storage: Storage, sessions: SessionStore, persistence: JsonlPersistence, agents: AgentRegistry,
-      llm: LlmRuntime, prompt: SystemPrompt, tools: Tools, executor: NativeToolExecutor, loop: AgentLoop,
+      llm: LlmRuntime, prompt: SystemPrompt, tools: Tools, executor: NativeToolRegistry, loop: AgentLoop,
       workspace: WorkspaceRegistry, controller: SessionController, web: WebApp,
       domain: { name: 'joined-domain', inject: ['storage'], apply(c: Context) {
         backend = new JsonStorageBackend(join(root, 'state')); c.storage.backend.register('json', backend)
@@ -239,7 +240,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       } } }
     await writeFile(join(root, 'cordis.yml'), JSON.stringify(Object.keys(plugins).filter(id => id !== 'web').map(id => ({
       id, name: `joined:${id}`, config: id === 'persistence' ? { root: join(root, 'sessions'), compression: 'none' }
-        : id === 'controller' ? { nativeOpen: false } : {},
+        : {},
     }))))
     ctx.baseUrl = pathToFileURL(root).href + '/'
     await ctx.plugin(Loader); ctx.loader.builtins.include = Include

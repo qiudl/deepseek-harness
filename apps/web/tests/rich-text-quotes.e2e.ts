@@ -7,15 +7,16 @@ import type { Browser, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import type { ReplayOverrideDoc } from '@deepseek-ai/dsh-llm-replay'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { formatSessionReferenceMention } from '@deepseek-ai/dsh-session-reference'
-import { formatQuoteText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { formatQuoteText } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden, launchWebScaffold,
   parseSeedFixture, renderSeedFixture, seedSession, selectedSessionFixture, watchConsole, webSnapshotMode,
   type WebScaffold,
 } from './scaffold.ts'
 import { newEnglishPage, pinBrowserClock, pinHostClock, saveFailureShot } from './support.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/rich-text-quotes', import.meta.url))
 const BORROWED = fileURLToPath(new URL('../../../snapshots/web/seeded-history/session.jsonl', import.meta.url))
@@ -29,7 +30,7 @@ const LEGACY_DRAFT = JSON.stringify({ draft: 'Imported plain draft', view: 'chat
 const SOURCE_TEXT = 'Durable source phrase selected from an earlier message and preserved as structured quote metadata.'
 const THINKING_TEXT = 'Settled reasoning source'
 const LITERAL_CREDENTIAL = 'sk-1234567890abcdefghijklmnopqrstuvwxyz'
-const SESSION_MENTION = formatSessionReferenceMention({ sessionId: SessionId(OTHER_ID), label: 'Quote source' })
+const SESSION_MENTION = formatSessionReferenceMention({ sessionId: brandString<SessionId>(OTHER_ID), label: 'Quote source' })
 const DIRECT_SYNTAX_TEXT = [
   `/quoted-demo ${SESSION_MENTION} ${LITERAL_CREDENTIAL} **literal Markdown**`,
   ...Array.from({ length: 80 }, (_, index) => `Quote line ${String(index + 1)} contains preserved text.`),
@@ -559,7 +560,7 @@ describe.skipIf(MODE === 'record')('web e2e: rich-text quotes', () => {
     } finally {
       await page.setViewportSize(viewport)
     }
-    const beforeOffset = scaffold.ctx.agents.get(SessionId(SESSION_ID))!.session.seq
+    const beforeOffset = scaffold.ctx.agents.get(brandString<SessionId>(SESSION_ID))!.session.seq
     const settled = scaffold.whenTurnSettled()
     await page.getByRole('button', { name: 'Send message' }).click()
     const settledSessionId = await settled
@@ -612,7 +613,7 @@ describe.skipIf(MODE === 'record')('web e2e: rich-text quotes', () => {
     await assertFixtureInventory(SNAPSHOT_DIR, ['ui.expected.md'])
   }, 120_000)
 
-  it('keeps adjacent quote previews exclusive while crossing their hover gaps', async () => {
+  it('keeps the typed line layout and exclusive hover gaps of adjacent quote previews', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-quote-hover-gap'))
     const texts = ['First excerpt', 'Second excerpt'].map(line => Array.from({ length: 6 }, () => line).join('\n'))
     const quoted = texts.map(formatQuoteText)
@@ -632,12 +633,34 @@ describe.skipIf(MODE === 'record')('web e2e: rich-text quotes', () => {
       const draftQuotes = page.locator('[data-composer-quote] [data-quote-preview]')
       await expect.poll(() => draftQuotes.count()).toBe(2)
       await crossQuoteGap(page, draftQuotes.last(), texts[1]!, 'above')
+      const beforeOffset = scaffold.ctx.agents.get(brandString<SessionId>(SESSION_ID))!.session.seq
       const settled = scaffold.whenTurnSettled()
       await page.getByRole('button', { name: 'Send message' }).click()
-      await settled
+      const settledSessionId = await settled
+      const submitted = scaffold.ctx.agents.get(settledSessionId)!.session.snapshotEvents(beforeOffset)
+        .find(event => event.type === 'user/message' && event.data.source.kind === 'user')
+      expect(submitted).toMatchObject({ data: { content: [{ type: 'text', text: `${quoted[0]!}\n\n\nx\n\n\n${quoted[1]!}` }] } })
       await page.setViewportSize({ width: 600, height: 1000 })
       const sentQuotes = page.locator('[data-message-bubble] [data-quote-preview]').filter({ hasText: 'First excerpt' })
       await sentQuotes.last().waitFor()
+      const layout = await sentQuotes.last().locator('xpath=ancestor::*[@data-message-bubble][1]').evaluate((bubble) => {
+        const [first, second] = [...bubble.querySelectorAll('[data-quote-preview]')].map(quote => quote.getBoundingClientRect())
+        const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT, {
+          acceptNode: node => node.textContent === 'x' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+        })
+        const range = document.createRange()
+        range.selectNodeContents(walker.nextNode()!)
+        const text = range.getBoundingClientRect()
+        return {
+          firstCenter: first!.top + first!.height / 2,
+          textTop: text.top,
+          textCenter: text.top + text.height / 2,
+          secondTop: second!.top,
+        }
+      })
+      // The typed line breaks put the text between the quotes on its own line.
+      expect(layout.textTop).toBeGreaterThan(layout.firstCenter)
+      expect(layout.secondTop).toBeGreaterThan(layout.textCenter)
       await sentQuotes.last().evaluate((element) => { element.scrollIntoView({ block: 'center' }) })
       await crossQuoteGap(page, sentQuotes.last(), texts[0]!, 'below')
       expect(tripwire.pageErrors).toEqual([])

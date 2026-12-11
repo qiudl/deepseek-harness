@@ -82,6 +82,16 @@ describe('actual startup runtime-entry ownership', () => {
     expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession({ ...h.agent })).toBeUndefined()
   })
 
+  it('reserves startup birth for data created by the agent factory', async () => {
+    const h = await harness()
+    const data = await h.ctx.sessionData.create(SessionId('caller-created'))
+    expect(data.originalStorage).toBeDefined()
+    const simulator = await h.ctx.agentLoop.createFromData(h.ctx, data, {
+      mode: 'create', agentOptions: { provider: 'mock', model: 'mock' },
+    })
+    await expect(h.ctx.agentLoop.readOriginalInvocationEntrySession(simulator.agent)).resolves.toBeUndefined()
+  })
+
   it('refuses a newly routed unacknowledged prefix racing the header-only metadata probe', async () => {
     const h = await harness()
     const stat = h.persistence.stat.bind(h.persistence)

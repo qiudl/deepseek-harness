@@ -1,6 +1,6 @@
 /** REQ-20261020-0010: Bot members of the current original Session group. */
 import { useEffect, useRef, useState } from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { ScopedAgentItem, WorkspaceBridge } from './project-scope.ts'

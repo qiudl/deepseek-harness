@@ -1,7 +1,7 @@
 /** Actual Main/controller/Loader/Native/JSONL cut; Cloud signatures and effect provider are controlled. */
 import { createHash, randomUUID } from 'node:crypto'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
 import { taskDrainHarness } from './task-drain-observation.test-support.ts'
 
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -33,7 +33,7 @@ it.each(['durable', 'undurable', 'ignored_abort', 'expired_ignored_abort', 'exec
     const ignored = mode === 'ignored_abort' || mode === 'expired_ignored_abort'
     if (!ignored) await outcome
     expect(bodies).toBe(1)
-    if (mode === 'executor_replaced') rt.agent.ctx.tools.setExecutor(new NativeToolExecutor(rt.agent.ctx))
+    if (mode === 'executor_replaced') rt.agent.ctx.tools.setRoot(new NativeToolRegistry())
     if (mode === 'expired_ignored_abort') {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(rt.start.grant.expires_at) + 1)
       try { expect(rt.ctx.get('collaborationTaskExecutions')?.read(rt.agent.id, 1)).toBeNull() }

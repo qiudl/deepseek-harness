@@ -48,7 +48,7 @@
       "path": "../ui-trajectory/tsconfig.client.json"
     },
     {
-      "path": "../ui-workspace"
+      "path": "../ui-workspace/tsconfig.client.json"
     },
     {
       "path": "../ui-sidebar-right"
