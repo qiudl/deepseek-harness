@@ -3325,7 +3325,7 @@ export class HostControlAuthority {
           'profile.collaboration_registration',
           ...(this.options.resolveBotIdentity ? ['profile.bot_identity', 'profile.bot_identity_v2'] : []),
           ...(this.options.botSessionIdentityReceiver ? ['profile.bot_session_identity'] : []),
-          ...(this.options.privateTwinWorkerReceiver ? ['profile.private_twin'] : []),
+          ...(this.options.privateTwinWorkerReceiver ? ['profile.private_twin', 'profile.private_twin_receipt_recovery'] : []),
           ...(this.options.resolveBotIdentity && this.options.createTwinBindingReceiptStore
             && this.options.trustedBotGroupKeyrings?.length ? ['profile.twin_binding'] : []),
           ...(this.options.listBotRoster ? ['profile.bot_roster'] : []),
@@ -5361,6 +5361,7 @@ export class UnixHostClient {
     const account = { ...input }
     const peer = this.currentPeerFingerprint()
     return createPrivateTwinControlChannel({ profileId: account.profileId,
+      receiptRecovery: this.inspection.capabilities.includes('profile.private_twin_receipt_recovery' as HostControlCapability),
       assertCurrent: () => { account.signal?.throwIfAborted(); this.requireCurrentPeer(peer) },
       call: async (command, signal) => {
         const request: ProfilePrivateTwinRequest = { version: 1, type: 'request', request_id: requestId(),
