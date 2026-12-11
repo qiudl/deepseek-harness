@@ -111,6 +111,9 @@ async function mount(options: {
     workspaceIds: workspaces.map(([id]) => WorkspaceId(id)),
     archivedSessionIds: (options.archived ?? []).map(SessionId),
     pinnedSessionIds: [],
+    dedicatedCollaborationSessionIds: [],
+    collaborationSessionIds: [],
+    collaborationArchiveIntents: [],
   })
   await workspaceDomain.close()
   const cacheDomain = await ctx.storageDomain.open(projectionCacheDomainSpec)

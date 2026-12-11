@@ -199,14 +199,14 @@ describe('DeepSeekLlmApiExtensionRegistry headers', () => {
     expect(() => ctx.deepseekLlmApiExtensions.registerHeader('x-deepseek-harness-test-alpha', { value: () => 'two' }))
       .toThrow(/already registered/)
 
-    const headers = ctx.deepseekLlmApiExtensions.headers({ sessionId: 'session 1', purpose: 'compaction' })
+    const headers = ctx.deepseekLlmApiExtensions.headers({ signal: endpoint.signal, sessionId: 'session 1', purpose: 'compaction' })
     expect(headers).toEqual({ 'x-deepseek-harness-test-alpha': 'session 1', 'x-deepseek-harness-test-beta': 'beta' })
     expect(Object.isFrozen(headers)).toBe(true)
-    expect(ctx.deepseekLlmApiExtensions.headers({})).toEqual({})
+    expect(ctx.deepseekLlmApiExtensions.headers({ signal: endpoint.signal })).toEqual({})
 
     await dispose()
     ctx.deepseekLlmApiExtensions.registerHeader('x-deepseek-harness-test-alpha', { value: () => 'replacement' })
-    expect(ctx.deepseekLlmApiExtensions.headers({ sessionId: 'session 1' })).toEqual({ 'x-deepseek-harness-test-alpha': 'replacement' })
+    expect(ctx.deepseekLlmApiExtensions.headers({ signal: endpoint.signal, sessionId: 'session 1' })).toEqual({ 'x-deepseek-harness-test-alpha': 'replacement' })
   })
 
   it.each([
@@ -235,9 +235,9 @@ describe('DeepSeekLlmApiExtensionRegistry headers', () => {
     ctx.deepseekLlmApiExtensions.registerHeader('x-deepseek-harness-test-beta', { value: () => 'beta' })
     ctx.deepseekLlmApiExtensions.registerHeader('x-deepseek-harness-test-gamma', { value: request => request.sessionId })
     for (const sessionId of ['', ' leading', 'trailing\t', 'a\r\nb', 'nul\u0000', '父', 'é']) {
-      expect(ctx.deepseekLlmApiExtensions.headers({ sessionId })).toEqual({ 'x-deepseek-harness-test-beta': 'beta' })
+      expect(ctx.deepseekLlmApiExtensions.headers({ signal: endpoint.signal, sessionId })).toEqual({ 'x-deepseek-harness-test-beta': 'beta' })
     }
-    expect(ctx.deepseekLlmApiExtensions.headers({ sessionId: 'inner space\tand tab' }))
+    expect(ctx.deepseekLlmApiExtensions.headers({ signal: endpoint.signal, sessionId: 'inner space\tand tab' }))
       .toEqual({ 'x-deepseek-harness-test-beta': 'beta', 'x-deepseek-harness-test-gamma': 'inner space\tand tab' })
     expect(warnings).toEqual([
       ['deepseek-llm-api-extensions: omitting header "x-deepseek-harness-test-alpha" from this request because its provider failed: %o', failure],

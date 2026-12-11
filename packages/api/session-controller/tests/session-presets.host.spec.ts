@@ -18,7 +18,7 @@ import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSessionTestController, createSessionTestRemote, testSessionPersistence, mountTestPersistence, storeSession } from './test-remote.ts'
+import { createSessionTestController, createSessionTestRemote, mountTestPersistence, storeSession } from './test-remote.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 /** Booted contexts and their temp roots, torn down after each test. */

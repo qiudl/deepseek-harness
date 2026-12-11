@@ -1,3 +1,4 @@
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { ProjectOperationMemoryNativeDatabase } from '../../../host/desktop-host/src/project-operation-memory-native-database.ts'
 import { readRuntimeEntryFrontier } from '../../../api/session-controller/src/runtime-entry-journal.ts'
 import {
@@ -25,9 +26,10 @@ import { Context, FiberState } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -444,13 +446,13 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
     installSessionReadTestServices(ctx)
     const plugins = {
       storage: Storage,
-      sessions: SessionStore,
+      sessions: SessionStore, sessionData: PersistedSessionDataService,
       persistence: JsonlPersistence,
       agents: AgentRegistry,
       llm: LlmRuntime,
       prompt: SystemPrompt,
       tools: Tools,
-      executor: NativeToolExecutor,
+      executor: NativeToolRegistry,
       loop: AgentLoop,
       workspace: WorkspaceRegistry,
       controller: SessionController,

@@ -1,12 +1,14 @@
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { Context } from '@deepseek-ai/cordis'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { HostConnectionService, Peer } from '@deepseek-ai/dsh-client-connection'
-import type { BrowserAuth } from '@deepseek-ai/dsh-client-connection/src/browser-auth.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it, vi } from 'vitest'
 import {
   ATTACHMENT_EXPORT_ACTION,
@@ -34,15 +36,16 @@ const fileRef: FileAttachmentRef = {
 async function mounted() {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   const readImage = vi.fn(async () => ({ ref: imageRef, data: Uint8Array.of(1, 2, 3) }))
   const readFileStream = vi.fn(async function* () {
     yield Uint8Array.of(4)
     yield Uint8Array.of(5)
   })
   ctx.provide('attachments', { readImage, readFileStream } as never)
-  const connection = new HostConnectionService(ctx, [], {} as BrowserAuth)
+  const connection = new HostConnectionService(ctx, [])
   const peer = new Peer(ctx, { principal: { kind: 'owner' } })
-  const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+  const session = await createLiveSession(ctx, { id: brandString<SessionId>('attachment-export'), meta: { cwd: '/workspace' } })
   const observeSession = vi.fn(async () => ({
     header: session.header,
     inheritedEventCount: session.inheritedEventCount,

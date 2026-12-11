@@ -113,10 +113,10 @@ export class DesktopTaskCoordinationNative {
     })
     ctx.on('tools/batch', (input, restrict, next) => this.execute(input, restrict, next))
     ctx.on('tools/before-body', (exec) => {
-      if (exec.agent === undefined || exec.parent !== undefined || !this.bindings.has(exec.agent)) return
+      if (exec.agent === undefined || exec.parent !== undefined) return
       const batch = this.batches.get(exec.agent)
-      if (batch === undefined) throw Error('task_coordination_call_untracked')
-      batch.enter(exec.callId)
+      if (batch !== undefined) batch.enter(exec.callId)
+      else if (this.bindings.has(exec.agent)) throw Error('task_coordination_call_untracked')
     })
     ctx.effect(() => async () => {
       const agents = [...this.agents]
@@ -206,6 +206,7 @@ export class DesktopTaskCoordinationNative {
       view.signal.throwIfAborted()
     }
     current()
+    if (input.calls.length === 0) return delegate()
     if (this.batches.has(agent)) throw Error('task_coordination_call_conflict')
     if (new Set(input.calls.map(call => call.id)).size !== input.calls.length) throw Error('task_coordination_call_conflict')
     const controller = new AbortController(), controllers = this.active.get(association.floorDigest) ?? new Set<AbortController>()

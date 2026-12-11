@@ -436,7 +436,7 @@ describe('cross-process write lock', () => {
   it('checks the current writer across release and replacement of its POSIX lock inode', async () => {
     const root = await freshRoot()
     const dir = join(root, 'writer')
-    const id = SessionId('writer')
+    const id = brandString<SessionId>('writer')
     const original = await SessionWriteLease.acquire(dir, id)
     try {
       expect(original.isCurrent()).toBe(true)

@@ -1,12 +1,14 @@
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 /** REQ-20261004-0008: real Loader, AgentLoop, JSONL writer and private HTTP feedback path. */
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -105,8 +107,8 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
   ctx.provide('fs', {} as never)
   installSessionReadTestServices(ctx)
-  const plugins = { storage: Storage, sessions: SessionStore, persistence: JsonlPersistence, agents: AgentRegistry, llm: LlmRuntime,
-    prompt: SystemPrompt, tools: Tools, executor: NativeToolExecutor, loop: AgentLoop,
+  const plugins = { storage: Storage, sessions: SessionStore, sessionData: PersistedSessionDataService, persistence: JsonlPersistence, agents: AgentRegistry, llm: LlmRuntime,
+    prompt: SystemPrompt, tools: Tools, executor: NativeToolRegistry, loop: AgentLoop,
     workspace: WorkspaceRegistry, controller: SessionController, web: WebApp,
     domain: { name: 'feedback-domain', inject: ['storage'], apply(c: Context) {
       backend = new JsonStorageBackend(join(directory, 'state')); c.storage.backend.register('json', backend)

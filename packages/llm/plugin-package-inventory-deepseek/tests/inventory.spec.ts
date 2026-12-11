@@ -82,11 +82,11 @@ describe('DeepSeek plugin package inventory', () => {
     const plugin = await packagePlugin(root, 'ordinary', { name: 'ordinary', version: '1.0.0' })
     await ctx.loader.create({ name: plugin })
     const analysis = await ctx.deepseekLlmApiExtensions.prepare({
-      body: { messages: [] }, signal: SIGNAL, purpose: 'collaboration-analysis',
+      body: { messages: [] }, ...endpoint, purpose: 'collaboration-analysis',
     })
     expect(analysis.fields).toEqual({})
     await analysis.accept()
-    const ordinary = await ctx.deepseekLlmApiExtensions.prepare({ body: { messages: [] }, signal: SIGNAL })
+    const ordinary = await ctx.deepseekLlmApiExtensions.prepare({ body: { messages: [] }, ...endpoint })
     expect(ordinary.fields.dsh_plugin_packages?.packages).toEqual([{ name: 'ordinary', version: '1.0.0' }])
   })
 

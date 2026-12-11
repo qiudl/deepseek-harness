@@ -53,7 +53,7 @@ export async function openCrashProfile(root: string) {
     maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
   ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
   const adapter = new CrashAdapter([textResponse('must never stream')]); ctx.llm.registerAdapter(['mock'], adapter)
-  await ctx.plugin(SessionController, { nativeOpen: false })
+  await ctx.plugin(SessionController)
   let owned: Context | undefined
   const owner = ctx.plugin({ name: 'actual-crash-cold-owner', inject: ['sessionController', 'tools', 'agentLoop', 'sessions', 'agents', 'sessionPersistence', 'workspaceRegistry', 'llm'], apply(c: Context) { owned = c } })
   await owner.await()

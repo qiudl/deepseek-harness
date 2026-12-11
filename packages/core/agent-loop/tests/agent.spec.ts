@@ -45,8 +45,8 @@ function send(agent: Agent, text: string): void {
 describe('Agent', () => {
   it('rejects direct user input before durable inbox insertion while allowing internal context', async () => {
     const ctx = await harness(new MockAdapter([textResponse('ok')]))
-    const agent = await ctx.agentLoop.create(SessionId('pre-inbox-admission'), { provider: 'mock', model: 'mock' })
-    const other = await ctx.agentLoop.create(SessionId('other-admission'), { provider: 'mock', model: 'mock' })
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('pre-inbox-admission'), { provider: 'mock', model: 'mock' })
+    const other = await ctx.agentLoop.create(brandString<SessionId>('other-admission'), { provider: 'mock', model: 'mock' })
     const seen: string[] = []
     ctx.on('agent/pre-inbox', ({ agent: subject, message, target }) => {
       if (subject !== agent || message.source.kind !== 'user') return
@@ -76,7 +76,7 @@ describe('Agent', () => {
     ]
     for (const listener of listeners) {
       const ctx = await harness(new MockAdapter([textResponse('ok')]))
-      const agent = await ctx.agentLoop.create(SessionId('invalid-pre-inbox-listener'), { provider: 'mock', model: 'mock' })
+      const agent = await ctx.agentLoop.create(brandString<SessionId>('invalid-pre-inbox-listener'), { provider: 'mock', model: 'mock' })
       ctx.on('agent/pre-inbox', listener)
       expect(() => { agent.inject(createUserMessage({ content: [{ type: 'text', text: 'blocked' }], source: { kind: 'user' } })) })
         .toThrow(/must (finish synchronously|return no value)/)

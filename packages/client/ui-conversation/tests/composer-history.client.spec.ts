@@ -60,6 +60,7 @@ function triggers(claim: CommandClaim): InputTriggerController {
     arbitrate: () => 'pass',
     onSpace: () => false,
     serializeReference: (_source, ref) => Promise.resolve(ref),
+    adjudicatesPlainText: () => false,
     adjudicate: () => Promise.resolve(undefined),
     resolveClaim: () => Promise.resolve(claim),
     openReference: () => false,

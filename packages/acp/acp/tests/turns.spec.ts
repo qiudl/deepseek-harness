@@ -72,7 +72,7 @@ describe('ACP prompt lifecycle', () => {
   it('admits a prompt without a snapshot when no route was selected at admission', async () => {
     harness = await makeBridgeHarness({ script: [textResponse('completed')] })
     const sessionId = await newSession(harness)
-    const agent = harness.ctx.agents.get(SessionId(sessionId))!
+    const agent = harness.ctx.agents.get(brandString<SessionId>(sessionId))!
     vi.spyOn(agent.model, 'selected').mockReturnValueOnce(undefined)
     const result = await harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'go' }] })
     expect(result.stopReason).toBe('end_turn')

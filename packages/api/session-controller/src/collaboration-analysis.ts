@@ -11,7 +11,7 @@ import type { CollaborationRootSubmission } from './collaboration-root-journal.t
 import { createCollaborationRootPlanningManifest } from './collaboration-root-planning-journal.ts'
 import type { CollaborationRootPlanningManifest } from './collaboration-root-planning-journal.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface LlmRequestPurposeMap {
     'collaboration-analysis': true
   }

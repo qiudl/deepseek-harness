@@ -101,8 +101,8 @@ describe('summary blank = conversation not started', () => {
 
   it('does not return Sessions in the registry-global archive set', async () => {
     const { ctx, remote, attach } = await harness()
-    const visible = ctx.sessions.create()
-    const archived = ctx.sessions.create()
+    const visible = await createLiveSession(ctx, { id: brandString<SessionId>('visible') })
+    const archived = await createLiveSession(ctx, { id: brandString<SessionId>('archived') })
     await attach(visible)
     await attach(archived)
     ctx.provide('workspaceRegistry', { archivedSessionIds: [archived.id] } as never)

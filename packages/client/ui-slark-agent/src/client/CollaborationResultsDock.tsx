@@ -42,10 +42,13 @@ export function CollaborationResultsDock({ useSlarkResults, loadSources, loadRep
   const focusDigest = state.focus?.snapshotDigest, focusSequence = state.focus?.sequence
   useEffect(() => {
     if (!focusDigest) return
-    const node = articles.current.get(focusDigest)
-    if (!node) return
-    node.focus({ preventScroll: true })
-    node.scrollIntoView({ block: 'nearest' })
+    const frame = requestAnimationFrame(() => {
+      const node = articles.current.get(focusDigest)
+      if (!node?.isConnected) return
+      node.focus({ preventScroll: true })
+      node.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
   }, [focusDigest, focusSequence])
   if (state.groups.length === 0 && state.phase !== 'error' && state.location?.status !== 'unavailable') return null
   const title = state.workspaceHistory ? 'task.workspaceHistory' : 'task.collaborationHistory'

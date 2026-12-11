@@ -204,7 +204,7 @@ describe('group input fence', () => {
     const sessions = [header('original', dir, 100)]
     const first = await harness({ pool, sessions })
     const workspace = first.registry.list()[0]!
-    const fence = { workspaceId: workspace.id, sessionId: SessionId('original'),
+    const fence = { workspaceId: workspace.id, sessionId: brandString<SessionId>('original'),
       groupId: 'group-1', groupVersion: 0 }
     await first.registry.markCollaborationSession(fence.sessionId)
 
@@ -238,11 +238,11 @@ describe('group input fence', () => {
     const dir = await makeDir('group-fence-invalid')
     const result = await harness({ sessions: [header('original', dir, 100)] })
     const workspaceId = result.registry.list()[0]!.id
-    const fence = { workspaceId, sessionId: SessionId('missing'), groupId: 'group-1', groupVersion: 0 }
+    const fence = { workspaceId, sessionId: brandString<SessionId>('missing'), groupId: 'group-1', groupVersion: 0 }
     await expect(result.registry.installGroupInputFence(fence)).rejects.toThrow()
     expect(result.registry.isGroupInputBlocked(fence.sessionId)).toBe(false)
-    await result.registry.archiveSession(SessionId('original'))
-    await expect(result.registry.installGroupInputFence({ ...fence, sessionId: SessionId('original') }))
+    await result.registry.archiveSession(brandString<SessionId>('original'))
+    await expect(result.registry.installGroupInputFence({ ...fence, sessionId: brandString<SessionId>('original') }))
       .rejects.toThrow()
     expect(result.registry.groupInputFences).toEqual([])
   })
@@ -252,10 +252,10 @@ describe('group input fence', () => {
     const result = await harness({ sessions: [header('one', dir, 100), header('two', dir, 200)] })
     const workspaceId = result.registry.list()[0]!.id
     await result.registry.installGroupInputFence({
-      workspaceId, sessionId: SessionId('one'), groupId: 'same-group', groupVersion: 0,
+      workspaceId, sessionId: brandString<SessionId>('one'), groupId: 'same-group', groupVersion: 0,
     })
     await expect(result.registry.installGroupInputFence({
-      workspaceId, sessionId: SessionId('two'), groupId: 'same-group', groupVersion: 0,
+      workspaceId, sessionId: brandString<SessionId>('two'), groupId: 'same-group', groupVersion: 0,
     })).rejects.toMatchObject({ name: 'WorkspaceGroupInputFenceConflictError' })
   })
 
@@ -263,7 +263,7 @@ describe('group input fence', () => {
     const dir = await makeDir('group-fence-archive-intent')
     const result = await harness({ sessions: [header('original', dir, 100)] })
     const workspaceId = result.registry.list()[0]!.id
-    const sessionId = SessionId('original')
+    const sessionId = brandString<SessionId>('original')
     await result.registry.markCollaborationSession(sessionId)
     await result.registry.stageCollaborationArchive({ workspaceId, sessionId,
       token: '11111111-1111-4111-8111-111111111111',
@@ -276,8 +276,8 @@ describe('group input fence', () => {
 
   it('keeps a stored fence when recovering an unfinished workspace bootstrap', async () => {
     const dir = await makeDir('group-fence-bootstrap')
-    const workspaceId = WorkspaceId('90000000-0000-4000-8000-000000000009')
-    const sessionId = SessionId('original')
+    const workspaceId = brandString<WorkspaceId>('90000000-0000-4000-8000-000000000009')
+    const sessionId = brandString<SessionId>('original')
     const fence = { workspaceId, sessionId, groupId: 'group-1', groupVersion: 0 }
     const pool = storedPool([[workspaceId, record(dir, [sessionId])]], {
       initialized: false, workspaceIds: [], groupInputFences: [fence],
@@ -289,9 +289,9 @@ describe('group input fence', () => {
 
   it('refuses duplicate or orphaned stored group fences at startup', async () => {
     const dir = await makeDir('group-fence-corrupt')
-    const workspaceId = WorkspaceId('90000000-0000-4000-8000-000000000009')
-    const first = { workspaceId, sessionId: SessionId('one'), groupId: 'group-1', groupVersion: 0 }
-    const second = { ...first, sessionId: SessionId('two'), groupId: 'group-2' }
+    const workspaceId = brandString<WorkspaceId>('90000000-0000-4000-8000-000000000009')
+    const first = { workspaceId, sessionId: brandString<SessionId>('one'), groupId: 'group-1', groupVersion: 0 }
+    const second = { ...first, sessionId: brandString<SessionId>('two'), groupId: 'group-2' }
     const entries: Array<[string, WorkspaceRecord]> = [[workspaceId, record(dir, ['one', 'two'])]]
     const state = { initialized: true, workspaceIds: [workspaceId] }
     await expect(harness({ pool: storedPool(entries, { ...state,
@@ -301,7 +301,7 @@ describe('group input fence', () => {
       groupInputFences: [first, { ...second, groupId: first.groupId }],
     }) })).rejects.toThrow('group input fence repeats')
     await expect(harness({ pool: storedPool(entries, { ...state,
-      groupInputFences: [{ ...first, sessionId: SessionId('missing') }],
+      groupInputFences: [{ ...first, sessionId: brandString<SessionId>('missing') }],
     }) })).rejects.toThrow('group input fence for session')
     await expect(harness({ pool: storedPool(entries, { ...state,
       archivedSessionIds: [first.sessionId], groupInputFences: [first],
@@ -312,7 +312,7 @@ describe('group input fence', () => {
     const dir = await makeDir('group-fence-active')
     const result = await harness({ sessions: [header('active', dir, 100)] })
     const fence = { workspaceId: result.registry.list()[0]!.id,
-      sessionId: SessionId('active'), groupId: 'group-active', groupVersion: 0 }
+      sessionId: brandString<SessionId>('active'), groupId: 'group-active', groupVersion: 0 }
     const stop = result.ctx.on('workspace/session-activity', async (_request, next) =>
       [...await next(), { kind: 'probe' }])
     const writing = result.registry.installGroupInputFence(fence)
@@ -350,7 +350,7 @@ describe('group input fence', () => {
       close: () => inner.close(),
     }
     const result = await harness({ pool, backend, sessions: [header('original', dir, 100)] })
-    const sessionId = SessionId('original')
+    const sessionId = brandString<SessionId>('original')
     await expect(result.registry.installGroupInputFence({
       workspaceId: result.registry.list()[0]!.id, sessionId, groupId: 'group-1', groupVersion: 0,
     })).rejects.toThrow('lost write acknowledgement')
@@ -1222,8 +1222,8 @@ describe('header-validated membership projection', () => {
   })
 
   it('rejects repeated collaboration identities and inconsistent archive phases on load', async () => {
-    const sessionId = SessionId('archived-source')
-    const intent = { workspaceId: WorkspaceId('90000000-0000-4000-8000-000000000009'), sessionId,
+    const sessionId = brandString<SessionId>('archived-source')
+    const intent = { workspaceId: brandString<WorkspaceId>('90000000-0000-4000-8000-000000000009'), sessionId,
       token: '11111111-1111-4111-8111-111111111111', environmentId: 'production',
       accountIssuer: 'issuer', accountSubject: 'alice', phase: 'archived' as const }
     const base = { initialized: true, workspaceIds: [] as WorkspaceId[] }
@@ -1231,7 +1231,7 @@ describe('header-validated membership projection', () => {
       [{ dedicatedCollaborationSessionIds: [sessionId, sessionId] }, /dedicated collaboration Session repeats/],
       [{ collaborationSessionIds: [sessionId, sessionId] }, /collaboration Session repeats/],
       [{ collaborationArchiveIntents: [intent, intent] }, /collaboration archive intent repeats/],
-      [{ collaborationArchiveIntents: [intent, { ...intent, sessionId: SessionId('other') }] }, /collaboration archive intent repeats/],
+      [{ collaborationArchiveIntents: [intent, { ...intent, sessionId: brandString<SessionId>('other') }] }, /collaboration archive intent repeats/],
       [{ collaborationArchiveIntents: [intent] }, /collaboration archive phase/],
     ] as Array<[Partial<StoredDomainState>, RegExp]>) {
       await expect(harness({ pool: storedPool([], { ...base, ...change }) })).rejects.toThrow(reason)
@@ -1611,9 +1611,9 @@ describe('dedicated collaboration ownership', () => {
     const pool = new MemoryMediaPool(), sessions = [header('candidate', dir, 100), header('other', dir, 90)]
     const first = await harness({ pool, sessions })
     const workspace = first.registry.list()[0]!
-    await first.registry.markCollaborationSession(SessionId('candidate'))
-    await first.registry.markCollaborationSession(SessionId('other'))
-    const intent = { workspaceId: workspace.id, sessionId: SessionId('candidate'),
+    await first.registry.markCollaborationSession(brandString<SessionId>('candidate'))
+    await first.registry.markCollaborationSession(brandString<SessionId>('other'))
+    const intent = { workspaceId: workspace.id, sessionId: brandString<SessionId>('candidate'),
       token: '11111111-1111-4111-8111-111111111111', environmentId: 'production',
       accountIssuer: 'issuer', accountSubject: 'alice' }
     const stop = first.ctx.on('workspace/session-activity', async (_request, next) => [...await next(), { kind: 'probe' }])
@@ -1624,14 +1624,14 @@ describe('dedicated collaboration ownership', () => {
     const { token: _token, ...lookup } = intent
     expect(await first.registry.findCollaborationArchiveIntent(lookup)).toEqual({ token: intent.token, phase: 'staged' })
     await expect(first.registry.findCollaborationArchiveIntent({ ...lookup,
-      workspaceId: WorkspaceId('90000000-0000-4000-8000-000000000009') }))
+      workspaceId: brandString<WorkspaceId>('90000000-0000-4000-8000-000000000009') }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveIntentConflictError' })
     await expect(first.registry.findCollaborationArchiveIntent({ ...lookup, accountSubject: 'bob' }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveIntentConflictError' })
-    expect(await first.registry.findCollaborationArchiveIntent({ ...lookup, sessionId: SessionId('other') })).toBeNull()
+    expect(await first.registry.findCollaborationArchiveIntent({ ...lookup, sessionId: brandString<SessionId>('other') })).toBeNull()
     await expect(first.registry.stageCollaborationArchive({ ...intent, accountSubject: 'bob' }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveIntentConflictError' })
-    await expect(first.registry.stageCollaborationArchive({ ...intent, sessionId: SessionId('other') }))
+    await expect(first.registry.stageCollaborationArchive({ ...intent, sessionId: brandString<SessionId>('other') }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveIntentConflictError' })
     expect(first.registry.collaborationArchiveIntents).toEqual([intent])
     await first.fiber.dispose()
@@ -1647,11 +1647,11 @@ describe('dedicated collaboration ownership', () => {
     const result = await harness({ sessions: [header('plain', dir, 100), header('dedicated', dir, 200)] })
     const workspaceId = result.registry.list()[0]!.id
     const identity = { workspaceId, environmentId: 'production', accountIssuer: 'issuer', accountSubject: 'alice' }
-    const plain = { ...identity, sessionId: SessionId('plain'), token: '11111111-1111-4111-8111-111111111111' }
-    const dedicated = { ...identity, sessionId: SessionId('dedicated'), token: '22222222-2222-4222-8222-222222222222' }
+    const plain = { ...identity, sessionId: brandString<SessionId>('plain'), token: '11111111-1111-4111-8111-111111111111' }
+    const dedicated = { ...identity, sessionId: brandString<SessionId>('dedicated'), token: '22222222-2222-4222-8222-222222222222' }
     await expect(result.registry.stageCollaborationArchive(plain))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveIntentConflictError' })
-    await expect(result.registry.stageCollaborationArchive({ ...plain, sessionId: SessionId('unknown') }))
+    await expect(result.registry.stageCollaborationArchive({ ...plain, sessionId: brandString<SessionId>('unknown') }))
       .rejects.toMatchObject({ name: 'WorkspaceUnknownSessionError' })
     const confirm = result.ctx.on('workspace/session-collaboration', async ({ sessionId }, next) =>
       sessionId === plain.sessionId || await next())
@@ -1662,8 +1662,8 @@ describe('dedicated collaboration ownership', () => {
     expect(result.registry.collaborationArchiveIntents).toEqual([plain, dedicated])
   })
   it('refuses stale worker archive reads and writes after local membership has disappeared', async () => {
-    const intent = { workspaceId: WorkspaceId('90000000-0000-4000-8000-000000000009'),
-      sessionId: SessionId('missing'), token: '11111111-1111-4111-8111-111111111111',
+    const intent = { workspaceId: brandString<WorkspaceId>('90000000-0000-4000-8000-000000000009'),
+      sessionId: brandString<SessionId>('missing'), token: '11111111-1111-4111-8111-111111111111',
       environmentId: 'production', accountIssuer: 'issuer', accountSubject: 'alice' }
     const staged = await harness({ pool: storedPool([], { initialized: true, workspaceIds: [],
       collaborationArchiveIntents: [intent] }) })
@@ -1676,8 +1676,8 @@ describe('dedicated collaboration ownership', () => {
   })
   it('refuses staging a previously archived collaboration Session', async () => {
     const dir = await makeDir('archived-source')
-    const workspaceId = WorkspaceId('90000000-0000-4000-8000-000000000009')
-    const sessionId = SessionId('archived-source')
+    const workspaceId = brandString<WorkspaceId>('90000000-0000-4000-8000-000000000009')
+    const sessionId = brandString<SessionId>('archived-source')
     const pool = storedPool([[workspaceId, record(dir, [sessionId])]], {
       initialized: true, workspaceIds: [workspaceId], archivedSessionIds: [sessionId],
       collaborationSessionIds: [sessionId],
@@ -1692,7 +1692,7 @@ describe('dedicated collaboration ownership', () => {
     const dir = await makeDir('archive-phases')
     const pool = new MemoryMediaPool(), sessions = [header('candidate', dir, 100)]
     const first = await harness({ pool, sessions })
-    const intent = { workspaceId: first.registry.list()[0]!.id, sessionId: SessionId('candidate'),
+    const intent = { workspaceId: first.registry.list()[0]!.id, sessionId: brandString<SessionId>('candidate'),
       token: '11111111-1111-4111-8111-111111111111', environmentId: 'production',
       accountIssuer: 'issuer', accountSubject: 'alice' }
     await first.registry.markCollaborationSession(intent.sessionId)
@@ -1756,10 +1756,10 @@ describe('dedicated collaboration ownership', () => {
     const dir = await makeDir('archive-independent')
     const result = await harness({ sessions: [header('one', dir, 100), header('two', dir, 200)] })
     const workspaceId = result.registry.list()[0]!.id
-    const first = { workspaceId, sessionId: SessionId('one'),
+    const first = { workspaceId, sessionId: brandString<SessionId>('one'),
       token: '11111111-1111-4111-8111-111111111111', environmentId: 'production',
       accountIssuer: 'issuer', accountSubject: 'alice' }
-    const second = { ...first, sessionId: SessionId('two'), token: '22222222-2222-4222-8222-222222222222' }
+    const second = { ...first, sessionId: brandString<SessionId>('two'), token: '22222222-2222-4222-8222-222222222222' }
     await result.registry.markCollaborationSession(first.sessionId)
     await result.registry.markCollaborationSession(second.sessionId)
     await result.registry.stageCollaborationArchive(first)
@@ -1777,7 +1777,7 @@ describe('dedicated collaboration ownership', () => {
     const dir = await makeDir('archive-intent-owner')
     const result = await harness({ sessions: [header('candidate', dir, 100)] })
     const workspace = result.registry.list()[0]!
-    const intent = { workspaceId: workspace.id, sessionId: SessionId('candidate'),
+    const intent = { workspaceId: workspace.id, sessionId: brandString<SessionId>('candidate'),
       token: '11111111-1111-4111-8111-111111111111', environmentId: 'production',
       accountIssuer: 'issuer', accountSubject: 'alice' }
     await result.registry.markCollaborationSession(intent.sessionId)
@@ -1793,10 +1793,10 @@ describe('dedicated collaboration ownership', () => {
     const dir = await makeDir('older-collaboration')
     const result = await harness({ sessions: [header('older', dir, 100)] })
     result.ctx.on('workspace/session-collaboration', async ({ sessionId }, next) =>
-      sessionId === SessionId('older') || await next())
-    await expect(result.registry.archiveSession(SessionId('older')))
+      sessionId === brandString<SessionId>('older') || await next())
+    await expect(result.registry.archiveSession(brandString<SessionId>('older')))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveUnavailableError' })
-    await expect(result.registry.archiveSession(SessionId('older'), { stopActivity: true }))
+    await expect(result.registry.archiveSession(brandString<SessionId>('older'), { stopActivity: true }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationStopArchiveError' })
     expect(result.registry.archivedSessionIds).toEqual([])
   })
@@ -1805,11 +1805,11 @@ describe('dedicated collaboration ownership', () => {
     const pool = new MemoryMediaPool()
     const sessions = [header('ordinary', dir, 100)]
     const first = await harness({ pool, sessions })
-    await first.registry.markCollaborationSession(SessionId('ordinary'))
-    await first.registry.markCollaborationSession(SessionId('ordinary'))
-    await expect(first.registry.archiveSession(SessionId('ordinary'), { stopActivity: true }))
+    await first.registry.markCollaborationSession(brandString<SessionId>('ordinary'))
+    await first.registry.markCollaborationSession(brandString<SessionId>('ordinary'))
+    await expect(first.registry.archiveSession(brandString<SessionId>('ordinary'), { stopActivity: true }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationStopArchiveError' })
-    await expect(first.registry.archiveSession(SessionId('ordinary')))
+    await expect(first.registry.archiveSession(brandString<SessionId>('ordinary')))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationArchiveUnavailableError' })
     expect(first.registry.archivedSessionIds).toEqual([])
     expect(first.registry.collaborationSessionIds).toEqual(['ordinary'])
@@ -1817,22 +1817,22 @@ describe('dedicated collaboration ownership', () => {
     await first.fiber.dispose()
     const second = await harness({ pool, sessions })
     expect(second.registry.collaborationSessionIds).toEqual(['ordinary'])
-    await expect(second.registry.markCollaborationSession(SessionId('unknown'))).rejects.toThrow()
+    await expect(second.registry.markCollaborationSession(brandString<SessionId>('unknown'))).rejects.toThrow()
   })
   it('persists the dedicated Session identity across Host restart and refuses an unknown Session', async () => {
     const dir = await makeDir('dedicated-collaboration')
     const pool = new MemoryMediaPool()
     const sessions = [header('dedicated', dir, 100)]
     const first = await harness({ pool, sessions })
-    await first.registry.markDedicatedCollaborationSession(SessionId('dedicated'))
-    await first.registry.markDedicatedCollaborationSession(SessionId('dedicated'))
-    await expect(first.registry.archiveSession(SessionId('dedicated'), { stopActivity: true }))
+    await first.registry.markDedicatedCollaborationSession(brandString<SessionId>('dedicated'))
+    await first.registry.markDedicatedCollaborationSession(brandString<SessionId>('dedicated'))
+    await expect(first.registry.archiveSession(brandString<SessionId>('dedicated'), { stopActivity: true }))
       .rejects.toMatchObject({ name: 'WorkspaceCollaborationStopArchiveError' })
     expect(first.registry.dedicatedCollaborationSessionIds).toEqual(['dedicated'])
     await first.fiber.dispose()
     const second = await harness({ pool, sessions })
     expect(second.registry.dedicatedCollaborationSessionIds).toEqual(['dedicated'])
-    await expect(second.registry.markDedicatedCollaborationSession(SessionId('unknown'))).rejects.toThrow()
+    await expect(second.registry.markDedicatedCollaborationSession(brandString<SessionId>('unknown'))).rejects.toThrow()
   })
 })
 

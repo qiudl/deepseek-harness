@@ -1,3 +1,4 @@
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { nativePreparationLoaderChecks } from './native-room-preparation-loader.test-support.ts'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto'
@@ -13,7 +14,8 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import SessionController, { openCollaborationAnalysisJournal, createCollaborationAnalysisWriter, collaborationJournalDigest, parseCollaborationClarificationInput, parseCollaborationReferenceMetadata, parseCollaborationRootSubmission } from '@deepseek-ai/dsh-api-session-controller'
 import type { CollaborationRootPlanningRecord } from '@deepseek-ai/dsh-api-session-controller'
-import SessionStore, { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -97,7 +99,7 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   const plugins = {
     ...(sourceOnly ? { commands: CommandRuntime, uploads: FileUploads } : {}),
     // #190 made the analysis owner inject 'tools' (which needs 'systemPrompt'); shipped bundles provide both.
-    storage: Storage, sessions: SessionStore, agents: AgentRegistry, llm: LlmRuntime, workspace: WorkspaceRegistry,
+    storage: Storage, sessions: SessionStore, sessionData: MemorySessionDataService, agents: AgentRegistry, llm: LlmRuntime, workspace: WorkspaceRegistry,
     prompt: SystemPrompt, tools: Tools,
     controller: SessionController, web: WebApp,
     extensions: DeepSeekLlmApiExtensions, inventory: PluginInventory,
@@ -200,7 +202,7 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   ctx.llm.registerAdapter(['fixture'], adapter)
   const workspace = await ctx.workspaceRegistry.create(cwd), sessionId = SessionId('source-session')
   await workspace.attachSession(sessionId)
-  const session = ctx.sessions.create(sessionId, { meta: { cwd, createdAt: header.createdAt, isSeeded: header.isSeeded } })
+  const session = await createLiveSession(ctx, { id: sessionId, meta: { cwd, createdAt: header.createdAt, isSeeded: header.isSeeded } })
   session.append('model/selection', { provider: 'fixture', model: 'selected' })
   const referenceText = '\ufeff范围说明😀\r\n只读分析，不修改文件'
   const referenceMessage = createUserMessage({ content: [{ type: 'text', text: referenceText }], source: { kind: 'user' } })

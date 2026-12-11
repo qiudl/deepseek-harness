@@ -1089,7 +1089,7 @@ describe('sessions.prompt synchronous rejection', () => {
       ok: false, error: { code: 'session/agent-busy', details: { reason: 'Error: group_session_active' } },
     })
     const queued = await remote.updateQueue(request({
-      sessionId: sid('group-original'), itemId: MessageId('old-queued'), action: { kind: 'remove' },
+      sessionId: sid('group-original'), itemId: brandString<MessageId>('old-queued'), action: { kind: 'remove' },
     }))
     expect(queued).toMatchObject({
       ok: false, error: { code: 'session/agent-busy', details: { reason: 'Error: group_session_active' } },

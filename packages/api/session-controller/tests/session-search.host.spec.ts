@@ -104,7 +104,7 @@ function installSearchQuery(
 describe('session.search', () => {
   it('applies the requested archive filter before bounding content results', async () => {
     const ctx = await baseContext()
-    for (const id of ['ordinary', 'archived']) ctx.sessions.create(sid(id), { meta: header(id) })
+    for (const id of ['ordinary', 'archived']) await createLiveSession(ctx, { id: sid(id), meta: header(id) })
     ctx.provide('workspaceRegistry', { archivedSessionIds: [sid('archived')] } as never)
     installSearchQuery(ctx, async () => ({ items: [hit('ordinary'), hit('archived')], hasMore: false }))
     const remote = await createSessionTestRemote(ctx, defaults)
