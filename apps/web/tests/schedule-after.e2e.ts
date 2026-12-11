@@ -251,7 +251,7 @@ function expectReminderFraming(options: GenerateOptions): void {
     message.role === 'user' && message.source?.kind === 'schedule'
   ))
   expect(reminder?.role).toBe('user')
-  const text = reminder?.content.find(block => block.type === 'text')?.text
+  const text = reminder?.content.flatMap(block => block.type === 'text' ? [block.text] : [])[0]
   expect(text).toContain('This is a scheduled message from the user')
 }
 

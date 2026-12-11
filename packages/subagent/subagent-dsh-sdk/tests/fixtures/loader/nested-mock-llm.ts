@@ -11,7 +11,7 @@ class NestedAdapter extends LlmAdapter {
 
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const messages = options.messages.flatMap(message => message.content
-      .filter(block => block.type === 'text').map(block => block.text)).join('\n')
+      .flatMap(block => block.type === 'text' ? [block.text] : [])).join('\n')
     let answer: string
     if (messages.includes('nested-child-task')) {
       writeFileSync(process.env.DSH_TEST_CHILD_READY!, 'ready\n')

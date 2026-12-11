@@ -13,6 +13,7 @@ import {
   isSurfaceEvent,
 } from '@deepseek-ai/dsh-session'
 import { SurfaceManager } from '@deepseek-ai/dsh-session/surface'
+import { projectImportedHistory } from '../src/request-history.ts'
 import {
   MessageId,
   ToolCallId,
@@ -646,6 +647,35 @@ describe('SurfaceManager', () => {
     op.startSeq = SessionSeq(99)
     const logged = s.snapshotEvents()[1]! as SurfaceEvent
     expect(logged.surfaceOp).toEqual({ op: 'replace', startSeq: 0, endSeq: 0 })
+  })
+})
+
+describe('portable request history admission', () => {
+  const payload = { source: 'account-workbench', truncated: false, messages: [] }
+  const entry = { role: 'user', content: 'test' }
+
+  it.each([null, 1, {}, { truncated: null }, { truncated: 'false' }, { source: 'unverified' },
+    { messages: null }, { messages: Array(33).fill(entry) }, { unexpected: 'metadata' }])('refuses invalid payload %#', (value) => {
+    const input = value && typeof value === 'object' && Object.keys(value).length > 0 ? { ...payload, ...value } : value
+    expect(() => projectImportedHistory(input)).toThrow(/invalid imported request history/)
+  })
+
+  it.each([null, 1, {}, { role: 'tool', content: 'command' }, { role: 'user', extra: false },
+    { role: 'user', content: 1 }, { role: 'user', content: ' ' }, { role: 'user', content: 'a\0b' },
+    { role: 'user', content: '\uD800' }, { ...entry, unexpected: 'metadata' }])('refuses invalid member %#', (member) => {
+    expect(() => projectImportedHistory({ ...payload, messages: [member] })).toThrow(/invalid imported message/)
+  })
+
+  it('accepts the exact byte limit and refuses cumulative overflow', () => {
+    const full = { ...entry, content: '🙂'.repeat(8192) }
+    expect(projectImportedHistory({ ...payload, messages: [full, full] })).toHaveLength(2)
+    expect(() => projectImportedHistory({ ...payload, messages: [full, full, entry] })).toThrow(/byte limit/)
+  })
+
+  it('rejects an ignorable imported record during restore', () => {
+    const session = Session.create(SessionId('required-imported-history'))
+    const event = session.append('request/imported-history', { ...payload, source: 'account-workbench' })
+    expect(() => Session.create(session.id, [{ ...event, ignorable: true }])).toThrow(/required for replay/)
   })
 })
 

@@ -624,7 +624,7 @@ interface LlmResolvedModelInfo extends LlmModelInfo {
 }
 ```
 
-Auxiliary callers can provide user content without a durable identity or source. Existing `Message[]` histories remain valid request inputs. Session writes, Agent delivery, and recorded title requests continue to require durable messages.
+Auxiliary callers can provide user content without a durable identity or source. Requests can also include earlier assistant text without provider metadata. Existing `Message[]` histories remain valid request inputs. Session writes, Agent delivery, and recorded title requests continue to require durable messages.
 
 ```ts type-equiv
 /** User input for one LLM request; it has no durable Session identity or source. */
@@ -637,8 +637,18 @@ interface RequestUserInput {
 ```
 
 ```ts type-equiv
-/** A durable conversation message or a user input used only for one request. */
-type RequestMessage = Message | RequestUserInput
+/** Previous assistant text without provider-specific response or replay metadata. */
+interface RequestAssistantInput {
+  readonly role: 'assistant'
+  readonly content: readonly TextBlock[]
+  readonly id?: never
+  readonly source?: never
+}
+```
+
+```ts type-equiv
+/** Durable messages and provider-neutral request inputs. */
+type RequestMessage = Message | RequestUserInput | RequestAssistantInput
 ```
 
 ```ts type-equiv

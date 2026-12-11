@@ -45,6 +45,43 @@ function expectFrozen(value: unknown): void {
 }
 
 describe('loop-owned request freezing', () => {
+  it('replays Account history with the original roles before the live turn', async () => {
+    const { ctx } = await harness(new MockAdapter([textResponse('new answer')]))
+    const id = SessionId('imported-workbench-request')
+    const agent = await ctx.agentLoop.create(id, { provider: 'mock', model: 'mock' })
+    const history = {
+      source: 'account-workbench', truncated: true,
+      messages: [{ role: 'user', content: 'previous question' }, { role: 'assistant', content: 'previous reply' }],
+    } as const
+    agent.session.append('request/imported-history', history)
+    expect(() => agent.session.append('request/imported-history', history)).toThrow(/installed once/)
+    const requests: GenerateOptions[] = []
+    ctx.on('llm/stream', (request, next) => { requests.push(request); return next() })
+    await send(agent, 'follow up now')
+    expect(requests).toHaveLength(1)
+    const request = requests[0]!
+    const [user, assistant, current] = request.messages.filter(message => message.role !== 'system')
+    expect(user).toEqual({ role: 'user', content: [{ type: 'text', text: 'previous question' }] })
+    expect(assistant).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'previous reply' }] })
+    expect(current).toMatchObject({ role: 'user', content: [{ type: 'text', text: 'follow up now' }] })
+    expectFrozen(request)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'assistant/message')).toHaveLength(1)
+    const restored = Session.create(id, agent.session.snapshotEvents())
+    expect(restored.deriveRequestMessages().slice(0, -1)).toEqual(request.messages)
+    expect(restored.deriveMessages()).not.toContainEqual(assistant)
+  })
+
+  it('rejects invalid or late history admission without changing the Session', () => {
+    const session = Session.create(SessionId('imported-history-rejection'))
+    const oversized = { source: 'account-workbench', truncated: false,
+      messages: [{ role: 'assistant', content: '界'.repeat(11_000) }] } as const
+    expect(() => session.append('request/imported-history', oversized)).toThrow(/byte limit/)
+    expect(session.snapshotEvents()).toHaveLength(0)
+    session.append('turn/start', { turn: 1 })
+    expect(() => session.append('request/imported-history', { ...oversized, messages: [] })).toThrow(/first turn/)
+    expect(session.snapshotEvents().map(event => event.type)).toEqual(['turn/start'])
+  })
+
   it('adopts restored identities, freezes nested messages at dispatch, and leaves event wrappers mutable', async () => {
     const { ctx, loopCtx } = await harness(new MockAdapter([textResponse('one'), textResponse('two'), textResponse('three'), textResponse('four')]))
     const id = SessionId('restored-freeze')

@@ -630,7 +630,7 @@ interface LlmResolvedModelInfo extends LlmModelInfo {
 }
 ```
 
-辅助调用方可以提供不含持久身份或来源的 user 内容。既有 `Message[]` 历史仍然是有效的请求输入。Session 写入、Agent 投递和已记录的标题请求仍然要求持久消息。
+辅助调用方可以提供不含持久身份或来源的 user 内容。请求也可以包含保留 assistant 角色的旧正文，此正文不包含提供方元数据。既有 `Message[]` 历史仍然是有效的请求输入。Session 写入、Agent 投递和已记录的标题请求仍然要求持久消息。
 
 ```ts type-equiv
 /** User input for one LLM request; it has no durable Session identity or source. */
@@ -643,8 +643,18 @@ interface RequestUserInput {
 ```
 
 ```ts type-equiv
-/** A durable conversation message or a user input used only for one request. */
-type RequestMessage = Message | RequestUserInput
+/** Previous assistant text without provider-specific response or replay metadata. */
+interface RequestAssistantInput {
+  readonly role: 'assistant'
+  readonly content: readonly TextBlock[]
+  readonly id?: never
+  readonly source?: never
+}
+```
+
+```ts type-equiv
+/** Durable messages and provider-neutral request inputs. */
+type RequestMessage = Message | RequestUserInput | RequestAssistantInput
 ```
 
 ```ts type-equiv

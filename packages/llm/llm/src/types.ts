@@ -535,8 +535,16 @@ export interface RequestUserInput {
   readonly source?: never
 }
 
-/** A durable conversation message or a user input used only for one request. */
-export type RequestMessage = Message | RequestUserInput
+/** Previous assistant text without provider-specific response or replay metadata. */
+export interface RequestAssistantInput {
+  readonly role: 'assistant'
+  readonly content: readonly TextBlock[]
+  readonly id?: never
+  readonly source?: never
+}
+
+/** Durable messages and provider-neutral request inputs. */
+export type RequestMessage = Message | RequestUserInput | RequestAssistantInput
 
 /** Logged tool declarations and update identities since the last declaration reset. */
 export interface ToolHistory {

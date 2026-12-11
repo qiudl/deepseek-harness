@@ -12,13 +12,14 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { assertNever, deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
-import type { Message } from '@deepseek-ai/dsh-llm'
+import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface, SessionMessageProjection } from './surface.ts'
 import { foldRequestHeader } from './request-header.ts'
+import { projectImportedHistory } from './request-history.ts'
 import { ToolHistoryProjection } from './tool-history.ts'
 import type { ToolHistory } from '@deepseek-ai/dsh-llm'
 
@@ -658,12 +659,14 @@ export class Session {
         // A seed is accepted incrementally through the same transition as a
         // live append and a full-log fold. The candidate is planned before it
         // enters `log`, so a failure cannot partially mutate the surface.
+        const history = this.validateImportedHistory(snapshot)
         try {
           this.surfaceManager.validateNext(snapshot)
         } catch (error: unknown) {
           throw new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`)
         }
         this.log.push(mode === 'snapshot' ? deepFreeze(snapshot) : snapshot)
+        if (history !== undefined) this.importedHistory = history
       }
     }
     this.firstLiveSeq = SessionLogOffset(this.log.length)
@@ -890,6 +893,7 @@ export class Session {
    * @param entry - the attachment read before the candidate was built.
    */
   private commit(event: SessionEvent, entry: SessionEntry | undefined): void {
+    const history = this.validateImportedHistory(event)
     this.surfaceManager.validateNext(event)
 
     if (entry !== undefined) entry.appending = true
@@ -899,6 +903,7 @@ export class Session {
         ? undefined
         : collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs])
       this.log.push(event)
+      if (history !== undefined) this.importedHistory = history
       this.eventsSnapshot = undefined
       if (entry !== undefined && callbacks !== undefined) {
         invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, callbackArgs, callbacks)
@@ -969,6 +974,33 @@ export class Session {
     for (const event of this.log.slice(this.toolHistorySeq)) this.toolHistoryProjection.apply(event)
     this.toolHistorySeq = this.log.length
     return this.toolHistoryProjection.snapshot()
+  }
+
+  private importedHistory: readonly RequestMessage[] | undefined
+
+  private validateImportedHistory(event: SessionEvent): readonly RequestMessage[] | undefined {
+    if (event.type !== 'request/imported-history') return undefined
+    if (event.ignorable === true) throw new Error('imported request history is required for replay')
+    if (this.importedHistory !== undefined || this.log.some(prior =>
+      prior.type === 'turn/start' || prior.type === 'user/message' || prior.type === 'assistant/message')) {
+      throw new Error('imported request history must be installed once before the first turn')
+    }
+    return projectImportedHistory(event.data)
+  }
+
+  /**
+   * Derive the exact provider inputs from the Session log, including imported
+   * Account history between the leading system prompt and the live turn.
+   * Imported roles lack provider replay metadata and never enter the native
+   * transcript or tool history.
+   * @returns a fresh array of frozen messages in model order.
+   */
+  deriveRequestMessages(): RequestMessage[] {
+    const messages = this.deriveMessages()
+    if (this.importedHistory === undefined) return messages
+    const firstTurn = messages.findIndex(message => message.role !== 'system')
+    const start = firstTurn === -1 ? messages.length : firstTurn
+    return [...messages.slice(0, start), ...this.importedHistory, ...messages.slice(start)]
   }
 
   /** The derived-message cache: frozen projections, extended per unseen node. */

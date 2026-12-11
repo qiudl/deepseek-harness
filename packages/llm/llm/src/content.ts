@@ -202,6 +202,7 @@ export function projectFilesToText(
 ): readonly RequestMessage[] {
   if (!messages.some(message => contentHasFile(message.content))) return messages
   return messages.map((message) => {
+    if (message.role === 'assistant' && message.source === undefined) return message
     const content = replaceFilesWithHandles(message.content, resolvePath)
     return content === message.content ? message : { ...message, content }
   })
@@ -267,6 +268,7 @@ export function projectOffloadedImages(
   placeholder: (ref: ImageAttachmentRef) => string,
 ): readonly RequestMessage[] {
   return messages.map((message) => {
+    if (message.role === 'assistant' && message.source === undefined) return message
     const content = replaceOffloadedImages(message.content, placeholder)
     return content === message.content ? message : { ...message, content }
   })
@@ -360,6 +362,7 @@ export function projectImagesForTextModel(messages: readonly RequestMessage[]): 
 export function projectImagesForTextModel(messages: readonly RequestMessage[]): readonly RequestMessage[] {
   if (!messages.some(message => contentHasImage(message.content))) return messages
   return messages.map((message) => {
+    if (message.role === 'assistant' && message.source === undefined) return message
     const content = replaceImagesForTextModel(message.content)
     return content === message.content ? message : { ...message, content }
   })
