@@ -35,6 +35,7 @@ interface Lease {
   readonly request: Buffer
   readonly receiver: PrivateTwinWorkerReceiver
   readonly lifetime: AbortSignal
+  readonly receiptRecovery?: 'read' | 'send'
   upload?: { readonly bytes: Buffer; readonly digest: string; offset: number }
 }
 
@@ -117,9 +118,12 @@ export class PrivateTwinTransfer {
         signal.throwIfAborted()
         if (authority.authorize() !== profile) return stale()
         receiver.assertCurrent()
-        return command.operation === 'main-bot'
-          ? { state: 'main-bot', profile_id: profile, bot: parsePrivateTwinWorkerReply(command, response) }
-          : { state: 'project-role', profile_id: profile, role: parsePrivateTwinWorkerReply(command, response) }
+        if (command.operation === 'project-role') {
+          return { state: 'project-role', profile_id: profile, role: parsePrivateTwinWorkerReply(command, response) }
+        }
+        const bot = parsePrivateTwinWorkerReply(command, response)
+        return 'unavailable' in bot ? { state: 'main-bot-unavailable', profile_id: profile }
+          : { state: 'main-bot', profile_id: profile, bot }
       }
       const workbench = command.operation === 'execution-read' || command.operation === 'execution-finish'
       const execution = workbench ? this.executionForTicket(command.ticket) : undefined
@@ -139,6 +143,12 @@ export class PrivateTwinTransfer {
         parsePrivateTwinWorkerReply(check, await lease.receiver.operate(check, signal))
         guard()
         if (command.operation === 'check') return { state: 'current', ticket: lease.ticket }
+        if (command.operation === 'reserve') {
+          if (lease.receiptRecovery !== 'send') return stale()
+          parsePrivateTwinWorkerReply(command, await lease.receiver.operate(command, signal))
+          guard()
+          return { state: 'reserved', ticket: lease.ticket }
+        }
         if (command.operation === 'read' || command.operation === 'execution-read') {
           if (command.offset >= lease.request.length) return stale()
           const bytes = lease.request.subarray(command.offset, command.offset + PRIVATE_TWIN_CONTROL_CHUNK_BYTES)
@@ -157,6 +167,7 @@ export class PrivateTwinTransfer {
           ? { operation: 'execution-finish', receipt: execution.receipt, ticket: lease.ticket,
             result: parsePrivateTwinExecutionResult(value) } as const
           : { operation: 'finish', ticket: lease.ticket, result: parsePrivateTwinWorkerResult(value) } as const
+        if (finish.operation === 'finish' && 'code' in finish.result && !lease.receiptRecovery) return stale()
         guard()
         parsePrivateTwinWorkerReply(finish, await lease.receiver.operate(finish, signal))
         guard()
@@ -304,7 +315,9 @@ export class PrivateTwinTransfer {
     const ticket = response.request.ticket
     const result = parseHostPrivateTwinResult({ state: 'claimed', profile_id: profile, ticket,
       total_bytes: request.length, digest: digest(request) })
-    const lease: Lease = { key: authority.key, profile, ticket, request, receiver, lifetime }
+    const receiptRecovery = 'receiptRecovery' in response.request ? response.request.operation : undefined
+    const lease: Lease = { key: authority.key, profile, ticket, request, receiver, lifetime,
+      ...(receiptRecovery ? { receiptRecovery } : {}) }
     this.lease = lease
     lifetime.addEventListener('abort', () => { if (this.lease === lease) this.lease = undefined }, { once: true })
     return result
