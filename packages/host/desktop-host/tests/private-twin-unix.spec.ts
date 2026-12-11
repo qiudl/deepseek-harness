@@ -31,6 +31,9 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   const mainBot = { revision: 2, botId: 'chief', sessionId: 'chief-private' }
   const projectRole = { botId: 'bot', isHome: false, lastHomeAssignmentId: randomUUID() }
   const workbenchReceipt = randomUUID()
+  const history = { workbenchId: randomUUID(), conversationId: randomUUID(), generation: '1', headRevision: '3',
+    leaseEpoch: '2', expiresAtMs: Date.now() + 30_000, historyTruncated: false,
+    history: [{ role: 'user', content: 'Last approved question' }, { role: 'assistant', content: '界'.repeat(10_000) }] } as const
   const bind = { receipt: workbenchReceipt, presetId: 'private-workbench-turn', allowFile: true }
   const tool = { ticket: Buffer.alloc(32, 79).toString('base64url'), name: privateTwinFile,
     arguments: { name: 'result.txt', content: '\r'.repeat(12_000) } } as const
@@ -43,6 +46,7 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   let first = true
   const operate = vi.fn(async (command: PrivateTwinWorkerCommand): Promise<PrivateTwinWorkerReply> => {
     if (command.operation === 'execution-session-prepare') return { sessionId: command.receipt, presetId: 'private-workbench-turn' }
+    if (command.operation === 'execution-session-history') return { accepted: true }
     if (command.operation === 'execution-session-prompt') {
       nativePrompted = true
       return { accepted: true }
@@ -110,6 +114,9 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   expect(operate.mock.calls.some(([command]) => command.operation === 'execution-bind')).toBe(false)
   await expect(channel.prepareExecutionSession(workbenchReceipt, signal))
     .resolves.toEqual({ sessionId: workbenchReceipt, presetId: bind.presetId })
+  await channel.uploadRunHistory(workbenchReceipt, history, signal)
+  expect(operate).toHaveBeenCalledWith(
+    { operation: 'execution-session-history', receipt: workbenchReceipt, history }, expect.any(AbortSignal))
   await expect(channel.readExecutionSnapshot(workbenchReceipt, signal)).resolves.toBeNull()
   await expect(channel.promptExecutionSession(workbenchReceipt, 'still unbound', signal))
     .rejects.toMatchObject({ code: 'stale' })

@@ -197,6 +197,8 @@ REQ-20261011-0002 增加 `profile.collaboration_archive_state`。已授权账号
 
 仅供 Main 使用的 `profile.private_twin` 方法使用既有账户连接，每个分片限制为 24 KiB。领取元数据包含 Profile、票据、总字节数和 SHA-256 摘要。Native Host 在向 Worker 回传结果前验证当前 Worker、偏移量和摘要。
 
+账号工作台运行通过此连接传输历史。上传将运行回执、会话头和租约绑定到账户连接及首个分片时捕获的 Worker。每次接受最多 32 条用户或助手消息，正文合计最多 64 KiB UTF-8。Host 核对完整字节数、摘要及租约有效期后，将一份结构化历史交给 Worker。
+
 Main 客户端在调用 `claim` 时传入 `slarkRead: true`，明确声明支持 Slark 查询。Worker 只在收到这种领取请求后才交付查询。每个结果分片都要通过账户、Profile 和票据检查，Slark 在完成请求前检查目标资源的访问权限。
 
 ### 远端工作区目录

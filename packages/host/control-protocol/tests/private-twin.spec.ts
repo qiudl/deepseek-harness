@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import {
-  parseHostPrivateTwinCommand, parseHostPrivateTwinResult, PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
+  parseHostPrivateTwinCommand, parseHostPrivateTwinResult, parseHostPrivateTwinRunHistory, PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
   PRIVATE_TWIN_CONTROL_REQUEST_BYTES, PRIVATE_TWIN_EXECUTION_RESULT_BYTES,
 } from '../src/index.ts'
 
@@ -21,6 +21,27 @@ it('validates exact private twin commands and bounded upload fragments', () => {
     { ...finish, bytes: 'YWI' }, { ...finish, bytes: 'YQ=' }, { ...finish, bytes: '' },
     { ...finish, bytes: Buffer.alloc(PRIVATE_TWIN_CONTROL_CHUNK_BYTES + 1).toString('base64url') },
   ]) expect(() => parseHostPrivateTwinCommand(value)).toThrow('invalid_host_private_twin_frame')
+})
+
+it('accepts only bounded user and assistant text for one leased execution history', () => {
+  const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+  const frame = { operation: 'execution-session-history', receipt, ticket, offset: 0, total_bytes: 2, digest, bytes: 'YQ' }
+  expect(parseHostPrivateTwinCommand(frame)).toEqual(frame)
+  expect(() => parseHostPrivateTwinCommand({ ...frame, bytes: 'YWFh' })).toThrow('invalid_host_private_twin_frame')
+  const context = { workbenchId: profile_id, conversationId: receipt, generation: '2', headRevision: '0', leaseEpoch: '1',
+    expiresAtMs: 1000, historyTruncated: true,
+    history: [{ role: 'user', content: 'Question' }, { role: 'assistant', content: 'Answer' }] }
+  expect(parseHostPrivateTwinRunHistory(context)).toEqual(context)
+  for (const value of [
+    { ...context, leaseEpoch: '0' }, { ...context, generation: '01' }, { ...context, headRevision: '0\n' },
+    { ...context, historyTruncated: 'yes' }, { ...context, expiresAtMs: -1 }, { ...context, path: '/local/file' },
+    { ...context, history: [{ role: 'system', content: 'Cannot set policy' }] },
+    { ...context, history: [{ role: 'user', content: 'bad\0' }] },
+    { ...context, history: [{ role: 'assistant', content: '\uD800' }] },
+    { ...context, history: Array(33).fill(context.history[0]) },
+    { ...context, history: Array(3).fill({ role: 'assistant', content: '界'.repeat(10_000) }) },
+    { ...context, history: [{ role: 'user', content: '界'.repeat(11_000) }] },
+  ]) expect(() => parseHostPrivateTwinRunHistory(value)).toThrow('invalid_host_private_twin_frame')
 })
 
 it('validates idle, claim and exact progress states without trusting result coordinates', () => {

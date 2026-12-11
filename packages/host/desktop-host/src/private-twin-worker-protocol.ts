@@ -1,7 +1,7 @@
 /** Private wire contract between the Native parent and its attested Profile worker. */
 import { PRIVATE_TWIN_EXECUTION_RESULT_BYTES, parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole,
-  PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES, PRIVATE_TWIN_WORKBENCH_PRESET,
-  type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
+  PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES, PRIVATE_TWIN_WORKBENCH_PRESET, parseHostPrivateTwinRunHistory,
+  type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole, type HostPrivateTwinRunHistory } from '@deepseek-ai/dsh-host-control-protocol'
 
 export const PRIVATE_TWIN_WORKER_PATH = '/internal/slark-private-twin'
 export const PRIVATE_TWIN_MAX_ANSWER_BYTES = 128 * 1024
@@ -59,6 +59,7 @@ export type PrivateTwinWorkerCommand =
   | { readonly operation: 'execution-release'; readonly receipt: string }
   | { readonly operation: 'execution-check'; readonly receipt: string; readonly ticket: string }
   | { readonly operation: 'execution-session-prepare'; readonly receipt: string }
+  | { readonly operation: 'execution-session-history'; readonly receipt: string; readonly history: HostPrivateTwinRunHistory }
   | { readonly operation: 'execution-session-prompt'; readonly receipt: string; readonly content: string }
   | { readonly operation: 'execution-session-snapshot'; readonly receipt: string }
   | PrivateTwinExecutionFinish
@@ -181,6 +182,11 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
       const content = text(input.content, 32000)
       return { operation: input.operation, receipt, content }
     }
+    case 'execution-session-history': {
+      record(input, ['operation', 'receipt', 'history'])
+      const { receipt } = parseHostPrivateTwinCommand({ operation: 'execution-release', receipt: input.receipt }) as { receipt: string }
+      return { operation: input.operation, receipt, history: parseHostPrivateTwinRunHistory(input.history) }
+    }
     case 'execution-check': case 'execution-finish': {
       const { operation } = input
       record(input, operation === 'execution-check'
@@ -222,7 +228,7 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
     if (sessionId !== command.receipt || presetId !== PRIVATE_TWIN_WORKBENCH_PRESET) return invalid()
     return { sessionId, presetId }
   }
-  if (command.operation === 'execution-session-prompt') {
+  if (command.operation === 'execution-session-prompt' || command.operation === 'execution-session-history') {
     if (record(value, ['accepted']).accepted !== true) return invalid()
     return { accepted: true }
   }

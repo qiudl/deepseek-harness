@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
+import { createPrivateTwinControlChannel } from '../src/private-twin-client.ts'
 import { PrivateTwinTransfer } from '../src/private-twin-transfer.ts'
-import type { PrivateTwinWorkerCommand, PrivateTwinWorkerReply } from '../src/private-twin-worker-protocol.ts'
+import { parsePrivateTwinWorkerCommand, type PrivateTwinWorkerCommand, type PrivateTwinWorkerReply } from '../src/private-twin-worker-protocol.ts'
 
 const originalProfile = 'b3eeeaf0-6d61-4f7c-a6ad-feccae862c10'
 const otherProfile = 'ba663a74-8112-4757-a607-1941cae198b5'
@@ -126,6 +127,59 @@ const executionRelease = { operation: 'execution-release', receipt: executionRec
 const knowledge = 'slark_personal_knowledge_read' as const
 const toolCall = { ticket, name: knowledge, arguments: { search: 'authorized query' } } as const
 const bound = { bound: true, tools: [knowledge] } as const
+
+it('delivers every history role once, after ordered chunks under the same Account and Worker', async () => {
+  const { transfer, owner, operate } = fixture()
+  const history = { workbenchId: originalProfile, conversationId: otherProfile, generation: '1', headRevision: '4',
+    leaseEpoch: '2', expiresAtMs: Date.now() + 30_000, historyTruncated: false,
+    history: [{ role: 'user', content: 'User says hello' }, { role: 'assistant', content: '界'.repeat(10_000) }] } as const
+  operate.mockImplementationOnce(async (command) => {
+    expect(parsePrivateTwinWorkerCommand(command)).toEqual({
+      operation: 'execution-session-history', receipt: executionReceipt, history,
+    })
+    return { accepted: true }
+  })
+  let chunkCount = 0
+  const channel = createPrivateTwinControlChannel({
+    profileId: originalProfile,
+    assertCurrent() {},
+    async call(command) {
+      chunkCount++
+      if (command.operation === 'execution-session-history' && command.offset > 0) {
+        await expect(transfer.execute(command, { ...owner, key: 'another-account' })).rejects.toMatchObject({ code: 'stale' })
+        expect(operate).not.toHaveBeenCalled()
+      }
+      return transfer.execute(command, owner)
+    },
+  })
+  await channel.uploadRunHistory(executionReceipt, history, owner.signal)
+  expect(chunkCount).toBeGreaterThan(1)
+  expect(operate).toHaveBeenCalledTimes(1)
+  await expect(channel.uploadRunHistory(executionReceipt, { ...history, expiresAtMs: 1 }, owner.signal))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(operate).toHaveBeenCalledTimes(1)
+})
+
+it('discards incomplete history when the Worker changes and checks the digest before delivery', async () => {
+  const { transfer, owner, operate } = fixture()
+  let current = true
+  const original = { ...owner, capture: () => ({ operate, assertCurrent() {
+    if (!current) throw Error('worker_changed')
+  } }) }
+  const bytes = Buffer.from(JSON.stringify({ workbenchId: originalProfile, conversationId: otherProfile, generation: '1',
+    headRevision: '4', leaseEpoch: '2', expiresAtMs: Date.now() + 30_000, historyTruncated: false, history: [] }))
+  const command = { operation: 'execution-session-history', receipt: executionReceipt, ticket,
+    digest: createHash('sha256').update(bytes).digest('hex'), total_bytes: bytes.length } as const
+  const first = { ...command, offset: 0, bytes: bytes.subarray(0, 1).toString('base64url') }
+  const last = { ...command, offset: 1, bytes: bytes.subarray(1).toString('base64url') }
+  await expect(transfer.execute(first, original)).resolves.toEqual({ state: 'staged', ticket, next_offset: 1 })
+  current = false
+  await expect(transfer.execute(last, owner)).rejects.toThrow('worker_changed')
+  await expect(transfer.execute(last, owner)).rejects.toMatchObject({ code: 'stale' })
+  await expect(transfer.execute({ ...first, digest: 'a'.repeat(64), bytes: bytes.toString('base64url') }, owner))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(operate).not.toHaveBeenCalled()
+})
 
 it('routes outstanding tool claims to their respective Workbench receipts', async () => {
   const { transfer, owner, operate } = fixture()

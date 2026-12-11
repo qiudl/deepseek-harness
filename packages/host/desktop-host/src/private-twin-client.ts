@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { PRIVATE_TWIN_CONTROL_CHUNK_BYTES, parseHostPrivateTwinResult,
-  PRIVATE_TWIN_WORKBENCH_PRESET,
+  PRIVATE_TWIN_WORKBENCH_PRESET, parseHostPrivateTwinRunHistory, type HostPrivateTwinRunHistory,
   type HostPrivateTwinCommand, type HostPrivateTwinResult, type HostPrivateTwinMainBot, type HostPrivateTwinProjectRole } from '@deepseek-ai/dsh-host-control-protocol'
 import { parsePrivateTwinExecutionRequest, parsePrivateTwinExecutionResult, parsePrivateTwinWorkerReply, parsePrivateTwinWorkerResult,
   privateTwinFile, type PrivateTwinExecutionRequest,
@@ -15,6 +15,8 @@ export interface PrivateTwinControlChannel {
   /** Read the current project's binding fence without exposing the Bot's chat. */
   readProjectRole(botId: string, signal: AbortSignal): Promise<HostPrivateTwinProjectRole>
   prepareExecutionSession(receipt: string, signal: AbortSignal): Promise<Readonly<{ sessionId: string; presetId: string }>>
+  /** Deliver one complete, role-preserving history to the currently authenticated worker. */
+  uploadRunHistory(receipt: string, history: HostPrivateTwinRunHistory, signal: AbortSignal): Promise<void>
   promptExecutionSession(receipt: string, content: string, signal: AbortSignal): Promise<Readonly<{ accepted: true }>>
   readExecutionSnapshot(receipt: string, signal: AbortSignal): Promise<Record<string, unknown> | null>
   bindExecution(input: Readonly<{ receipt: string; presetId: string; allowFile: boolean }>, signal: AbortSignal): Promise<void>
@@ -64,14 +66,15 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   }
 
-  async function upload(operation: 'finish' | 'execution-finish', ticket: string,
-    value: object, signal: AbortSignal): Promise<void> {
+  async function upload(command: { operation: 'finish' | 'execution-finish' }
+    | { operation: 'execution-session-history'; receipt: string }, ticket: string,
+  value: object, signal: AbortSignal): Promise<void> {
     const bytes = Buffer.from(JSON.stringify(value), 'utf8')
     const header = { ticket, total_bytes: bytes.length, digest: digest(bytes) }
     let offset = 0
     while (true) {
       const part = bytes.subarray(offset, offset + PRIVATE_TWIN_CONTROL_CHUNK_BYTES)
-      const reply = await send({ operation, ...header, offset, bytes: part.toString('base64url') }, signal)
+      const reply = await send({ ...command, ...header, offset, bytes: part.toString('base64url') }, signal)
       const nextOffset = offset + part.length
       if (nextOffset === bytes.length) {
         if (reply.state !== 'completed' || reply.ticket !== ticket) return stale()
@@ -113,6 +116,11 @@ export function createPrivateTwinControlChannel(input: Readonly<{
       if (reply.state !== 'execution-session-prepared' || reply.profile_id !== profileId || reply.receipt !== receipt) return stale()
       return { sessionId: receipt, presetId: PRIVATE_TWIN_WORKBENCH_PRESET }
     },
+    async uploadRunHistory(receipt: string, history: HostPrivateTwinRunHistory, signal: AbortSignal) {
+      const context = parseHostPrivateTwinRunHistory(history)
+      if (context.expiresAtMs <= Date.now()) return stale()
+      await upload({ operation: 'execution-session-history', receipt }, randomBytes(32).toString('base64url'), context, signal)
+    },
     async promptExecutionSession(receipt: string, content: string, signal: AbortSignal) {
       if (!bindings.has(receipt)) return stale()
       const bytes = Buffer.from(content, 'utf8')
@@ -139,7 +147,7 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     },
     async finish(ticket: string, result: PrivateTwinWorkerResult, signal: AbortSignal) {
       if (claimed !== ticket) return stale()
-      await upload('finish', ticket, parsePrivateTwinWorkerResult(result), signal)
+      await upload({ operation: 'finish' }, ticket, parsePrivateTwinWorkerResult(result), signal)
       claimed = undefined
       return { completed: true as const }
     },
@@ -163,7 +171,7 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     },
     async finishExecution(receipt: string, ticket: string, result: Record<string, unknown>, signal: AbortSignal) {
       if (execution?.receipt !== receipt || execution.ticket !== ticket) return stale()
-      await upload('execution-finish', ticket, parsePrivateTwinExecutionResult(result), signal)
+      await upload({ operation: 'execution-finish' }, ticket, parsePrivateTwinExecutionResult(result), signal)
       execution = undefined
     },
     async releaseExecution(receipt: string, signal: AbortSignal) {

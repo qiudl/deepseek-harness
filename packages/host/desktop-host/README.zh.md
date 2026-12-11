@@ -57,6 +57,8 @@ Windows Host 启动通过共享的 Host control authority 处理已验证的管�
 
 `profile.workbench_session_source` 使用既有活动 Session 代际复核工作台预览。签名选择器标识的来源 Profile 和经令牌验证的目标账号必须由同一连接持有授权。账号 Profile 必须与目标一致，本机匿名 Profile 可以通过本地授权选为来源。撤权、Profile 替换或请求过期会取消读取。Host 返回用设备密钥计算的指纹，绑定这对授权及所选 Session 的修订。有界读取保持 Profile 文件和 worker 原样。
 
+仅供 Main 使用的 private twin 通道在内存中组装工作台运行的便携历史。每次上传固定账号、Profile、运行回执和 worker。偏移量或摘要不符、worker 变化或租约过期时丢弃上传。当前 worker 确认收到完整的角色化历史后，通道才报告完成。
+
 指纹还覆盖受管 Bot 目录中的归属坐标。Host 索引当前及归档的 Bot 对话、群会话、群成员会话与外部群成员周期，重复归属标记为有歧义。未指定 Session ID 的群以群 ID 对应的 Session 为主会话。群归属保留 Bot 状态中的桥接证据，供后续内容授权使用。Host 在读取 Session 前后核对 Bot 目录与归属摘要。该摘要只使用归属字段，排除 Bot 设置和群消息正文。
 
 macOS Host 从活动代际的属主设置文件读取便携配置预览，选择明确保存的内置语言、主题和三种字号。读取器只打开设置文件，保持其他属主文档和 worker 原样。Host 在返回前核对文件身份和活动代际，指纹绑定两份 Profile 授权、代际和所选值。
