@@ -76,6 +76,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       hookContext: SidebarSectionHookContext
       inject: SidebarSectionInjected
     }
+    /** Optional collaboration conversation browser beside the ordinary list. */
+    'sidebar.collaboration': { kind: 'single'; scope: 'root'; owner: SidebarSectionOwnerProps }
+    /** Global pending count, rendered inside the collaboration tab. */
+    'sidebar.collaboration.badge': { kind: 'single'; scope: 'root'; owner: Record<never, never> }
     /**
      * The settings seat at the sidebar foot. Declared by this package's
      * 'sidebar' entry; ui-settings registers its trigger row + modal panel.
@@ -254,6 +258,7 @@ export type SidebarRootInjected = {
   hooks: {
     panels: ObservableSnapshot<readonly SidebarPanelMetadata[]>
     shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]>
+    collaborationAvailable: ObservableSnapshot<boolean>
     /** Ids of unpinned panel launchers held in memory until plugin reload. */
     entryPins: ObservableSnapshot<readonly string[]>
     /** Whether `sidebar.panellist.actions` has registrations. */
@@ -274,6 +279,8 @@ export type SidebarRootComponentProps =
     | 'sidebar.toggle.badge'
     | 'sidebar.panellist.actions'
     | 'sidebar.workspaces'
+    | 'sidebar.collaboration'
+    | 'sidebar.collaboration.badge'
     | 'sidebar.settings'
     | 'sidebar.footer.action'
     | 'sidebar.session.action'

@@ -51,9 +51,51 @@ const windowsUnsupportedPackages = process.platform === 'win32'
     ]
   : []
 
+// The POSIX owner plane proves uid/mode-bit, Unix-socket, and macOS signing
+// boundaries. Windows composes the separately covered stable-handle, ACL,
+// named-pipe, registry, and storage owners instead of executing these suites.
+// bundled-plugins.spec.ts is dual-platform: POSIX uid/mode semantics skip there,
+// and the Windows install path runs natively.
+const windowsUnsupportedOwnerTests = process.platform === 'win32'
+  ? [
+      'packages/host/desktop-host/tests/desktop-host-lease-fences.spec.ts',
+      'packages/host/desktop-host/tests/desktop-host.spec.ts',
+      'packages/host/desktop-host/tests/extension-operations.spec.ts',
+      'packages/host/desktop-host/tests/existing-plugin-recovery.spec.ts',
+      'packages/host/desktop-host/tests/extensions-wire.spec.ts',
+      'packages/host/desktop-host/tests/host-control-authority.spec.ts',
+      'packages/host/desktop-host/tests/legacy-migration-source.spec.ts',
+      'packages/host/desktop-host/tests/macos-default-bindings.spec.ts',
+      'packages/host/desktop-host/tests/macos-peer-attestor.spec.ts',
+      'packages/host/desktop-host/tests/mcp-loader-composition.spec.ts',
+      'packages/host/desktop-host/tests/migration-owner-state-applicator-faults.spec.ts',
+      'packages/host/desktop-host/tests/migration-owner-state-applicator.spec.ts',
+      'packages/host/desktop-host/tests/model-claim-confirm-authority.spec.ts',
+      'packages/host/desktop-host/tests/model-claim-recovery-authority.spec.ts',
+      'packages/host/desktop-host/tests/offline-account-recovery.spec.ts',
+      'packages/host/desktop-host/tests/offline-profile-recovery-inspector.spec.ts',
+      'packages/host/desktop-host/tests/plugin-command.spec.ts',
+      'packages/host/desktop-host/tests/plugin-tree-snapshot-faults.spec.ts',
+      'packages/host/desktop-host/tests/plugin-tree-snapshot.spec.ts',
+      'packages/host/desktop-host/tests/profile-mcp-executor.spec.ts',
+      'packages/host/desktop-host/tests/profile-plugin-executor-faults.spec.ts',
+      'packages/host/desktop-host/tests/profile-plugin-executor.spec.ts',
+      'packages/host/desktop-host/tests/profile-registry-validation.spec.ts',
+      'packages/host/desktop-host/tests/profile-skill-executor-faults.spec.ts',
+      'packages/host/desktop-host/tests/profile-skill-executor.spec.ts',
+      'packages/host/desktop-host/tests/profile-worker-process.spec.ts',
+      'packages/host/desktop-host/tests/unix-transport-server-faults.spec.ts',
+      'packages/session/session-persistence-jsonl/tests/migration-export-source-faults.spec.ts',
+      'packages/session/session-persistence-jsonl/tests/migration-export-source.spec.ts',
+      'packages/session/session-persistence-jsonl/tests/migration-import-faults.spec.ts',
+      'packages/session/session-persistence-jsonl/tests/migration-import.spec.ts',
+    ]
+  : []
+
 const windowsUnsupportedTests = process.platform === 'win32'
   ? [
       ...windowsUnsupportedPackages.map(path => `${path}/tests/**/*.spec.ts`),
+      ...windowsUnsupportedOwnerTests,
       'packages/subprocess/subprocess/tests/**/*.spec.ts',
       'packages/subprocess/subprocess-local/tests/local.spec.ts',
       'packages/subprocess/subprocess-local/tests/process-inspector.spec.ts',
@@ -132,6 +174,58 @@ const windowsRunnerCoverageExclusions = process.platform === 'win32'
       // Windows suite through the real backend.
       'packages/session/session-persistence-jsonl/src/lease.ts',
       'packages/session/session-persistence-sqlite/src/lease.ts',
+      // The Linux lane holds these uid/mode-bit, Unix-socket, migration, and
+      // macOS implementations at the same per-file 100% threshold. Windows
+      // composes their stable-handle and ACL counterparts instead.
+      'packages/host/desktop-host/src/approval.ts',
+      'packages/host/desktop-host/src/bundled-plugin-recovery.ts',
+      'packages/host/desktop-host/src/bundled-plugins.ts',
+      'packages/host/desktop-host/src/desktop-host.ts',
+      'packages/host/desktop-host/src/dsh-web-profile-worker.ts',
+      'packages/host/desktop-host/src/extension-operations.ts',
+      'packages/host/desktop-host/src/existing-plugin-recovery.ts',
+      'packages/host/desktop-host/src/host-control-session.ts',
+      'packages/host/desktop-host/src/legacy-claim-marker.ts',
+      'packages/host/desktop-host/src/legacy-claim-recovery-files.ts',
+      'packages/host/desktop-host/src/legacy-claim-recovery.ts',
+      'packages/host/desktop-host/src/legacy-claim-store.ts',
+      'packages/host/desktop-host/src/legacy-claim-target-files.ts',
+      'packages/host/desktop-host/src/legacy-migration-source.ts',
+      'packages/host/desktop-host/src/macos-peer-attestor.ts',
+      'packages/host/desktop-host/src/materialized-migration-owner-state-source.ts',
+      'packages/host/desktop-host/src/migration-owner-state-applicator.ts',
+      'packages/host/desktop-host/src/offline-profile-recovery.ts',
+      'packages/host/desktop-host/src/plugin-command.ts',
+      // The ds-bot preservation transaction uses POSIX ownership and rename semantics;
+      // Windows does not expose this upgrade path. The POSIX lane covers both files.
+      'packages/host/desktop-host/src/plugin-tree-snapshot.ts',
+      'packages/host/desktop-host/src/plugin-upgrade-plan.ts',
+      // Slark's governed Bot data upgrade is composed only by the POSIX Host.
+      // Its uid/mode, writer-quiescence and generation suites run in the POSIX
+      // lane at 100%; shared state/data parsers and failures remain measured here.
+      'packages/host/desktop-host/src/bot-upgrade-generation.ts',
+      'packages/host/desktop-host/src/profile-upgrade-journal.ts',
+      'packages/host/desktop-host/src/profile-upgrade-sessions.ts',
+      'packages/host/desktop-host/src/slark-bot-profile-upgrades.ts',
+      'packages/host/desktop-host/src/slark-bot-upgrade-policy.ts',
+      'packages/host/desktop-host/src/slark-bot-upgrade-reader.ts',
+      'packages/host/desktop-host/src/posix-extension-files.ts',
+      'packages/host/desktop-host/src/profile-mcp-executor.ts',
+      'packages/host/desktop-host/src/profile-mcp-storage.ts',
+      'packages/host/desktop-host/src/profile-plugin-executor.ts',
+      'packages/host/desktop-host/src/profile-registry.ts',
+      'packages/host/desktop-host/src/profile-skill-executor.ts',
+      'packages/host/desktop-host/src/profile-worker-process.ts',
+      'packages/host/desktop-host/src/private-file-io.ts',
+      'packages/host/desktop-host/src/restarting-migration-target.ts',
+      'packages/host/desktop-host/src/session-command.ts',
+      'packages/host/desktop-host/src/single-instance.ts',
+      'packages/host/desktop-host/src/startup.ts',
+      'packages/host/desktop-host/src/unix-transport.ts',
+      'packages/session/session-persistence-jsonl/src/format.ts',
+      'packages/session/session-persistence-jsonl/src/migration-export-source.ts',
+      'packages/session/session-persistence-jsonl/src/migration-export.ts',
+      'packages/session/session-persistence-jsonl/src/migration-import.ts',
       // The macOS provider transport uses Unix sockets; POSIX lanes cover its real socket lifecycle.
       'packages/experimental/cua-macos/src/shared-native.ts',
       // The GitHub CLI runner's suite stands in for `gh` with POSIX shell
@@ -252,7 +346,12 @@ const generatedRemoteAliases = {
     '@deepseek-ai/dsh-session-auto-resume/remote': fileURLToPath(new URL('./packages/experimental/session-auto-resume/tests/generated-remote-stub.ts', import.meta.url)),
   },
 }
-const testingAliases = { ...claudeCodeTestingAliases, ...generatedRemoteAliases }
+// The opt-in cross-checkout source fixture uses the embedding Host's Cordis singleton,
+// as a packaged DSBot plugin does; the external checkout does not install Host packages.
+const operationMemoryTestingAliases = process.env.DSH_TEST_OPERATION_MEMORY_JOINED === '1' ? {
+  '@deepseek-ai/cordis': fileURLToPath(new URL('./vendor/cordis/src/index.ts', import.meta.url)),
+} : {}
+const testingAliases = { ...claudeCodeTestingAliases, ...generatedRemoteAliases, ...operationMemoryTestingAliases }
 const testPlugins = () => [
   pathsPlugin(),
   standardDecoratorPlugin(),
@@ -445,6 +544,8 @@ export default defineConfig({
         'packages/client/ui-commands/src/index.ts',
         'packages/client/ui-skill/src/index.ts',
         'packages/client/ui-input-trigger/src/index.ts',
+        // Client-only Slark Agent mentions keep an inert Host entry for plugin loading.
+        'packages/client/ui-slark-agent/src/index.ts',
         'packages/client/ui-subagent/src/index.ts',
         'packages/client/ui-commands/src/client/popup.ts',
         'packages/client/ui-commands/src/client/directory.ts',

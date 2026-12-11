@@ -1771,11 +1771,12 @@ describe('Task manager details', () => {
   })
 
   it('states the next run in the device zone even when the rule stores another one', () => {
-    const stored: Entry = { ...daily, rrule: 'DTSTART;TZID=America/New_York:20261001T230000\nRRULE:FREQ=DAILY' }
+    const zone = 'America/New_York'
+    const stored: Entry = { ...daily, rrule: `DTSTART;TZID=${zone}:20261001T230000\nRRULE:FREQ=DAILY` }
     mount({ records: [stored] })
     const locale = en['time.locale']
     const ruleZone = new Intl.DateTimeFormat(locale, {
-      timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric',
+      timeZone: zone, month: 'short', day: 'numeric', year: 'numeric',
       hour: '2-digit', minute: '2-digit', hour12: false,
     }).format(Date.parse(stored.scheduledAt))
     const device = absoluteNextRun(stored.scheduledAt, en)

@@ -11,7 +11,7 @@ import {
   type SessionNotification,
   type StopReason,
 } from '@agentclientprotocol/sdk'
-import type { Agent, AgentHandle, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, AgentOptions, AgentStatus, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { type Session, type SessionEvent, type SessionId, type TurnEndReason } from '@deepseek-ai/dsh-session'
@@ -97,6 +97,7 @@ export class AcpSession {
   private outputTail = Promise.resolve()
   private inflight: InflightPrompt | undefined
   private closing: Promise<void> | undefined
+  private readonly pendingSelections = new Map<string, ModelSelection>()
 
   private constructor(
     private readonly ctx: Context,
@@ -253,7 +254,7 @@ export class AcpSession {
     if (requestSignal?.aborted === true) onRequestAbort()
     try {
       let admissionFailure: unknown
-      const promptSelection = this.agent.model.current()
+      const promptSelection = this.modelControl.snapshot()
       try {
         if (this.ctx.agents.get(this.agent.id) !== this.agent) {
           throw internalError('prompt was not queued: the agent was disposed outside the bridge')
@@ -275,10 +276,12 @@ export class AcpSession {
         })
         inflight.messageId = message.id
         inflight.messageQueued = true
+        if (promptSelection !== undefined) this.pendingSelections.set(message.id, promptSelection)
         try {
           this.agent.followup(message)
         } catch (error: unknown) {
           inflight.messageQueued = false
+          this.pendingSelections.delete(message.id)
           throw error
         }
       } catch (error: unknown) {
@@ -368,6 +371,7 @@ export class AcpSession {
         inflight.endReason = event.data.reason
         inflight.agentError = undefined
       }
+      if (event.type === 'turn/end') this.modelControl.releaseTurn(event.data.turn)
     }
   }
 
@@ -378,6 +382,9 @@ export class AcpSession {
    */
   onInboxClaimed(message: UserMessage, turn: number): void {
     if (this.inflight !== undefined && this.inflight.messageId === message.id) this.inflight.turn = turn
+    const selection = this.pendingSelections.get(message.id)
+    this.pendingSelections.delete(message.id)
+    if (selection !== undefined) this.modelControl.pinTurn(turn, selection)
   }
 
   /**
@@ -446,6 +453,7 @@ export class AcpSession {
       } catch (error: unknown) {
         failures.push(error)
       }
+      this.pendingSelections.clear()
       if (failures.length === 1) throw failures[0]
       /* v8 ignore start -- independent teardown failures can aggregate only under multiple simultaneous provider faults. */
       if (failures.length > 1) {

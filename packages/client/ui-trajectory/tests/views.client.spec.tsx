@@ -292,6 +292,8 @@ async function bench(snapshot = historySnapshot(NODES)) {
     openTurn: createSnapshotStore<number | undefined>(undefined),
     activate: () => {},
     setInheritedHistoryFolded: () => {},
+    retainActivity: () => () => {},
+    registerActivity: () => { throw Error('unexpected independent activity in trajectory fixture') },
     target: (target) => {
       const source = targetSources[target]
       if (source === undefined) throw new Error(`trajectory bench has no source for target "${target}"`)
@@ -402,6 +404,7 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
       ? (() => {
         const trajectory = injected as TrajectoryViewInjected
         return {
+          renderSlot: () => null,
           loadOlder: trajectory.loadOlder,
           loadImage: trajectory.loadImage,
           setActualDuration: trajectory.setActualDuration,
@@ -454,6 +457,13 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
 }
 
 describe('plugin registration', () => {
+  it('names the independent native process page without changing its registered view identity', async () => {
+    document.documentElement.dataset.dshNative = 'true'
+    try {
+      const b = await bench()
+      expect(tabsOf(b.slots)).toEqual([{ id: 'chat', label: 'Chat' }, { id: 'trajectory', label: 'Thinking' }])
+    } finally { delete document.documentElement.dataset.dshNative }
+  })
   it('registers trajectory after chat on the ring', async () => {
     const b = await bench()
     expect(tabsOf(b.slots)).toEqual([

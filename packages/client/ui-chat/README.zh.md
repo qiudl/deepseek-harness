@@ -210,6 +210,10 @@ Chat 会在历史前插与 renderer 重新挂载时恢复语义锚点，并且�
 
 -----
 
+独立历史通过 `ctx.chatTimeline` 注册已校验的 JSON 记录身份和位置。Chat 保留普通 Node、分组及待发送输入的渲染，通过 `conversation.chat.timeline` 展示独立记录；`recordId: null` 的入口负责只读分页和旧历史提示。记录落在组内时会展开该组成员，不修改 Session 数据。晚注册及注销会通知视图，Chat 没有读取者时停止观察来源。
+
+App 内置的原生载体使用带发言者头像的对话展示，把思考与工具过程放入独立轨迹视图。仍复用同一套 Chat 节点与快照 reducer，普通 Web 与桌面的详情偏好行为保持原样。
+
 Chat view 在标记了 `data-text-interaction-source` 的业务节点上检测选区和右键手势。选区两端必须定位到同一个来源容器。终点落在容器之后、且两者之间只有空白文本的选区（例如三击最后一段）按终点在容器末尾处理。已展示的用户内容和已完成的 Assistant 文本或 reasoning 参与交互；Tool、注入上下文、流式或中断的 Assistant 文本以及 Markdown 控件不参与。
 
 `ctx.uiConversation.interactions` 将有效手势分发给插件注册项，并把对应组件交给 Chat view。操作展示位置在已有 Chat 列内绝对定位，限制在 composer seat 及其 dock 上方。外层容器保留组件的外描边与阴影，内部滚动由组件负责。选区滚出该可见范围时暂时隐藏操作，滚回后恢复。Chat 负责视口可见性、定位、外部指针按下、Escape、新选区、来源失效与卸载清理；主动关闭保留浏览器选区，布局变化不会重新打开操作。[Message quotes](../../session/message-quotes/README.zh.md) 负责引用的接管条件和插入。
@@ -217,6 +221,7 @@ Chat view 在标记了 `data-text-interaction-source` 的业务节点上检测�
 Markdown 文件、链接、图片、引用 chip 和工具文件控件将明确的右键目标转发给 [ui-context-menu](../ui-context-menu/README.zh.md)。文件目标保留工作目录和行号；普通链接点击仍遵循配置的打开偏好。
 
 <a id="model-experience"></a>
+
 ## 模型体验
 
 无，因为本包在浏览器中渲染已记录的对话状态，不注册任何面向模型的内容。

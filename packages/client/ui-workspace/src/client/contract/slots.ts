@@ -197,10 +197,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      *         const [, setMenuOpen] = useMenuOpenState()
      *         return React.createElement(
      *           'button',
-     *           {
-     *             type: 'button', role: 'menuitem',
-     *             onClick: () => { setMenuOpen(false); void navigator.clipboard.writeText(displayTitle) },
-     *           },
+     *           { type: 'button', role: 'menuitem', onClick: () => { setMenuOpen(false); void writeClipboard(sessionId) } },
      *           copyLabel,
      *         )
      *       },
@@ -316,6 +313,7 @@ export type WorkspaceBrowserInjected = {
   searchSessions: (
     query: string,
     signal: AbortSignal,
+    archivedFilter?: 'default' | 'show' | 'only',
   ) => Promise<{ items: readonly SessionSearchResultItem[]; hasMore: boolean }>
   /** Maximum number of merged rows rendered for one search. */
   searchResultLimit: number

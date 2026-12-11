@@ -42,6 +42,9 @@
       "path": "../../util/brand"
     },
     {
+      "path": "../../util/launch-environment"
+    },
+    {
       "path": "../../../native/system/packages/entry"
     },
     {

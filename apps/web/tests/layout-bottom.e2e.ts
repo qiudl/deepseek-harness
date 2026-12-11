@@ -7,7 +7,7 @@ import { compareOrRefreshGolden, launchWebScaffold, watchConsole, webSnapshotMod
 async function geometry(page: Page) {
   return page.evaluate(() => {
     const bottom = document.querySelector<HTMLElement>('[data-shell-bottom]')!
-    const main = document.querySelector('[data-slot="main"]')!.parentElement!
+    const main = document.querySelector('[data-main-panel]:not([hidden]) [data-slot="main"]')!.parentElement!
     const sidebar = document.querySelector('[data-slot="sidebar"]')!.parentElement!
     const rect = (element: Element) => {
       const box = element.getBoundingClientRect()
@@ -73,7 +73,8 @@ it('reserves bottom content height without remounting it on main-panel navigatio
         }, platform)
         expected.push(`${platform}: ${JSON.stringify(await check(360, platform === 'windows' ? 40 : 0))}`)
       }
-      await page.setViewportSize({ width: 520, height: 600 })
+      // Keep this column-layout case above the phone breakpoint while forcing sidebar collapse.
+      await page.setViewportSize({ width: 700, height: 600 })
       await expect.poll(() => page.locator('[data-shell-bottom]').locator('..').getAttribute('data-sidebar-collapsed')).toBe('true')
       expected.push(`narrow: ${JSON.stringify(await check(360))}`)
       scaffold.ctx.loader.remove(entryId)

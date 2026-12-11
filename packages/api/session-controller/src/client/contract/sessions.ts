@@ -7,6 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionPromptRequest, SessionPromptValue, SessionRequestId, SessionCollaborationSourceItem } from '../../types.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { AgentContext } from '../scope.ts'
@@ -63,8 +64,25 @@ export interface SessionRetainInfo {
   readonly connectionCount?: number
 }
 
+/** Domain-owned prompt transport for an explicitly bound ordinary Session. */
+export type SessionPromptRoute = (request: SessionPromptRequest, signal: AbortSignal) => Promise<RemoteResult<SessionPromptValue>>
+
 /** The sessions-service face injected as `ctx.sessions`. */
 export interface ISessions {
+  /**
+   * Bind an ordinary Session to its domain sender before opening the view.
+   * Withdrawal cancels in-flight delivery and fences this identity from generic prompt fallback.
+   * @param sessionId - Exact Session owned by the domain.
+   * @param send - Sender using the original submission identity and caller cancellation.
+   * @returns The owner disposer; a subsequent registration may replace a withdrawn sender.
+   */
+  registerPromptRoute(sessionId: SessionId, send: SessionPromptRoute): () => void
+  /**
+   * Derive ordinary-prompt retry identity without submitting or authorizing a Source.
+   * @param source - Exact original coordinates whose discussion route the caller verified.
+   * @returns Stable Session-scoped identity for the same original Source across reconnects.
+   */
+  discussionRequestId(source: SessionCollaborationSourceItem['source']): SessionRequestId
   /** Host catalog and local reference-source counts; navigation belongs to view owners. */
   readonly list: ObservableSnapshot<SessionListState>
   /**
@@ -107,7 +125,9 @@ export interface ISessions {
     workspaceId?: WorkspaceId
     cwd?: string
     sessionId?: SessionId
+    dedicatedCollaboration?: true
     agentPreset?: string
+    exactAdopt?: true
   }): Promise<SessionId>
   /**
    * Resolve an already discovered direct-parent address without opening it.
@@ -133,11 +153,13 @@ export interface ISessions {
    * request-local; the list snapshot remains the metadata authority.
    * @param query - non-blank literal phrase.
    * @param signal - cancellation for a superseded search.
+   * @param archivedFilter - which archived Sessions may contribute results.
    * @returns bounded results, or a business/transport error.
    */
   search(
     query: string,
     signal: AbortSignal,
+    archivedFilter?: 'default' | 'show' | 'only',
   ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>
   /**
    * Fork a session from an exact inclusive prefix of the source; on

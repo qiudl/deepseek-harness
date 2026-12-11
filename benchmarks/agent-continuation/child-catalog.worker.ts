@@ -1,6 +1,7 @@
 /** Cold parent-catalog observations beside fork children with tool-heavy inherited histories. */
 
 import { performance } from 'node:perf_hooks'
+import { peakResidentSetBytes } from '../support/peak-memory.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { MemorySessionDataService, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -114,7 +115,7 @@ async function run(root: string, mode: string): Promise<CatalogReport | { seeded
     return {
       totalMs: end - start, firstMs: firstDone - start, repeatMs: end - firstDone,
       cpuUserMs: cpu.user / 1_000, cpuSystemMs: cpu.system / 1_000,
-      children: first.length, peakRssMb: process.resourceUsage().maxRSS / 1_024,
+      children: first.length, peakRssMb: peakResidentSetBytes() / 1_048_576,
     }
   } finally { await ctx.fiber.dispose() }
 }

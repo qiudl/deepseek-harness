@@ -9,6 +9,8 @@ import {
   WorkspaceActiveSessionError,
   WorkspaceActiveSessionsError,
   WorkspaceArchivedSessionPinError,
+  WorkspaceCollaborationArchiveUnavailableError,
+  WorkspaceCollaborationStopArchiveError,
   WorkspaceMoveInvalidError,
   WorkspaceOrderInvalidError,
   WorkspaceUnknownSessionError,
@@ -182,6 +184,14 @@ export class WorkspaceCommands {
           { sessionId: request.sessionId, activity: error.activity },
           { cause: error },
         )
+      }
+      if (error instanceof WorkspaceCollaborationStopArchiveError) {
+        throw new RemoteError('workspace/collaboration-force-archive-forbidden',
+          error.message, { sessionId: request.sessionId }, { cause: error })
+      }
+      if (error instanceof WorkspaceCollaborationArchiveUnavailableError) {
+        throw new RemoteError('workspace/collaboration-archive-unavailable',
+          error.message, { sessionId: request.sessionId }, { cause: error })
       }
       throw error
     }

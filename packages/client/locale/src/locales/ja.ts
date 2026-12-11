@@ -42,6 +42,12 @@ export const ja = {
   'json.label': 'JSON',
   'markdown.footnotes': '脚注',
   'markdown.truncatedCharacters': '… {total}文字で切り捨て',
+  'mobile.openNavigation': 'ナビゲーションを開く',
+  'mobile.closeNavigation': 'ナビゲーションを閉じる',
+  'mobile.navigation': 'モバイルナビゲーション',
+  'mobile.conversations': '会話',
+  'mobile.chat': 'チャット',
+  'mobile.backToList': '一覧に戻る',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
 } satisfies Record<keyof typeof en, string>

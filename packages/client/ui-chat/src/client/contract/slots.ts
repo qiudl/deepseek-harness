@@ -33,6 +33,7 @@ import type {
 } from './snapshot.ts'
 import type { TurnProcessSpec } from './turn-process.ts'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
+import type { ChatTimeline, ChatTimelineRecord } from '../timeline.ts'
 
 /** Selector hook over the current Conversation binding's Chat target. */
 export type UseChat = SnapshotSelectorHook<ChatSnapshot>
@@ -160,6 +161,8 @@ export interface ChatFileMentions {
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
+    /** Independent display records, rendered through Chat-owned child slots. */
+    chatTimeline: ChatTimeline
     /** Optional prose file-mention provider. */
     chatFileMentions: ChatFileMentions
   }
@@ -342,6 +345,8 @@ export interface ChatViewInjected {
     interactionIds: ObservableSnapshot<readonly string[]>
     /** Live presentation policy derived from the accepted work-details mode. */
     presentation: ObservableSnapshot<ChatPresentationPolicy>
+    /** Independent record positions; observing does not start execution. */
+    timeline: ObservableSnapshot<readonly ChatTimelineRecord[]>
   }
   keyedHooks: {
     /** Resolve the stable source for one Chat Node key. */
@@ -370,9 +375,21 @@ export interface ChatViewInjected {
   forkAt: (seq: number) => void
 }
 
+/** One ordinary row's display identity and immutable sequence, without React content. */
+export interface ChatTimelineRow {
+  readonly key: string
+  readonly sequence: number | null
+  /** Group members allow a display extension to expose an intervening independent record. */
+  readonly members?: readonly ChatTimelineRow[]
+}
+
+/** Independent record occurrence; null identifies the history header and its paging controls. */
+export interface ChatTimelineOwnerProps {
+  readonly recordId: string | null
+}
 /** Session-owned node sources shared with the view, plus the flow's connection state. */
 export type ChatFlowDataInjected = Pick<ChatViewInjected, 'keyedHooks'> & {
-  hooks: Pick<ChatViewInjected['hooks'], 'presentation'> & {
+  hooks: Pick<ChatViewInjected['hooks'], 'presentation' | 'timeline'> & {
     /** Client connection lifecycle; the running clock pauses while it is not connected. */
     connectionState: ConnectionStateSource
   }
@@ -390,7 +407,7 @@ export interface ChatFlowOwnerProps extends Pick<ChatNodeOwnerProps,
 /** Full props of the Chat-owned flow renderer. */
 export type ChatFlowSlotProps =
   PropsRuntime<'conversation.chat.flow'>
-  & PropsRenderSlots<'conversation.chat.node'>
+  & PropsRenderSlots<'conversation.chat.node' | 'conversation.chat.timeline'>
   & PropsRenderFactories
   & PropsStore<ChatStore>
   & InjectFace<ChatFlowDataInjected>
@@ -463,6 +480,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       hookContext: ChatFlowHookContext
       inject: ChatFlowInjected
     }
+    /**
+     * One independent display record, or its readonly history header.
+     * Ordinary rows remain rendered by Chat. This slot creates no Session events or model inputs.
+     */
+    'conversation.chat.timeline': { kind: 'single'; scope: 'session'; owner: ChatTimelineOwnerProps }
     /**
      * Final Chat node renderer, keyed by `ChatNodeKind`. The component receives
      * the typed node, shared Chat actions, and Turn-data hook. Reusing a key

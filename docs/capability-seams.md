@@ -159,6 +159,13 @@ flowchart LR
   pkg_client_ui_session_status["client-ui-session-status"]
   svc_sessionStatus["ctx.sessionStatus<br/>Host Session reading records"]
   svc_desktopFiles["ctx.desktopFiles<br/>Native desktop file actions"]
+  svc_collaborationTaskExecutions["ctx.collaborationTaskExecutions<br/>Original consuming-turn execution facts"]
+  pkg_web_app["web-app"]
+  svc_collaborationTaskFloors["ctx.collaborationTaskFloors<br/>Original Root closed-floor lookup"]
+  svc_runtimeEntryConsumerHost["ctx.runtimeEntryConsumerHost<br/>Private original-entry preparation reader"]
+  svc_projectOperationMemoryAuthorizations["ctx.projectOperationMemoryAuthorizations<br/>Scoped operation-memory authorization reader"]
+  pkg_ds_bot__external_["ds-bot (external)"]
+  svc_projectOperationOrigins["ctx.projectOperationOrigins<br/>Scoped original operation attribution reader"]
   svc_sessionController["ctx.sessionController<br/>Host Session Remote controller"]
   svc_sessionSkillCatalog["ctx.sessionSkillCatalog<br/>Session-addressed skill Remote adapter"]
   pkg_api_job_controller["api-job-controller"]
@@ -361,7 +368,6 @@ flowchart LR
   svc_webServer["ctx.webServer<br/>HTTP route registration"]
   pkg_client_modules["client-modules"]
   pkg_client_hmr["client-hmr"]
-  pkg_web_app["web-app"]
   svc_webApp["ctx.webApp<br/>Served Web GUI"]
   pkg_harness_dev_context["harness-dev-context"]
   pkg_client_config["client-config"]
@@ -389,6 +395,11 @@ flowchart LR
   pkg_api_gateway --> svc_typertGateway
   pkg_api_job_controller --> svc_jobController
   pkg_api_remote_access --> svc_remoteAccess
+  pkg_api_session_controller --> svc_collaborationTaskExecutions
+  pkg_api_session_controller --> svc_collaborationTaskFloors
+  pkg_api_session_controller --> svc_projectOperationMemoryAuthorizations
+  pkg_api_session_controller --> svc_projectOperationOrigins
+  pkg_api_session_controller --> svc_runtimeEntryConsumerHost
   pkg_api_session_controller --> svc_sessionController
   pkg_api_session_controller --> svc_sessionSkillCatalog
   pkg_api_settings_controller --> svc_credentialsController
@@ -572,6 +583,10 @@ flowchart LR
   pkg_user_approval --> svc_approval
   pkg_user_questions --> svc_userQuestions
   pkg_web --> svc_web
+  pkg_web_app --> svc_collaborationTaskFloors
+  pkg_web_app --> svc_projectOperationMemoryAuthorizations
+  pkg_web_app --> svc_projectOperationOrigins
+  pkg_web_app --> svc_runtimeEntryConsumerHost
   pkg_web_app --> svc_webApp
   pkg_web_deepseek_api --> svc_web
   pkg_web_fetch_http --> svc_web
@@ -604,6 +619,8 @@ flowchart LR
   svc_browserUse --> pkg_experimental_browser_use_playwright_mcp
   svc_browserUse --> pkg_experimental_browser_use_stagehand_native
   svc_clientModules --> pkg_client_hmr
+  svc_collaborationTaskExecutions --> pkg_web_app
+  svc_collaborationTaskFloors --> pkg_api_session_controller
   svc_compaction --> pkg_compaction_basic
   svc_computerUse --> pkg_experimental_computer_use_cua_driver_mcp
   svc_computerUse --> pkg_experimental_computer_use_cua_driver_native
@@ -661,11 +678,14 @@ flowchart LR
   svc_pluginRecommendations --> pkg_client_ui_plugin_recommendations
   svc_pluginRegistryProbe --> pkg_client_ui_plugin_manager
   svc_profileContext --> pkg_plugin_manager
+  svc_projectOperationMemoryAuthorizations --> pkg_ds_bot__external_
+  svc_projectOperationOrigins --> pkg_ds_bot__external_
   svc_ptcRuntime --> pkg_tool_registry_ptc
   svc_ptcRuntime --> pkg_workflow_ptc
   svc_remoteAccess --> pkg_api_gateway
   svc_remoteAccess --> pkg_api_session_controller
   svc_remoteAccess --> pkg_api_workspace_controller
+  svc_runtimeEntryConsumerHost --> pkg_api_session_controller
   svc_sandbox --> pkg_api_terminal_controller
   svc_sandbox --> pkg_bash_sandbox
   svc_sandbox --> pkg_terminal_bash
@@ -833,6 +853,11 @@ flowchart LR
 | `ctx.sidechat` | `core` | [`client-ui-sidechat`](../packages/experimental/client-ui-sidechat) | - | [`client-ui-sidechat`](../packages/experimental/client-ui-sidechat) | - | Forks a side conversation at its source's latest event with the inherited queue canceled, records it on its source, and projects the source's list; its Client half calls the fork from `/side` and lists the records in the Session panel. |
 | `ctx.sessionStatus` | `core` | [`client-ui-session-status`](../packages/client/ui-session-status) | - | [`client-ui-session-status`](../packages/client/ui-session-status) | - | Stores owner reading acknowledgements and manual unread marks outside Session history; its Client half follows committed changes over Remote, acknowledges loaded completions, and serves the Session status table. |
 | `ctx.desktopFiles` | `service` | [`api-workspace-files`](../packages/api/workspace-files) | - | - | - | Verifies Host paths before invoking the native opener or listing available applications. |
+| `ctx.collaborationTaskExecutions` | `core` | [`api-session-controller`](../packages/api/session-controller) | - | [`web-app`](../packages/bundle/web-app) | - | Reads the real consumer command only during its owned consuming turn; cancellation and provider replacement invalidate retained facts. |
+| `ctx.collaborationTaskFloors` | `seam` | [`api-session-controller`](../packages/api/session-controller) | [`web-app`](../packages/bundle/web-app) | [`api-session-controller`](../packages/api/session-controller) | - | Checks retained signed floors against original local Root coordinates and current parent Account facts; a missing floor grants no execution permission. |
+| `ctx.runtimeEntryConsumerHost` | `seam` | [`api-session-controller`](../packages/api/session-controller) | [`web-app`](../packages/bundle/web-app) | [`api-session-controller`](../packages/api/session-controller) | - | Uses the actual loaded Session prefix and Main-verified original proof context before preparing one private driver entry; callers cannot supply a proof context or writer. |
+| `ctx.projectOperationMemoryAuthorizations` | `seam` | [`api-session-controller`](../packages/api/session-controller) | [`web-app`](../packages/bundle/web-app) | `ds-bot (external)` | - | Resolves one immutable request-local authorization during an awaited private source read or original confirmation-anchor capture; no public mint, retained body or execution authority. |
+| `ctx.projectOperationOrigins` | `seam` | [`api-session-controller`](../packages/api/session-controller) | [`web-app`](../packages/bundle/web-app) | `ds-bot (external)` | - | Reads immutable historical references during an awaited authenticated origin publication; the external DSBot observer commits matching metadata revisions without execution, retention, or export authority. |
 | `ctx.sessionController` | `core` | [`api-session-controller`](../packages/api/session-controller) | - | - | - | Owns Session commands, cold reads, durable-event following, live control state, and Agent activation policy. |
 | `ctx.sessionSkillCatalog` | `core` | [`api-session-controller`](../packages/api/session-controller) | - | - | - | Lists the Session composition's user-invocable skills without activating a cold Agent. |
 | `ctx.jobController` | `core` | [`api-job-controller`](../packages/api/job-controller) | - | - | - | Streams one background job's observation record over the generated Remote namespace; the roster stays on the session control stream. |

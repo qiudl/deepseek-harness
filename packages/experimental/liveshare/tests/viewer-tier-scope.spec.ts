@@ -64,7 +64,7 @@ async function standInAgent(id: SessionId, cwd: string): Promise<Omit<Agent, 'ct
   return {
     id,
     options: {},
-    model: { current: () => undefined, select: () => {} },
+    model: { current: () => undefined, selected: () => undefined, select: () => {}, pinTurn: () => {}, releaseTurn: () => {} },
     session: agentSession,
     inbox: {
       nextTurn: [], nextStep: [], clear: unsupported, append: unsupported,

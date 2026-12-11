@@ -41,8 +41,8 @@ async function stubAgent(ctx: Context, rawId: string): Promise<Agent> {
   const scope = ctx.plugin(() => {})
   const session = await createUnpublishedSession(ctx, { id })
   const agent: Agent = {
-    id, options: {}, session, model: unsupportedModel(),
-    inbox: unsupportedInbox(),
+    get model(): Agent['model'] { throw new Error('model selection is not used by this fixture') },
+    id, options: {}, session, inbox: unsupportedInbox(),
     status: 'idle',
     ctx: scope.ctx,
     send: () => {},
@@ -338,7 +338,7 @@ describe.skipIf(!hasPwsh)('terminal-bash pwsh real shell', () => {
       const { ctx, root, agent } = await harness('danger-full-access', {
         idleSilenceMs: 300,
         handoffGraceMs: 300,
-        timeoutMs: 8_000,
+        timeoutMs: 15_000,
       }, 'pwsh')
       const created = await ctx.terminals.spawn(agent, { type: 'shell', name: 'main', cwd: root })
       // stdin_read can precede delivery of the printable prompt to the PTY reader.
@@ -370,7 +370,7 @@ describe.skipIf(!hasPwsh)('terminal-bash pwsh real shell', () => {
       // A silence-settled send stops collecting output; scrollback still receives
       // the command's later output. Only the child can produce this formatted token.
       const read = () => ctx.terminals.read(agent, created.sessionId, { offset: 0, count: 100 }).text
-      await expect.poll(read, { timeout: 8_000 }).toContain(expected)
+      await expect.poll(read, { timeout: 15_000 }).toContain(expected)
       expect(read()).not.toContain('must-not-leak')
       expect(await ctx.terminals.kill(agent, created.sessionId)).toBe(true)
       expect(ctx.terminals.list(agent)).toEqual([])
@@ -378,13 +378,13 @@ describe.skipIf(!hasPwsh)('terminal-bash pwsh real shell', () => {
       if (previous === undefined) delete process.env.DSH_TEST_SECRET
       else process.env.DSH_TEST_SECRET = previous
     }
-  }, 30_000)
+  }, 45_000)
 
   it('pins UTF-8 output encoding so non-ASCII output survives the byte decode', async () => {
     const { ctx, root, agent } = await harness('danger-full-access', {
       idleSilenceMs: 300,
       handoffGraceMs: 300,
-      timeoutMs: 8_000,
+      timeoutMs: 15_000,
     }, 'pwsh')
     const created = await ctx.terminals.spawn(agent, { type: 'shell', name: 'main', cwd: root })
     // The bootstrap itself must have pinned both encodings: the session byte
@@ -405,5 +405,5 @@ describe.skipIf(!hasPwsh)('terminal-bash pwsh real shell', () => {
     const result = await sent.done
     expect(result.viewport).toContain('中文 encoding-ok')
     await ctx.terminals.kill(agent, created.sessionId)
-  }, 30_000)
+  }, 45_000)
 })

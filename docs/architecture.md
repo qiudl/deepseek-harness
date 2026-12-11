@@ -8,7 +8,7 @@ Read this before changing anything under `packages/`. It assumes you know Cordis
 
 [Cordis](cordis-primer.md) is the framework under dsh: plugins contribute services, typed events, and reversible effects to a shared context. Every part of the product is a plugin, including the model adapter, the tool registry, the session log, and the agent loop itself, so each is replaceable from configuration.
 
-There is no privileged core to patch: you extend dsh by mounting a plugin beside the others, and registrations are effects that unwind when their plugin unloads.
+No privileged core needs patching: extend dsh by mounting plugins; registrations unwind when their plugin unloads.
 
 ## Profiles and bundles
 
@@ -28,13 +28,13 @@ YAML controls HMR: base enables config-only `dsh-hmr`; headless, SDK and ACP dis
 
 Base includes [Plugin Manager](../packages/boot/plugin-manager/README.md) for Web and agents.
 
-To see the tree your machine boots:
+Inspect the boot tree:
 
 ```sh
 dsh --profile web --dump-config
 ```
 
-Any row it prints can be replaced by a patch of your own.
+Patches can replace any printed row.
 
 Composition mechanics are in [app-boot](../packages/boot/app-boot/README.md#profiles); config fields are in the generated [config catalog](config-catalog.md).
 
@@ -76,6 +76,8 @@ Events provide extension points in three domains.
 
 Subagent Activations own runtime tree membership.
 
+AgentLoop registers the durable model-selection projection and each Agent records choices through its model owner before prompt assembly. AgentLoop awaits serial `agent/created` before queued work and rolls back failed initialization. Unload retains resources through Agent teardown; [agent-loop](../packages/core/agent-loop/README.md#understand-the-implementation) defines ordering.
+
 AgentLoop rolls back failed initialization and awaits serial `agent/created` before queued work; shutdown cancels and awaits active work despite queue-cleanup failures before releasing resources ([ordering](../packages/core/agent-loop/README.md#understand-the-implementation)).
 
 [Event producers and consumers](event-producer-consumer.md).
@@ -114,6 +116,8 @@ turn/end
 Creation, resume, and fork use loop-owned `SessionData` from `ctx.sessionData` ([lifecycle](../packages/core/agent-loop/README.md#understand-the-implementation)); sharing backends persist parent prefixes first. Setup follows SessionStore entry and `session/created`, before `agent/created`; closing events precede removal.
 
 Injected context waits for a wake. The `inbox` projection tracks queues and [claims for unopened steps](../packages/core/agent-loop/README.md#returned-input) across Agent lifetimes.
+
+Direct Agent input reaches synchronous `agent/pre-inbox` before durable insertion; listeners throw to refuse.
 
 Before assembly, the loop captures Session model selection and the Agent's [`ToolStep`](subsystems/tools.md#tool-registries-roots-and-model-steps); retries retain both; omitted reasoning effort uses adapter defaults. System assembly captures live source values and lifecycle with committed Session admissions, fixing whether to append updates or rebuild the full prompt. `agent/pre-step` listeners accept, rewrite, or reject claimed messages; a rejected or empty first claim closes a durable turn without a step. An enter decision may set `startsRequestSeries`: the loop logs a fresh `request/header` (reason `series`, or `change` with `startsSeries: true` when the envelope also changed). Wrapping listeners preserve it with `{ ...decision, messages }`.
 

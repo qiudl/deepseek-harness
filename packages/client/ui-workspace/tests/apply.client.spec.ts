@@ -58,6 +58,7 @@ const ALLOWED: HostObservable<boolean> = createSnapshotStore(true)
 
 async function bench(access: 'fake' | 'static' = 'fake') {
   const ctx = new Context()
+  ctx.provide('connection', { isRemoteHost: false })
   const commands = new Map<string, ShortcutCommand>()
   ctx.provide('shortcuts', {
     register: (command: ShortcutCommand) => {
@@ -84,7 +85,8 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   }))
   const rename = vi.fn(async () => ({}))
   const selectPanel = vi.fn()
-  ctx.provide('layout', { selectPanel, beginNavigation: () => new AbortController().signal })
+  ctx.provide('layout', { selectPanel, beginNavigation: () => new AbortController().signal,
+    showMobileChat: vi.fn(), showMobileList: vi.fn() })
   const search = vi.fn(async () => ({
     ok: true as const,
     value: { items: [{ sessionId: 'session' as never, snippet: 'match' }], hasMore: false },
@@ -240,7 +242,7 @@ const settled = (): Promise<void> => new Promise((resolve) => { setTimeout(resol
 
 describe('ui-workspace apply', () => {
   it('declares the services it drives', () => {
-    expect(inject).toEqual(['contextMenus',
+    expect(inject).toEqual(['connection', 'contextMenus',
       'slots', 'sessions', 'workspaces', 'locale', 'remote', 'remote.directoryPicker', 'layout', 'shortcuts', 'remoteAccess',
       'uiSession', 'uiSession.sessionStatus',
     ])

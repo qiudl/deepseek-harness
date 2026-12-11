@@ -146,6 +146,9 @@ function mount(
     nestedSubagent?: boolean
     /** A composer block another plugin raised for this session. */
     composerBlock?: { reason: string }
+    inputToolbar?: boolean
+    /** Domain-owned current ordinary-Session title. */
+    headerTitle?: ReactNode
     /** Mutable view ledger used by registration-order regressions. */
     viewTabs?: ViewTab[]
     /** Persisted ids of unpinned View tabs. */
@@ -222,6 +225,7 @@ function mount(
       frameOwners.push(owner as HeroFrameOwnerProps)
       return <div data-testid="hero-frame">{opts?.children}</div>
     }
+    if (key === 'conversation.session.header.title') return options.headerTitle ?? opts?.fallback ?? null
     if (key === 'conversation.session.header.views.actions') {
       actionsOwner = owner as ConversationViewActionsOwnerProps
       return <button type="button" role="menuitem" onClick={actionsOwner.onDismiss}>Header view action</button>
@@ -382,6 +386,7 @@ function mount(
       ...allowAllAccess,
       useProjection: (() => undefined),
       useComposerBlock: select => select(options.composerBlock),
+      useInputToolbar: select => select(options.inputToolbar ?? false),
       useInput,
       inputActions,
       renderSlot,
@@ -456,6 +461,14 @@ describe('Hero chrome', () => {
 })
 
 describe('ConversationRoot resident composer', () => {
+  it('does not mount active workspace and preset controls without a toolbar contributor', () => {
+    const ordinary = mount(sessionSnapshotOf({ blank: false }))
+    expect(ordinary.view.container.querySelector('[class*="heroWorkspaceRow"]')).toBeNull()
+    ordinary.view.unmount()
+    const extended = mount(sessionSnapshotOf({ blank: false }), undefined, undefined, { inputToolbar: true })
+    expect(extended.view.container.querySelector('[class*="heroWorkspaceRow"]')?.getAttribute('data-has-toolbar')).toBe('true')
+  })
+
   it('keeps global header navigation without selecting a Session', () => {
     const b = mount(sessionSnapshotOf(), [], undefined, { sessionId: undefined })
     expect(b.view.container.querySelector('header')).not.toBeNull()
@@ -549,6 +562,26 @@ describe('ConversationRoot resident composer', () => {
     expect(b.open).toHaveBeenCalledWith(sid('root'))
     expect(b.view.getByText('Child').tagName).toBe('SPAN')
     expect(b.lineageOwners.map(owner => owner.lineageSessionId)).toEqual([SID])
+  })
+
+  it('lets the current ordinary Session replace its title without duplicating it or replacing view navigation', () => {
+    const b = mount(sessionSnapshotOf(), undefined, undefined, {
+      headerTitle: <select aria-label="Switch Bot"><option>Chief</option></select>,
+    })
+    expect(b.view.getByRole('combobox', { name: 'Switch Bot' })).toBeDefined()
+    expect(b.view.queryByText('Child')).toBeNull()
+    expect(b.slotCalls).toContain('conversation.session.header.actions')
+    expect(b.slotCalls).toContain('conversation.session.header.utilities')
+  })
+
+  it('retains a domain identity switcher before the first Bot message', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, {
+      summaryBlank: true,
+      headerTitle: <select aria-label="Switch Bot"><option>Chief</option></select>,
+    })
+    expect(b.view.getByRole('combobox', { name: 'Switch Bot' })).toBeDefined()
+    expect(b.slotCalls).not.toContain('conversation.session.header.actions')
+    expect(b.view.queryByText('Child')).toBeNull()
   })
 
   it('keeps intermediate subagent breadcrumbs navigable and the current crumb read-only', () => {

@@ -8,6 +8,7 @@ import type {
 } from 'react'
 import { IconCheckOutlineRegular, IconCopyOutlineRegular, IconWrapLinesOutlineRegular } from './icons/index.tsx'
 import { Menu } from './Menu.tsx'
+import { writeClipboard } from './clipboard.ts'
 import type { MenuEntry } from './Menu.tsx'
 import css from './JsonTree.module.css'
 
@@ -760,8 +761,7 @@ export function JsonTree({
     copyStore.set(snapshot)
     let state: CopySnapshot['state']
     try {
-      await navigator.clipboard.writeText(copyText(target, mode))
-      state = 'copied'
+      state = await writeClipboard(copyText(target, mode)) ? 'copied' : 'failed'
     } catch {
       state = 'failed'
     }

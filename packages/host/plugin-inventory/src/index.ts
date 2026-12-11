@@ -85,11 +85,18 @@ export async function readPluginInventory(
   ctx: Context,
   metaOf: (specifier: string, parentURL: string) => PluginLocalizedMeta | undefined,
 ): Promise<PluginInventorySnapshot> {
+  const packages = ctx.get('pluginPackages')
   const entries: PluginInventoryEntry[] = []
   for (const entry of ctx.loader.entries()) {
     if (entry.options.group) continue
     const base = entry.parent.tree.ctx.baseUrl
     const meta = base === undefined ? undefined : metaOf(entry.options.name, base)
+    let packageVersion: string | undefined
+    try {
+      const version = base === undefined ? undefined : packages?.packageOf(entry.options.name, base)?.version
+      if (typeof version === 'string' && version.length <= 64
+        && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.test(version)) packageVersion = version
+    } catch { /* Broken package metadata remains unknown; it must not hide the management inventory. */ }
     const fiber = entry.fiber
     const fiberPhase = fiber === undefined ? null : FIBER_PHASE[fiber.state]
     let diagnostic: string | undefined
@@ -99,6 +106,7 @@ export async function readPluginInventory(
     entries.push({
       entryId: pluginEntryId(entry.id),
       moduleName: entry.options.name,
+      ...packageVersion === undefined ? {} : { packageVersion },
       enabled: !entry.disabled,
       fiberPhase,
       ...diagnostic === undefined ? {} : { diagnostic },

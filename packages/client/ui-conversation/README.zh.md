@@ -112,6 +112,10 @@ root 作用域的 `conversation.session.header.views.actions` list 有注册项�
 
 已认领的命令是草稿开头的一个原子 chip，认领与该 chip 同生共灭。删除参数和分隔空格不影响认领。光标到达 chip 边缘时，第一次 Backspace 或 Delete 选中整个 chip，再按一次才删除它并释放认领，参数保留为普通文字；按其他键、点击或移动光标会取消选中。在 chip 前插入文字或换行会把它还原为字面 token 并释放认领，撤销会连同认领一起恢复被删除的 chip。持久化的草稿记录 chip 的 token，刷新后命令目录解析出认领即重建 chip；在此之前先编辑了草稿则保留字面 token，Enter 仍会把它作为命令提交。所有命令和语言使用相同规则，包括 `/goal`、`/目标`、`/plan` 和 `/计划`。输入法组合输入期间，命令提示和普通占位文字持续隐藏，直到编辑器提交最终文字且对应输入为空时才重新显示。
 
+含结构化引用的草稿即使以普通文字开头，也会进入 Enter 裁决。来源通过触发流水线选择是否处理句中引用。绑定整条草稿的认领可声明 `retainOnFailure: false`：失败时保留编辑器内容并返回普通模式，让下一次发送重新读取修改后的草稿。其他命令保持原有的失败认领保留规则。
+
+输入外壳会裁决结构化引用；只有当前触发控制器明确请求时，才裁决普通文字。普通文字参与沿用命令和引用发送的同一个冻结尝试、取消、草稿保留和首个拥有者分发过程。没有参与来源时，普通消息保持立即发送路径。
+
 工作区选择使用 `uiWorkspace.openWorkspace` 准备目标并提交导航。草稿内容（包括结构化引用）和附件仅在该请求仍为当前请求、且没有在途提交时，通过它的同步准备回调搬移；后续导航、所有者释放或在途提交都会把原草稿留在它的 Session 中。
 
 本包占据 root 作用域 `main` 中的 `conversation` key。其 `main.conversation` 外壳将常驻的 `conversation.header` 放在可选 Session 的 `conversation.content` Component Factory 外。未选中 Session 时，头部仍承载根作用域导航；标题、操作和 View 标签保留在严格 Session 子组件中。Factory 拥有共享正文与 Composer，通过其标准 Hook 读取当前 Session，并公开 strict-Session `views` 与 root-scoped `widthControls` 两个局部位置。默认 adapter 渲染现有 `conversation.session` entry，主 occurrence 选择宽度拖拽条；嵌入式 occurrence 可以替换 `views`、省略拖拽条，且不渲染主 Header。每个 occurrence 都传入 `onWorkspaceSelected`，由它决定在 Hero 中选择工作区后做什么。它接收工作区和一个 `adopt` 函数：解析该工作区的空白 Session，用它替换此前显示的 Session，并在同一步、仍保留两个 Session 时以它调用 `adopt`；`adopt` 负责移动草稿。主 occurrence 把这个空白 Session 打开为主 Session，嵌入方可以自己显示它。属主不再需要的选择在不调用 `adopt` 的情况下完成；失败的选择会 reject，由属主报告失败，Hero 回到此前显示的工作区。嵌入式 occurrence 也可以传入 `headline`，用来替换 Hero 的标题与预览徽标。共享正文与 Composer 注册 queue dock 和 Todo dock。Todo dock 在 composer 上方使用共享面板 elevation；其中的行分别以共享 idle、ongoing 与 done 标记表示待处理、进行中与已完成。`ctx.uiSession.provide()` 从同一个 Session binding 物化 Conversation 与 input source，并将 `inputActions` 作为稳定标准 prop 提供。
@@ -165,6 +169,10 @@ Send 和 Stop 按钮禁用时不显示提示气泡，轮次结束后由 Stop 切
 当会话被其他写句柄占用时，发送失败的 toast 提示用户退出其他正在运行的 DSH 后重试。
 
 在获得焦点的 Chat 或 Composer 中连续独立按下两次 Esc，可停止当前运行轮次并保留排队消息。间隔由 shortcuts 插件的 `stopSequenceMs` 配置决定，默认 500 ms。菜单、审批、模态层、终端、内嵌网页、输入法、重复按键，以及输入区域、Session 或轮次变化会清空序列。快捷键与 Stop 按钮调用同一作用域取消操作。插件将 Stop 注册为 `input` 展示分组中的固定操作。该注册使普通 Esc 不能分配给可编辑快捷键，并为 Stop 按钮的悬停和键盘聚焦提示提供 `Esc Esc` 序列。
+
+会话级扩展通过 `conversation.input.toolbar` 在工作区和 Agent 预设旁贡献紧凑控件。此行在空白对话中位于输入框上方；已有对话仅在扩展贡献工具栏入口时显示此行。较大的状态内容继续使用 `conversation.input.dock`。
+
+当前普通会话标题提供一个可选 `conversation.session.header.title` slot。业务方可用身份切换器占用它；默认标题仍作为回退。它只替换该标题，保留共用操作、工具入口与 View 页签。祖先与子代理层级仍使用各自原有 slot。首条消息前仍提供此 slot，此时 `displayTitle` 为空且没有默认回退；业务切换器可保持可见，普通空会话 chrome 仍隐藏。
 
 ### 控件布局
 
@@ -226,7 +234,10 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
 
 会话标题右键使用共享[右键菜单](../ui-context-menu/README.zh.md)，目标是被点击面包屑所属会话。可复用图片库从其 Factory 注入的 `useContextMenu` hook 获取 `getTriggerProps`。
 
+独立历史的所有者可在 Conversation binding 上注册只读活动来源。存在记录时，即使普通 Session 仍为空，也会显示现有会话视图；这不会创建 Session 事件或启动 Agent。Binding 仅在快照存在读取者时观察活动，最后一个读取者离开后停止观察，所有者或 Session 释放后移除活动。
+
 <a id="model-experience"></a>
+
 ## 模型体验
 
 ### 手动继续请求
@@ -266,3 +277,7 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
 无。
 
 </details>
+
+**运行时不变式：** 不发布伴生入口。Conversation Definition、target builder 与 View 已由其所属注册表和 Slot ledger 校验。
+
+外部活动的所有者可通过 `ConversationBinding.retainActivity(target)` 保持 Session 界面可见，并在当前授权历史为空或所有者释放时撤销保留。这允许在普通聊天轮次出现前查看外部工作，不会修改 Session 的空白状态或追加模型可见事件。

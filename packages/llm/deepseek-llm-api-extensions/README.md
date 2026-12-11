@@ -21,6 +21,7 @@ Provider-specific registry for additive top-level fields and `x-deepseek-harness
 -----
 
 <a id="service"></a>
+
 ## Service
 
 - `register(field, provider)` reserves one field for the calling fiber. Duplicate or malformed names fail synchronously; disposing the registration releases it for a later provider.
@@ -35,7 +36,10 @@ Request `purpose` is the producer-defined string forwarded by the adapter, or ab
 
 The registry owns addition and lifecycle, not field or header semantics. `@deepseek-ai/dsh-session-log-deepseek` owns `dsh_session_log` and the `x-deepseek-harness-session-type` and `x-deepseek-harness-subagent-parent-session-id` headers; `@deepseek-ai/dsh-plugin-package-inventory-deepseek` owns `dsh_plugin_packages`. The [DeepSeek wire reference](../../../docs/deepseek-llm-api-wire-extensions.md) defines their values. The provider-neutral LLM seam and `llm-pi-ai` do not consume this registry.
 
+Request purpose also identifies `collaboration-analysis`. Its consumer rejects non-empty prepared fields before HTTP; providers cannot add tools or context to Source analysis.
+
 <a id="model-experience"></a>
+
 ## Model Experience
 
 Indirectly, through `@deepseek-ai/dsh-llm-deepseek`, which sends registered fields and headers outside the model's `messages`, system prompt, and tool schemas.
@@ -51,8 +55,8 @@ None; registry fields and headers are model-hidden provider metadata and do not 
 - **Official DeepSeek requests only** — the registry intentionally has no provider-neutral routing or pi-ai adapter integration.
 - **No field ordering contract** — JSON object member order follows registration preparation but receivers address fields by name.
 
-
 <a id="dev-note"></a>
+
 ### Dev Note
 
 <details>

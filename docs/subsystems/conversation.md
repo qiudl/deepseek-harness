@@ -27,6 +27,8 @@ Each Session keeps a monotonic set of active targets. Creating or reading a targ
 
 The shell owns View selection and resolves the registered preferred View or Chat fallback before rendering when a binding is created or selected as current, and after View-roster changes. The assembler receives only the resolved target id and does not select Chat or another default target. A third-party View participates through the same selection and activation operations. A View Definition may list the focus kinds it `accepts`, such as `tool-call` and `request`. The shell supplies the matching Inspect callback only for a visible target that accepts that kind, and addresses a `ConversationFocus` value tagged by `kind` to it. Plugins add kinds to `ConversationFocusMap` by declaration merging, and every focus value stays JSON-serializable because the pending request is persisted with the Conversation store. A restored request whose focus lacks a `kind` tag is discarded.
 
+`ConversationBinding.retainActivity(target)` keeps the shell active for activity held outside the Session event window. Each call returns an independent, idempotent release. Retained targets contribute to `activeTargets` without constructing event nodes, model input or synthetic turns; disposing the Session binding removes all such contributions.
+
 <a id="group-definitions"></a>
 ## Group Definitions
 

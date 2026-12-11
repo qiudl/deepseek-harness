@@ -23,7 +23,7 @@ import { flattenLineage } from './lineage.ts'
 import type {} from '@deepseek-ai/dsh-session-title/client'
 import { Notifier } from './notifier.ts'
 import { ProjectionValueStore } from './projection-store.ts'
-import { Session } from './session.ts'
+import { Session, type SessionOptions } from './session.ts'
 import type { SessionRemotes } from './remotes.ts'
 import type { SessionTarget } from '../contract/sessions.ts'
 
@@ -127,8 +127,11 @@ export class SessionManager {
     this.listSnapshotCache = this.buildListSnapshot()
   })
 
-  /** @param remote - generated Remote namespaces used by catalog and history readers. */
-  constructor(private readonly remote: SessionRemotes) {
+  /**
+   * @param remote - Generated Remote namespaces for catalog and history.
+   * @param prompt - Owner-provided ordinary prompt routing, when assembled by ClientSessions.
+   */
+  constructor(private readonly remote: SessionRemotes, private readonly prompt?: SessionOptions['prompt']) {
     this.listSnapshotCache = this.buildListSnapshot()
   }
 
@@ -272,6 +275,7 @@ export class SessionManager {
   private createSession(sessionId: SessionId): Session {
     const address = this.addresses.get(sessionId)
     return new Session(sessionId, this.remote, {
+      ...(this.prompt === undefined ? {} : { prompt: this.prompt }),
       ...(address === undefined ? {} : { address }),
       // The sender's local first-send flip mirrors into the list row so the
       // session surfaces (lists filter on blank) before any host frame lands.
@@ -402,7 +406,7 @@ export class SessionManager {
     this.notifier.markDirty()
     this.listInflight = (async () => {
       try {
-        const result = await this.remote.session.list({})
+        const result = await this.remote.session.list({ includeArchived: true })
         if (this.listMutations !== mutations) return
         if (result.ok) {
           const baseline: SessionSummary[] = this.listPhase === 'pending'
@@ -463,13 +467,15 @@ export class SessionManager {
    * state to the list snapshot.
    * @param query - non-blank literal phrase.
    * @param signal - cancellation for superseded UI queries.
+   * @param archivedFilter - which archived Sessions may contribute results.
    * @returns the Host result or a folded transport error.
    */
   async search(
     query: string,
     signal: AbortSignal,
+    archivedFilter?: 'default' | 'show' | 'only',
   ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>> {
-    const result = await this.remote.session.search({ query }, signal)
+    const result = await this.remote.session.search({ query, ...(archivedFilter === undefined ? {} : { archivedFilter }) }, signal)
     if (!result.ok) return result
     return {
       ok: true,
@@ -492,12 +498,16 @@ export class SessionManager {
       workspaceId?: WorkspaceId
       cwd?: string
       sessionId?: SessionId
+      dedicatedCollaboration?: true
       agentPreset?: string
+      exactAdopt?: true
     } = {},
   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
     const shared = {
       ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
       ...(opts.agentPreset === undefined ? {} : { agentPreset: opts.agentPreset }),
+      ...(opts.exactAdopt === undefined ? {} : { exactAdopt: opts.exactAdopt }),
+      ...(opts.dedicatedCollaboration === undefined ? {} : { dedicatedCollaboration: opts.dedicatedCollaboration }),
     }
     const payload = opts.workspaceId !== undefined
       ? { workspaceId: opts.workspaceId, ...shared }
@@ -855,5 +865,6 @@ function applyMutation(summaries: readonly SessionSummary[], mutation: SessionLi
 
 /** Temporary source-plane bridge while the Host contract and client project build independently. */
 function workspaceAttachSessionId(error: RemoteFailure): SessionId | undefined {
-  return error.code === 'session/workspace-attach-failed' ? error.details.sessionId : undefined
+  return error.code === 'session/workspace-attach-failed' && error.details.workspaceAttached !== true
+    ? error.details.sessionId : undefined
 }

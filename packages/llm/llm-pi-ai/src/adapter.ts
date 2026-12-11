@@ -34,6 +34,8 @@ import type {
   Models,
   ModelThinkingLevel,
   MutableModels,
+  ModelAuth,
+  ProviderHeaders,
   ProviderResponse,
   SimpleStreamOptions,
   ThinkingLevel,
@@ -43,6 +45,7 @@ import {
   contentHasImage,
   LlmAdapter,
   LlmError,
+  requestTraceHeaders,
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
@@ -418,6 +421,42 @@ export class PiAiAdapter extends LlmAdapter {
     })
   }
 
+  override async prepareSnapshot(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
+    signal?.throwIfAborted()
+    const snapshot = this.current()
+    const profile = this.profileOf(snapshot, provider)
+    const resolved = this.modelOf(snapshot, provider, model)
+    if (resolved.api !== 'openai-completions') {
+      throw new LlmError('pi-ai route cannot capture a complete prepared snapshot', 'PREPARED_SNAPSHOT_UNSUPPORTED')
+    }
+    const configuredKey = await this.config.resolveApiKey(provider, profile)
+    signal?.throwIfAborted()
+    let auth: ModelAuth | undefined
+    if (configuredKey !== undefined) auth = { apiKey: configuredKey }
+    else if (profile.apiKeyEnv === undefined) {
+      auth = (await snapshot.models.getAuth(resolved, signal === undefined ? undefined : { signal }))?.auth
+    }
+    signal?.throwIfAborted()
+    if (!auth || !auth.apiKey?.trim()) {
+      throw new LlmError('pi-ai snapshot requires configured request authentication', 'PREPARED_SNAPSHOT_UNSUPPORTED')
+    }
+    // Dispatch uses this captured authentication without another native lookup.
+    const owner = snapshot.models.getProvider(provider)
+    if (owner === undefined) {
+      throw new LlmError('pi-ai snapshot provider is unavailable', 'PREPARED_SNAPSHOT_UNSUPPORTED')
+    }
+    const captured = Object.freeze({
+      apiKey: auth.apiKey,
+      dispatch: owner.streamSimple.bind(owner),
+      ...auth.headers === undefined ? {} : { headers: Object.freeze({ ...auth.headers }) },
+      ...auth.baseUrl === undefined ? {} : { baseUrl: auth.baseUrl },
+    })
+    return {
+      model: this.modelInfo(snapshot, provider, model),
+      stream: options => this.streamWithSnapshot(options, snapshot, captured),
+    }
+  }
+
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     return this.streamWithSnapshot(options, this.current())
   }
@@ -425,6 +464,7 @@ export class PiAiAdapter extends LlmAdapter {
   private async * streamWithSnapshot(
     options: GenerateOptions,
     snapshot: PiAiSnapshot,
+    captured?: { apiKey: string; dispatch: Models['streamSimple']; headers?: ProviderHeaders; baseUrl?: string },
   ): AsyncIterable<StreamChunk> {
     if (options.stop !== undefined) {
       throw new LlmError('llm-pi-ai does not support GenerateOptions.stop', 'UNSUPPORTED_OPTION')
@@ -435,7 +475,8 @@ export class PiAiAdapter extends LlmAdapter {
     // mid-request builds a separate snapshot, so this request finishes under
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
-    const model = this.modelOf(snapshot, options.provider, options.model)
+    const resolved = this.modelOf(snapshot, options.provider, options.model)
+    const model = captured?.baseUrl === undefined ? resolved : { ...resolved, baseUrl: captured.baseUrl }
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -450,7 +491,7 @@ export class PiAiAdapter extends LlmAdapter {
       model,
       options.reasoningEffort ?? profile.reasoning,
     )
-    const apiKey = await this.config.resolveApiKey(options.provider, profile)
+    const apiKey = captured === undefined ? await this.config.resolveApiKey(options.provider, profile) : captured.apiKey
 
     const consumer = new AbortController()
     const upstream = options.signal === undefined
@@ -490,15 +531,21 @@ export class PiAiAdapter extends LlmAdapter {
       // The last response decides: pi-ai reports each one, and a call it
       // resends ends on the response to the request it sent last.
       let lastResponse: ProviderResponse | undefined
-      const events = snapshot.models.streamSimple(model, context, {
+      const streamOptions: SimpleStreamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
         onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
-        headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
-      })
+        headers: requestTraceHeaders({
+          ...captured?.headers,
+          ...requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
+        }, options.traceparent),
+      }
+      const events = captured === undefined
+        ? snapshot.models.streamSimple(model, context, streamOptions)
+        : captured.dispatch(model, context, streamOptions)
       const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false

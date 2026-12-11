@@ -8,6 +8,7 @@ import * as SqlitePersistence from '../../src/index.ts'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type { JsonlCompression } from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionStore from '@deepseek-ai/dsh-session-store'
+import { DSH_LAUNCH_ENVIRONMENT_KEY, type LaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 
 /**
  * Allocate private storage and close every mounted provider before removing it.
@@ -27,9 +28,10 @@ export async function persistenceFixture() {
     if (failures.length > 0) throw new AggregateError(failures, 'Persistence fixture disposal failed')
   })
   async function mount(storage: 'sqlite' | 'jsonl', compression: JsonlCompression = 'none',
-    recovery?: 'replace' | 'report') {
+    recovery?: 'replace' | 'report', environment?: LaunchEnvironmentSnapshot) {
     const context = new Context()
     contexts.push(context)
+    if (environment !== undefined) context.provide(DSH_LAUNCH_ENVIRONMENT_KEY, environment)
     await context.plugin(SessionStore)
     const provider = storage === 'sqlite'
       ? await context.plugin(SqlitePersistence, { root, compression, ...recovery === undefined ? {} : { recovery } })

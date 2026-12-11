@@ -15,26 +15,41 @@
   en: 1fdf707322fb6996
   zh: 0204f7e9d4aa3cce
 /session-controller/use-this-package:
-  en: 36e6a3c91b469252
-  zh: e42bd21fab5eda29
+  en: dd5acffc970aa0ec
+  zh: b3ee2a9bde5ba8d9
 /session-controller/client-references:
   en: 8c9fb80b590c47ff
   zh: db2902daf76e46f8
 /session-controller/session-media-references:
-  en: 6dc37e28790f1069
-  zh: d765819d3d4259fc
+  en: 59e241b622255d2d
+  zh: 4b6d5d1bc375bd76
 /session-controller/configuration:
-  en: e5cde0b8bfa8dc81
-  zh: 066dac75f8a4a4a9
+  en: 8924bfc09d5bfaa4
+  zh: d25716e1d25feed9
+/session-controller/collaboration-sources-and-journals:
+  en: d67442312f2e2b0d
+  zh: 75abc9ea06f824bc
 /session-controller/model-experience:
-  en: 30b917bf822bb4df
-  zh: b0b023b5b526c317
-/session-controller/model-experience/kv-cache-effect:
-  en: 22fc0c9dbedd3bb6
-  zh: fad040ca55fd0e0a
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/session-controller/model-experience/source-analysis-system-prompt:
+  en: 31bc2658e3ac212e
+  zh: c3613cbdf067a328
+/session-controller/model-experience/source-analysis-system-prompt/what-the-model-sees:
+  en: 74e3247df0dd971d
+  zh: 75f232b3c4dd96e0
+/session-controller/model-experience/source-analysis-system-prompt/what-the-model-sees/analysis-policy:
+  en: 63b20277f7ed3474
+  zh: 71e421d9005f7954
+/session-controller/model-experience/source-analysis-system-prompt/token-effect:
+  en: 9e11fff2b102bcc3
+  zh: 787eed8649d3da60
+/session-controller/model-experience/source-analysis-system-prompt/kv-cache-effect:
+  en: 8a460b133ff8b19b
+  zh: 6e1270958ce0ca66
 /session-controller/known-limitations-and-deferred-work:
-  en: 23bc3db43e84daa6
-  zh: 0242338ac7bd24fa
+  en: 11ec2b264684aa15
+  zh: d9fcbee62438e6da
 /session-controller/known-limitations-and-deferred-work/dev-note:
-  en: e67f633dc6fe7773
-  zh: e88aeb617ffb74ea
+  en: 07c99ac67e88ba64
+  zh: 7c9d2e5cab5e567b

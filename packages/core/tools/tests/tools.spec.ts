@@ -2112,6 +2112,34 @@ describe('ToolRuntime', () => {
     expect(seenSignal).not.toBe(replacement)
   })
 
+  it('checks the final body after an awaited wrapper changes policy', async () => {
+    const ctx = await setup()
+    onTestFinished(() => ctx.fiber.dispose())
+    let calls = 0
+    ctx.tools.register({ ...echoTool, async execute() {
+      calls++
+      return 'unexpected'
+    } })
+    let closed = false
+    ctx.on('tools/execute', async (exec, next) => {
+      await Promise.resolve()
+      closed = true
+      exec.signal = new AbortController().signal
+      return next()
+    })
+    ctx.on('tools/before-body', () => {
+      if (closed) throw Error('body policy closed')
+    })
+    const result = await ctx.tools.execute({
+      calls: [{
+        type: 'tool-call', id: brandString<ToolCallId>('c1'), name: 'echo', arguments: '{"text":"hello"}',
+      }],
+      signal: testToolSignal,
+    })
+    expect(result.results[0]?.result.isError).toBe(true)
+    expect(calls).toBe(0)
+  })
+
   it('a tools/execute listener can short-circuit dispatch by returning a result without next()', async () => {
     const ctx = await setup()
     let dispatched = false

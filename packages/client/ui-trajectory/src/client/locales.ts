@@ -6,6 +6,7 @@ export const NS = 'trajectory'
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
   'view.trajectory': '轨迹',
+  'view.thinking': '思考过程',
   'toolbar.aria': '轨迹工具栏',
   'toolbar.duration': '时长',
   'toolbar.useActualDuration': '使用实际时长',
@@ -233,6 +234,7 @@ export type TrajectoryTranslate =
 /** English dictionary, checked complete against the Chinese source of truth. */
 export const en: Record<TrajectoryKey, string> = {
   'view.trajectory': 'Trajectory',
+  'view.thinking': 'Thinking',
   'toolbar.aria': 'Trajectory toolbar',
   'toolbar.duration': 'Duration',
   'toolbar.useActualDuration': 'Use actual duration',
@@ -654,6 +656,7 @@ export const ja = {
   'layout.toolsRemovedCount': '{count} 件削除',
   'layout.systemPromptAndToolsUpdated': 'システムプロンプトとツールを更新',
   'layout.compactionInterrupted': '圧縮は完了前に中断されました。',
+  'view.thinking': '思考過程',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -867,6 +870,7 @@ export const es = {
   'layout.toolsRemovedCount': '{count} eliminado',
   'layout.systemPromptAndToolsUpdated': 'Aviso del sistema y herramientas actualizadas',
   'layout.compactionInterrupted': 'La compactación se interrumpió antes de finalizar.',
+  'view.thinking': 'Proceso de pensamiento',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -1080,6 +1084,7 @@ export const fr = {
   'layout.toolsRemovedCount': '{count} supprimé',
   'layout.systemPromptAndToolsUpdated': 'Invite système et outils mis à jour',
   'layout.compactionInterrupted': 'Le compactage a été interrompu avant la fin.',
+  'view.thinking': 'Processus de réflexion',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -1293,6 +1298,7 @@ export const de = {
   'layout.toolsRemovedCount': '{count} entfernt',
   'layout.systemPromptAndToolsUpdated': 'Systemaufforderung und Tools aktualisiert',
   'layout.compactionInterrupted': 'Die Verdichtung wurde vor der Fertigstellung unterbrochen.',
+  'view.thinking': 'Denkprozess',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -1506,6 +1512,7 @@ export const ru = {
   'layout.toolsRemovedCount': '{count} удален.',
   'layout.systemPromptAndToolsUpdated': 'Системная подсказка и инструменты обновлены',
   'layout.compactionInterrupted': 'Уплотнение было прервано до завершения.',
+  'view.thinking': 'Ход рассуждений',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -1719,4 +1726,5 @@ export const pt = {
   'layout.toolsRemovedCount': '{count} removido',
   'layout.systemPromptAndToolsUpdated': 'Prompt do sistema e ferramentas atualizadas',
   'layout.compactionInterrupted': 'A compactação foi interrompida antes da conclusão.',
+  'view.thinking': 'Processo de raciocínio',
 } satisfies Record<keyof typeof en, string>

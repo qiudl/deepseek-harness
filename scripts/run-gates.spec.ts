@@ -182,14 +182,14 @@ describe('CI worker allocation', () => {
     if (cpus <= 2) expect(env.DSH_COVERAGE_PARTITIONS).toBeUndefined()
   })
 
-  it('bounds overlapping readers and lets the isolated browser pool use the runner', () => {
+  it('bounds overlapping readers and reserves CPU for browser Host processes', () => {
     const env = ciWorkerEnvironment('ci-consumers', { CI: 'true' }, 16)
     expect(env).toMatchObject({
       DSH_OXLINT_THREADS: '8',
       DSH_PUBLINT_CONCURRENCY: '8',
       DSH_SNAPSHOT_MAX_WORKERS: '1',
       DSH_SNAPSHOT_MAX_CONCURRENCY: '8',
-      DSH_WEB_SNAPSHOT_WORKERS: '16',
+      DSH_WEB_SNAPSHOT_WORKERS: '2',
     })
   })
 
@@ -198,7 +198,7 @@ describe('CI worker allocation', () => {
       DSH_OXLINT_THREADS: '6',
       DSH_COVERAGE_MAX_WORKERS: '48',
       DSH_COVERAGE_PARTITIONS: '32',
-      DSH_WEB_SNAPSHOT_WORKERS: '12',
+      DSH_WEB_SNAPSHOT_WORKERS: '2',
     })
     expect(defaultConcurrency('ci-static', 60, 256, {})).toEqual({
       workers: 12,
@@ -1216,6 +1216,7 @@ describe('Node 24 lane ownership', () => {
         'packages/subagent/subagent-claude-code/tests/loader-composition.e2e.ts',
         'packages/team/agent-team/tests/built-lib.e2e.ts',
         'packages/experimental/browser-use-stagehand-native/tests/built-attachment.e2e.ts',
+        'packages/host/desktop-host/tests/skills-wire.e2e.ts',
       ]),
     )
     expect(subject.find(item => item.id === 'web-snapshot')).toMatchObject({
@@ -1646,6 +1647,22 @@ describe('process-table parsing', () => {
 
   it('drops blank and malformed lines', () => {
     expect(parsePidPpidLines('  123   1\n\ncommand not found\n999 abc\n')).toEqual([[123, 1]])
+  })
+
+  it('collects descendants breadth-first', () => {
+    expect(collectDescendants(100, [[301, 201], [201, 100], [202, 100], [302, 202]])).toEqual([201, 202, 301, 302])
+  })
+
+  it('deduplicates malformed cyclic process-table rows', () => {
+    expect(collectDescendants(100, [[100, 100], [201, 100], [201, 100], [202, 201], [100, 202], [203, 202]])).toEqual([201, 202, 203])
+  })
+
+  it('handles a high-fanout process table without spreading it onto the argument stack', () => {
+    const rows = Array.from({ length: 100_000 }, (_, index): [number, number] => [index + 1_000, 100])
+    const descendants = collectDescendants(100, rows)
+    expect(descendants).toHaveLength(rows.length)
+    expect(descendants[0]).toBe(1_000)
+    expect(descendants.at(-1)).toBe(100_999)
   })
 })
 

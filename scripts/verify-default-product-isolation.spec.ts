@@ -491,3 +491,12 @@ describe('default product isolation', () => {
     expect(() => verifyDefaultProductIsolation(root)).toThrow(`${profile}: `)
   })
 })
+
+it('accepts the Desktop Host executable profile without treating it as a patch bundle', () => {
+  const root = fixture()
+  const host = '@deepseek-ai/dsh-desktop-host'
+  write(root, 'apps/desktop-host/package.json', { name: host, private: true })
+  write(root, profile, `export const PROFILE_TEMPLATES = { web: { bundles: ['${base}'] }, desktop: { bundles: ['${host}'] } }\n`
+      + `export const DEFAULT_PROFILE_BUNDLES = ['${base}']\n`)
+  expect(verifyDefaultProductIsolation(root).failures).toEqual([])
+})

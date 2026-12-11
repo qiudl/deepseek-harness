@@ -24,6 +24,7 @@ import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-ses
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+import { WorkspaceUnknownSessionError } from '@deepseek-ai/dsh-workspace'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import {
   ApiSessionAgentController,
@@ -32,7 +33,6 @@ import {
   ApiSessionSubagentOwnership,
   apiSessionSubagentOwnershipError,
   hasApiSessionSubagentOwner,
-  type ApiSessionCreated,
 } from './agent.ts'
 import type {
   SessionAttachmentRequest,
@@ -41,6 +41,8 @@ import type {
   SessionCancelValue,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionDeleteRequest,
+  SessionDeleteValue,
   SessionForkRequest,
   SessionForkValue,
   SessionPromptRequest,
@@ -120,6 +122,12 @@ export class SessionCommandController {
     if (request.workspaceId !== undefined && request.cwd !== undefined) {
       throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {})
     }
+    if (request.dedicatedCollaboration === true && request.workspaceId === undefined) {
+      throw new RemoteError('gateway/bad-request', 'dedicated collaboration requires workspaceId', {})
+    }
+    if (request.exactAdopt === true && request.sessionId === undefined) {
+      throw new RemoteError('gateway/bad-request', 'exact adoption requires sessionId', {})
+    }
     let workspace: Workspace | undefined
     if (request.workspaceId !== undefined) {
       workspace = this.ctx.workspaceRegistry.get(request.workspaceId)
@@ -130,19 +138,28 @@ export class SessionCommandController {
       }
     }
     const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd
-    let created: ApiSessionCreated
+    let adopted: Agent
+    let agentPreset: string | undefined
     try {
-      created = await this.agents.createSession({
-        ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-        cwd,
-        ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
-        reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
-          && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
-      })
+      if (request.exactAdopt === true && request.sessionId !== undefined) {
+        const created = await this.agents.adoptExactSession(request.sessionId, cwd, true, request.agentPreset)
+        adopted = created.agent
+        agentPreset = created.agentPreset
+      } else {
+        const created = await this.agents.createSession({
+          ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+          cwd,
+          ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
+          reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
+            && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
+        })
+        adopted = created.agent
+        agentPreset = created.agentPreset
+      }
     } catch (error) {
-      this.rejectCreation(error)
+      this.rejectCreation(request.sessionId, error)
     }
-    const sessionId = created.agent.id
+    const sessionId = adopted.id
     if (workspace !== undefined) {
       try {
         await workspace.attachSession(sessionId)
@@ -154,11 +171,18 @@ export class SessionCommandController {
         )
       }
     }
-    return { sessionId, ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }) }
+    if (request.dedicatedCollaboration === true && workspace !== undefined) {
+      try {
+        await this.ctx.workspaceRegistry.markDedicatedCollaborationSession(sessionId)
+      } catch (error: unknown) {
+        throw new RemoteError('session/workspace-attach-failed', `session "${sessionId}" was attached but collaboration marking failed: ${String(error)}`, { sessionId, workspaceId: workspace.id, workspaceAttached: true })
+      }
+    }
+    return { sessionId, ...(agentPreset === undefined ? {} : { agentPreset }) }
   }
 
   /**
-   * Validate and record one Session model selection; save the default in the background.
+   * Validate and record one Session model selection; optionally save the default in the background.
    * @param request - Session identity and requested model selection.
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
@@ -176,11 +200,13 @@ export class SessionCommandController {
         }
         await this.ctx.llm.resolveCallConfig(selected)
         agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-          this.ctx.logger.warn(
-            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
-          )
-        })
+        if (request.saveAsDefault !== false) {
+          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+            )
+          })
+        }
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -217,6 +243,26 @@ export class SessionCommandController {
         {},
       )
     }
+  }
+
+  /**
+   * Durably hide one Session while preserving its append-only log.
+   * @param request - Session identity to remove from user-visible listings.
+   * @returns confirmation after archival and any attached Agent activity drain.
+   */
+  async delete(request: SessionDeleteRequest): Promise<SessionDeleteValue> {
+    try {
+      await this.ctx.workspaceRegistry.archiveSession(request.sessionId)
+    } catch (error) {
+      if (!(error instanceof WorkspaceUnknownSessionError)) throw error
+      throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId }, { cause: error })
+    }
+    const agent = this.ctx.agents.get(request.sessionId)
+    if (agent !== undefined) {
+      agent.cancel({ kind: 'user' })
+      await agent.whenIdle()
+    }
+    return { deleted: true }
   }
 
   /**
@@ -341,6 +387,10 @@ export class SessionCommandController {
    * @returns acknowledgement that the Agent accepted the prompt.
    */
   async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+    // Retired group input must reject even an idempotent replay.
+    if (this.ctx.get('workspaceRegistry')?.isGroupInputBlocked(request.sessionId)) {
+      throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: 'Error: group_session_active' })
+    }
     const agent = await this.resolveAgent(request.sessionId)
     if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
     if (request.content.length === 0) {
@@ -383,7 +433,6 @@ export class SessionCommandController {
           }
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         const message: UserMessage = createUserMessage({ content, source })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
@@ -392,6 +441,11 @@ export class SessionCommandController {
             { sessionId: agent.id },
           )
         }
+        if (this.ctx.get('workspaceRegistry')?.isGroupInputBlocked(agent.id)) {
+          throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: 'Error: group_session_active' })
+        }
+        // Another retry can commit while attachment admission is awaiting I/O.
+        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
         if (request.mode === 'steer') agent.steer(message)
         else agent.followup(message)
@@ -469,6 +523,9 @@ export class SessionCommandController {
    * @returns acknowledgement that the queue mutation was applied.
    */
   async updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
+    if (this.ctx.get('workspaceRegistry')?.isGroupInputBlocked(request.sessionId)) {
+      throw new RemoteError('session/agent-busy', 'queue update rejected', { reason: 'Error: group_session_active' })
+    }
     if (request.action.kind === 'edit') {
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- Remote callers can submit untyped JSON.
       if (request.action.content.some(block => block.type !== 'text')) {
@@ -569,12 +626,16 @@ export class SessionCommandController {
     return found.agent
   }
 
-  private rejectCreation(error: unknown): never {
+  private rejectCreation(sessionId: SessionId | undefined, error: unknown): never {
+    if (sessionId !== undefined && error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
+      throw new RemoteError('session/writer-held', error.message, { sessionId })
+    }
     if (remoteErrorOf(error) !== undefined) throw error
     if (error instanceof ApiSessionPresetConflict) {
       throw new RemoteError('agent-preset/conflict', error.message, {
         sessionId: error.sessionId,
         requestedPreset: error.requestedPreset,
+        ...(error.existingPreset === undefined ? {} : { existingPreset: error.existingPreset }),
       })
     }
     if (error instanceof ApiSessionCwdConflict) {

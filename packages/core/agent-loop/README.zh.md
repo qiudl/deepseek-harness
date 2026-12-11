@@ -70,6 +70,8 @@ const handle = await ctx.agents.create({
 
 每次 inbox 变更都会提交一条规范化的 `agent/inbox/spliced` 事件。投影注册表会同步折叠该事件，因此 `Session.append()` 返回时，实时投影已经反映该 splice。插入、编辑、移除、领取与取消都通过同一组标准 splice 坐标回放。普通删除携带 `outcome: 'canceled'` 并发出 `agent/inbox/discarded { message }`；领取使用不带 outcome 的纯删除，并发出 `agent/inbox/claimed`。每次插入都会发出 `agent/inbox/inserted { message }`。`MessageId` 在两个待处理列表之间保持唯一。需要被移除消息的消费方应使用 claimed 或 discarded 通知，而不依赖 splice 前的 `session/event` 投影视图。
 
+直接调用 `Agent.send`、`followup`、`steer` 或 `inject` 时，会先同步分发按 Agent 作用域过滤的 `agent/pre-inbox` 事件。监听器可抛错拒绝输入，此时不会写入 inbox 事件或唤醒驱动。监听器必须依据本地已提交状态作同步决定；返回 Promise 会被拒绝。驱动自身插入运行时上下文不经过该事件。单靠此钩子不能协调远端状态切换，也不能在重启后保留准入决定。
+
 ### 一个步骤做什么
 
 每个步骤发送派生 Session 历史及其可见工具 schema。系统消息包含初始指令及后续段更新。工具调用经过受守卫的流水线，每项模型可见事实都在派生请求前记录。循环把完整的原始调用批次传给 `ctx.tools.execute()`；内置根注册表保留模型顺序的结果和独占屏障。取消会中止当前活动，并在未设置 `keepInbox` 时清空待处理工作；中断的流会结算已送达文本。

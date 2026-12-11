@@ -411,6 +411,9 @@ export const zh = {
   'queue.steer': '插话发送',
   'queue.steer.unavailable': '仅运行中可插话发送',
   'error.sessionInUse': '当前会话已被占用，可能是其他正在运行的 DSH 导致的（如其他 dsh web、桌面端），请退出其他正在运行的 DSH 后重试。',
+  'control.remoteHeld': '远端正在控制 · 接管到本机',
+  'control.confirmTakeover': '远端正在控制此会话。接管后远端将变为只读。确认接管到本机？',
+  'control.takeoverFailed': '接管失败，请重新确认当前控制者后重试。',
   'queue.editFailed': '编辑失败：这条消息可能已经开始发送。',
   'queue.removeFailed': '删除失败：这条消息可能已经开始发送。',
   'queue.steerFailed': '插话发送失败，请重试。',
@@ -427,6 +430,17 @@ export const zh = {
   'terminal.expandRest': '… 其余 {n} 行',
   'terminal.sendInput': '（发送输入）',
   'terminal.session': '终端 {sessionId}',
+
+  'attachment.save': '另存附件',
+  'attachment.saving': '正在保存…',
+  'attachment.saved': '附件已保存',
+  'attachment.saveFailed': '保存失败，请重试',
+  'attachment.cancelSave': '取消保存',
+  'image.zoomOut': '缩小图片',
+  'image.zoomIn': '放大图片',
+  'image.resetZoom': '恢复适应窗口',
+  'diff.files.one': '{count} 个文件',
+  'diff.files.other': '{count} 个文件',
 } satisfies Record<string, string>
 
 /** The conversation namespace key union. */
@@ -836,6 +850,9 @@ export const en = {
   'queue.steer': 'Steer queued message',
   'queue.steer.unavailable': 'Steering is available only while the agent is running',
   'error.sessionInUse': 'This session is already in use, possibly by another running DSH instance (such as dsh web or the desktop app). Quit other running DSH instances and try again.',
+  'control.remoteHeld': 'Controlled remotely · Take over here',
+  'control.confirmTakeover': 'Another client controls this session. Taking over makes it read only. Take over here?',
+  'control.takeoverFailed': 'Takeover failed. Check the current controller and try again.',
   'queue.editFailed': 'Edit failed: this message may have already started sending.',
   'queue.removeFailed': 'Removal failed: this message may have already started sending.',
   'queue.steerFailed': 'Steering failed. Try again.',
@@ -854,6 +871,17 @@ export const en = {
   // aligned with these English values.
   'terminal.sendInput': '(send input)',
   'terminal.session': 'Terminal {sessionId}',
+
+  'attachment.save': 'Save attachment as',
+  'attachment.saving': 'Saving…',
+  'attachment.saved': 'Attachment saved',
+  'attachment.saveFailed': 'Save failed; try again',
+  'attachment.cancelSave': 'Cancel save',
+  'image.zoomOut': 'Zoom out image',
+  'image.zoomIn': 'Zoom in image',
+  'image.resetZoom': 'Fit image to window',
+  'diff.files.one': '{count} file',
+  'diff.files.other': '{count} files',
 } satisfies Record<ConversationKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -1276,6 +1304,19 @@ export const ja = {
   'terminal.expandRest': '… 残り{n}行',
   'terminal.sendInput': '(入力を送信)',
   'terminal.session': 'ターミナル {sessionId}',
+  'control.remoteHeld': 'リモート操作中 · ここで引き継ぐ',
+  'control.confirmTakeover': '別のクライアントがこのセッションを操作中です。引き継ぐと相手は読み取り専用になります。引き継ぎますか？',
+  'control.takeoverFailed': '引き継げませんでした。現在の操作元を確認して再試行してください。',
+  'attachment.save': '添付ファイルに名前を付けて保存',
+  'attachment.saving': '保存中…',
+  'attachment.saved': '添付ファイルを保存しました',
+  'attachment.saveFailed': '保存できませんでした。再試行してください',
+  'attachment.cancelSave': '保存をキャンセル',
+  'image.zoomOut': '画像を縮小',
+  'image.zoomIn': '画像を拡大',
+  'image.resetZoom': '画像をウィンドウに合わせる',
+  'diff.files.one': '{count} ファイル',
+  'diff.files.other': '{count} ファイル',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -1700,6 +1741,19 @@ export const es = {
   'detail.schedule.active': 'Habilitado',
   'detail.schedule.paused': 'Pausada',
   'detail.schedule.ended': 'Finalizada',
+  'control.remoteHeld': 'Control remoto · Tomar el control aquí',
+  'control.confirmTakeover': 'Otro cliente controla esta sesión. Al tomar el control, el otro pasará a solo lectura. ¿Continuar?',
+  'control.takeoverFailed': 'No se pudo tomar el control. Comprueba el controlador actual e inténtalo de nuevo.',
+  'attachment.save': 'Guardar adjunto como',
+  'attachment.saving': 'Guardando…',
+  'attachment.saved': 'Adjunto guardado',
+  'attachment.saveFailed': 'Error al guardar; inténtalo de nuevo',
+  'attachment.cancelSave': 'Cancelar guardado',
+  'image.zoomOut': 'Reducir imagen',
+  'image.zoomIn': 'Ampliar imagen',
+  'image.resetZoom': 'Ajustar imagen a la ventana',
+  'diff.files.one': '{count} archivo',
+  'diff.files.other': '{count} archivos',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -2124,6 +2178,19 @@ export const fr = {
   'detail.schedule.active': 'Activé',
   'detail.schedule.paused': 'Suspendue',
   'detail.schedule.ended': 'Terminée',
+  'control.remoteHeld': 'Contrôle à distance · Reprendre ici',
+  'control.confirmTakeover': 'Un autre client contrôle cette session. Le reprendre mettra cet autre client en lecture seule. Continuer ?',
+  'control.takeoverFailed': 'Échec de la reprise. Vérifiez le contrôleur actuel et réessayez.',
+  'attachment.save': 'Enregistrer la pièce jointe sous',
+  'attachment.saving': 'Enregistrement…',
+  'attachment.saved': 'Pièce jointe enregistrée',
+  'attachment.saveFailed': 'Échec de l’enregistrement ; réessayez',
+  'attachment.cancelSave': 'Annuler l’enregistrement',
+  'image.zoomOut': 'Réduire l’image',
+  'image.zoomIn': 'Agrandir l’image',
+  'image.resetZoom': 'Ajuster l’image à la fenêtre',
+  'diff.files.one': '{count} fichier',
+  'diff.files.other': '{count} fichiers',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -2548,6 +2615,19 @@ export const de = {
   'detail.schedule.active': 'Aktiviert',
   'detail.schedule.paused': 'Pausiert',
   'detail.schedule.ended': 'Beendet',
+  'control.remoteHeld': 'Fernsteuerung aktiv · Hier übernehmen',
+  'control.confirmTakeover': 'Ein anderer Client steuert diese Sitzung. Durch Übernehmen wird er schreibgeschützt. Fortfahren?',
+  'control.takeoverFailed': 'Übernahme fehlgeschlagen. Aktuellen Controller prüfen und erneut versuchen.',
+  'attachment.save': 'Anhang speichern unter',
+  'attachment.saving': 'Wird gespeichert…',
+  'attachment.saved': 'Anhang gespeichert',
+  'attachment.saveFailed': 'Speichern fehlgeschlagen; erneut versuchen',
+  'attachment.cancelSave': 'Speichern abbrechen',
+  'image.zoomOut': 'Bild verkleinern',
+  'image.zoomIn': 'Bild vergrößern',
+  'image.resetZoom': 'Bild an Fenster anpassen',
+  'diff.files.one': '{count} Datei',
+  'diff.files.other': '{count} Dateien',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -2972,6 +3052,19 @@ export const ru = {
   'detail.schedule.active': 'Включено',
   'detail.schedule.paused': 'Приостановлена',
   'detail.schedule.ended': 'Завершена',
+  'control.remoteHeld': 'Удалённое управление · Перехватить здесь',
+  'control.confirmTakeover': 'Другой клиент управляет этой сессией. После перехвата он перейдёт в режим чтения. Продолжить?',
+  'control.takeoverFailed': 'Не удалось перехватить управление. Проверьте текущий клиент и повторите попытку.',
+  'attachment.save': 'Сохранить вложение как',
+  'attachment.saving': 'Сохранение…',
+  'attachment.saved': 'Вложение сохранено',
+  'attachment.saveFailed': 'Не удалось сохранить; повторите попытку',
+  'attachment.cancelSave': 'Отменить сохранение',
+  'image.zoomOut': 'Уменьшить изображение',
+  'image.zoomIn': 'Увеличить изображение',
+  'image.resetZoom': 'Вписать изображение в окно',
+  'diff.files.one': '{count} файл',
+  'diff.files.other': '{count} файлов',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -3396,4 +3489,17 @@ export const pt = {
   'detail.schedule.active': 'Habilitado',
   'detail.schedule.paused': 'Pausada',
   'detail.schedule.ended': 'Concluída',
+  'control.remoteHeld': 'Controle remoto · Assumir aqui',
+  'control.confirmTakeover': 'Outro cliente controla esta sessão. Ao assumir, ele ficará somente para leitura. Continuar?',
+  'control.takeoverFailed': 'Falha ao assumir o controle. Verifique o controlador atual e tente novamente.',
+  'attachment.save': 'Salvar anexo como',
+  'attachment.saving': 'Salvando…',
+  'attachment.saved': 'Anexo salvo',
+  'attachment.saveFailed': 'Falha ao salvar; tente novamente',
+  'attachment.cancelSave': 'Cancelar salvamento',
+  'image.zoomOut': 'Reduzir imagem',
+  'image.zoomIn': 'Ampliar imagem',
+  'image.resetZoom': 'Ajustar imagem à janela',
+  'diff.files.one': '{count} arquivo',
+  'diff.files.other': '{count} arquivos',
 } satisfies Record<keyof typeof en, string>

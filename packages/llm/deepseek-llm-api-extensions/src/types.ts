@@ -27,6 +27,8 @@ export interface DeepSeekLlmApiHeaderRequest {
   readonly sessionId?: string
   /** Auxiliary request classification, when present. */
   readonly purpose?: string
+  /** Cancellation for request preparation; providers must stop promptly after abort. */
+  readonly signal: AbortSignal
 }
 
 /** Exact serialized request facts visible to extension providers. */
@@ -35,8 +37,6 @@ export interface DeepSeekLlmApiExtensionRequest extends DeepSeekLlmApiHeaderRequ
   readonly hostname: string
   /** Base DeepSeek request body before extension fields are merged. */
   readonly body: Readonly<Record<string, DeepSeekLlmApiJson>>
-  /** Cancellation for request preparation; providers must stop promptly after abort. */
-  readonly signal: AbortSignal
 }
 
 /** One prepared field value and its optional post-2xx commit. */

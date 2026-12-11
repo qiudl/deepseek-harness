@@ -146,7 +146,7 @@ export class SubmitMachine {
     const trimmed = draft.trim()
     if (trimmed === '' && attachmentIds.length === 0 && ev.allowEmpty !== true) return []
     const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission)
-    if (trimmed.startsWith('/')) {
+    if (ev.adjudicateSources || trimmed.startsWith('/') || trimmed.startsWith('@')) {
       this.phase = 'adjudicating'
       return [{ type: 'adjudicate', attempt, draft }]
     }
@@ -197,8 +197,8 @@ export class SubmitMachine {
       return effects
     }
     const text = ev.message ?? ev.outcome?.text
-    this.claim = ev.command
-    this.phase = ev.command === undefined ? 'plain' : 'claimed'
+    this.claim = ev.command?.retainOnFailure === false ? undefined : ev.command
+    this.phase = this.claim === undefined ? 'plain' : 'claimed'
     return text === undefined ? [] : [{ type: 'notice', level: 'error', text }]
   }
 

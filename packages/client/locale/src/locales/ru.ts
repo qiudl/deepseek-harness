@@ -42,6 +42,12 @@ export const ru = {
   'json.label': 'JSON',
   'markdown.footnotes': 'Сноски',
   'markdown.truncatedCharacters': '… обрезано до {total} символов',
+  'mobile.openNavigation': 'Открыть навигацию',
+  'mobile.closeNavigation': 'Закрыть навигацию',
+  'mobile.navigation': 'Мобильная навигация',
+  'mobile.conversations': 'Беседы',
+  'mobile.chat': 'Чат',
+  'mobile.backToList': 'Вернуться к списку',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
 } satisfies Record<keyof typeof en, string>

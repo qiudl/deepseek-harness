@@ -44,6 +44,8 @@ export interface CommandClaim {
   readonly token: string
   readonly hint?: string
   readonly attachments?: boolean
+  /** Set false for a draft-bound claim that must be adjudicated again after a failed submission. */
+  readonly retainOnFailure?: false
   /**
    * Submit the claimed command.
    * @param args - command text after the claimed token.
@@ -114,6 +116,8 @@ export interface InputTriggerController {
   onSpace(): boolean
   /** @param source - reference source. @param ref - source-local id. @param signal - submit cancellation. @returns model text. */
   serializeReference(source: string, ref: string, signal: AbortSignal): Promise<string>
+  /** @returns whether a current source explicitly requests arbitration of plain text. */
+  adjudicatesPlainText(): boolean
   /** @param line - trimmed draft. @param signal - submit cancellation. @param envelope - attachment count. @returns winning result. */
   adjudicate(
     line: string,
@@ -383,6 +387,7 @@ export type InputEvent =
     readonly occurrences: readonly Occurrence[]
     readonly quotes: readonly DraftQuote[]
     readonly attachmentIds: readonly DraftAttachmentId[]
+    readonly adjudicateSources?: true
     readonly submission?: MessageSubmission
   }
   | { readonly type: 'adjudicated'; readonly attempt: SubmitAttempt; readonly outcome: PickOutcome }

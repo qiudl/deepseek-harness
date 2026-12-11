@@ -24,6 +24,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     /** No registration carries that Workspace identity. */
     'workspace/not-found': { readonly workspaceId: WorkspaceId }
+    /** Collaboration archive requires the guarded handshake; forced stop is unavailable. */
+    'workspace/collaboration-force-archive-forbidden': { readonly sessionId: SessionId }
+    /** Host has not installed the durable Slark archive handshake. */
+    'workspace/collaboration-archive-unavailable': { readonly sessionId: SessionId }
   }
 }
 
@@ -34,7 +38,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
  * sees exactly the keys its program compiled and falls through to a generic
  * description for any other. The shipped providers merge `turn` (the Agent
  * registry), `job` (the job registry seam), `subagent` (the Subagent
- * runtime), and `schedule` (the Schedule plugin).
+ * runtime), `schedule` (the Schedule plugin), and `source_capture` (the
+ * Session Controller).
  */
 export interface SessionActivityKindMap {}
 

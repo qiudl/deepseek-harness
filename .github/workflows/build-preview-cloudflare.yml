@@ -37,6 +37,8 @@ env:
 
 jobs:
   preview:
+    # Forks can disable this optional preview when deployment credentials are absent.
+    if: vars.DSH_CLOUDFLARE_PREVIEW_ENABLED == 'true'
     # The required outcome is the build, which runs four TypeScript programs
     # (Host and Client package compilation, then each face's aggregate test and
     # script check) after the Typert pass. Publishing is best effort: transport,

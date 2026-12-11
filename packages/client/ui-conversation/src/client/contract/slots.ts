@@ -244,6 +244,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
         hideChrome: boolean
       }
     }
+    /** Optional current ordinary-Session title supplied by its domain owner. */
+    'conversation.session.header.title': {
+      kind: 'single'
+      scope: 'session'
+      owner: ConversationHeaderLineageOwnerProps
+    }
     /** Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow. */
     'conversation.session.header.lineage': {
       kind: 'single'
@@ -300,6 +306,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     'conversation.hero.brand.mark': { kind: 'single'; scope: 'root'; owner: HeroBrandMarkOwnerProps }
     /** Agent-preset control staged for a New Session. */
     'conversation.hero.agentPreset': { kind: 'single'; scope: 'session-maybe'; owner: HeroAgentPresetOwnerProps }
+    /** Inline controls beside the workspace and Agent preset above the composer. */
+    'conversation.input.toolbar': { kind: 'list'; scope: 'session'; owner: InputZone }
     /** Compact options right-aligned in the New Session row after the workspace and preset controls; rendered only with a Session. */
     'conversation.hero.options': { kind: 'list'; scope: 'session' }
     /**
@@ -385,6 +393,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
         'conversation.session': { kind: 'single'; scope: 'session' }
         'conversation.composer': { kind: 'chain'; scope: 'session' }
         'conversation.composer.bar': { kind: 'single'; scope: 'session-maybe' }
+        'conversation.input.toolbar': { kind: 'list'; scope: 'session' }
         'conversation.input.dock': { kind: 'list'; scope: 'session' }
         'conversation.hero.frame': { kind: 'hoc'; scope: 'root' }
         'conversation.hero.brand.mark': { kind: 'single'; scope: 'root' }
@@ -509,7 +518,11 @@ export interface ConversationInjected {
    */
   moveDraft: WorkspaceSessionAdopter
   /** Session-addressed composer block source, or the stable absent source. */
-  hooks: { composerBlock: ObservableSnapshot<ComposerBlock | undefined> }
+  hooks: {
+    composerBlock: ObservableSnapshot<ComposerBlock | undefined>
+    /** Whether an extension contributes the active conversation's compact toolbar. */
+    inputToolbar: ObservableSnapshot<boolean>
+  }
 }
 
 /** Business callbacks injected into the strict Session body. */
@@ -784,6 +797,7 @@ export type ConversationSessionHeaderSlotProps =
   & PropsRenderFactories
   & PropsRenderSlots<
     'conversation.session.header.lineage'
+    | 'conversation.session.header.title'
     | 'conversation.session.header.actions'
     | 'conversation.session.header.utilities'
     | 'conversation.session.header.corner'

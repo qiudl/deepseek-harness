@@ -63,6 +63,19 @@ function harness() {
   return { ctx, sync, reload, stream, unmount, opened, follow, revoke, provideNamespace }
 }
 
+it('keeps a remote carrier on its authenticated boot manifest', async () => {
+  vi.stubGlobal('__DSH_TRANSPORT__', { remoteHost: true })
+  const h = harness()
+  try {
+    await h.ctx.plugin({ apply, inject }).await()
+    expect(h.opened).toEqual([])
+    expect(h.follow).not.toHaveBeenCalled()
+  } finally {
+    await h.ctx.fiber.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
 const baseline: PluginsEventFrame = { type: 'baseline', graph: { rev: 'g1', entries: [], batches: [] } }
 
 it('forwards the baseline and increments to the entry controller while access allows the stream, and unmounts its namespace', async () => {

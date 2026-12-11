@@ -6,6 +6,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { PeerScope, RemoteUplinkWindow, TypertResourceReader } from '@deepseek-ai/dsh-typert-protocol'
 import type { RemoteEventAgentId, RemoteEventHostInfo } from './stream-protocol.ts'
+import type { RemoteEventResult } from './stream-protocol.ts'
 
 /** One Remote method request after a carrier has decoded its envelope. */
 export interface InvokeRemoteRequest {
@@ -154,6 +155,21 @@ export interface PendingRemoteEventInfo {
 export interface TypertGateway {
   /** Carrier adapter shared by WebSocket and in-process transports. */
   readonly wireStream: TypertGatewayWireStream
+
+  /**
+   * Admit browser-origin writes and approval replies before their final Host operation.
+   * @param admission - callbacks that hold a browser write through settlement.
+   * @returns disposer removing this exact policy.
+   */
+  registerBrowserAdmission(admission: {
+    readonly invoke: (endpoint: string, args: Readonly<Record<string, unknown>>) => (() => void) | undefined
+    readonly eventResult: (sessionId: string) => (() => void) | undefined
+    readonly localControlStatus?: (sessionId: string) => unknown
+    readonly localControlTakeover?: (sessionId: string, expectedEpoch: number) => unknown
+  }): () => void
+
+  /** Settle one forwarded waterfall event from an authenticated in-process carrier. */
+  respondRemoteEvent(result: RemoteEventResult): void
 
   /**
    * Check for an active owner Client event stream, the only kind that can answer forwarded waterfalls.

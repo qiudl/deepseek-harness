@@ -25,6 +25,7 @@ import { basename } from 'node:path'
 export const WEB_SNAPSHOT_SERIAL_FILES: readonly string[] = [
   'apps/web/tests/hmr-live.e2e.ts',
   'apps/web/tests/client-plugin-live.e2e.ts',
+  'apps/web/tests/native-workbench.e2e.ts',
   // Recorded SVG streaming retains live heartbeat assertions; reserve its browser CPU budget.
   'apps/web/tests/present-svg.e2e.ts',
 ]

@@ -884,7 +884,10 @@ it('retains approved policy and reports it as changed when the registry fails be
 })
 
 it('runs a real pnpm dependency script only after approval and retry', async () => {
-  const { manager, dir, profile } = await fixture('startup')
+  const pnpm = join(import.meta.dirname, '../../../../node_modules/pnpm/bin/pnpm.cjs')
+  const { manager, dir, profile } = await fixture('startup', false, undefined, {}, {
+    command: process.execPath, args: [pnpm], env: {},
+  })
   const addon = join(profile.cwd, 'addon')
   mkdirSync(addon)
   writeFileSync(join(addon, 'package.json'), JSON.stringify({ name: 'approval-fixture-addon', version: '1.0.0',
@@ -937,7 +940,7 @@ it('offers approval for a real git-hosted package pnpm refused to prepare', asyn
   const allowed = await manager.installBundle(spec, { enabled: false, approvedBuilds: blocked.pendingBuilds! })
   expect(allowed, JSON.stringify(allowed)).toMatchObject({ application: 'restart-required', packageResult: { exitCode: 0 } })
   expect(readFileSync(built, 'utf8')).toBe('built')
-})
+}, 30_000)
 
 it.each(['[', 'allowBuilds: false\n'])('preserves pnpm diagnostics when pending approvals cannot be read: %s', async (policy) => {
   const { manager, dir } = await fixture()

@@ -97,6 +97,9 @@ export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'
  * @param options - live route fallback until a selection or request is recorded.
  */
 export class AgentModel implements Model {
+  private fallback?: () => ModelSelection | undefined
+  private turnSelection: { turn: number; selection: ModelSelection } | undefined
+
   constructor(
     private readonly readState: () => ModelSelectionProjectionState,
     private readonly session: Session,
@@ -104,10 +107,44 @@ export class AgentModel implements Model {
   ) {}
 
   current(): Readonly<ModelSelection> | undefined {
+    const selection = this.turnSelection?.selection ?? this.selected()
+    return selection === undefined ? undefined : { ...selection }
+  }
+
+  /** Read the selection for the next unpinned turn.
+   * @returns the recorded or fallback selection.
+   */
+  selected(): Readonly<ModelSelection> | undefined {
     const recorded = this.recordedSelection()
     if (recorded !== null) return { ...recorded }
+    if (this.fallback !== undefined) {
+      const selection = this.fallback()
+      return selection === undefined ? undefined : { ...selection }
+    }
     const { provider, model, reasoningEffort } = this.options
     return provider && model ? toSelection(provider, model, reasoningEffort) : undefined
+  }
+
+  /** Set the fallback for a Session without recorded selection.
+   * @param fallback - current deployment selection.
+   */
+  setFallback(fallback: () => ModelSelection | undefined): void {
+    this.fallback = fallback
+  }
+
+  /** Pin one admitted turn to its selected route.
+   * @param turn - admitted turn number.
+   * @param selection - route captured at admission.
+   */
+  pinTurn(turn: number, selection: ModelSelection): void {
+    this.turnSelection = { turn, selection: { ...selection } }
+  }
+
+  /** Release a pin only for its owning turn.
+   * @param turn - completed turn number.
+   */
+  releaseTurn(turn: number): void {
+    if (this.turnSelection?.turn === turn) this.turnSelection = undefined
   }
 
   select(selection: Readonly<ModelSelection>): void {

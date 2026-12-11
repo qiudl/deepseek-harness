@@ -923,6 +923,12 @@ getAll(scope?: ScopeKey): readonly ToolDefinition[]
  */
 setRoot(registry: ToolRegistry): () => void
 
+/** Read the effective tool registry identity without registering or invoking it.
+ * @param scope - Agent or preset scope; omission reads the deployment selection.
+ * @returns The selected instance as a readonly interface; missing or unloaded selections throw without fallback.
+ */
+inspectRegistry(scope?: ScopeKey): Readonly<Pick<ToolRegistry, 'get' | 'getAll'>>
+
 /**
  * Select the environment registry for the calling scope and the scopes
  * below it without their own. `ctx.tools` includes the root each viewing
@@ -983,6 +989,45 @@ Source: [`packages/core/tools/src/index.ts`](../../packages/core/tools/src/index
 <a id="tools-events"></a>
 
 ### `tools/*` events
+
+<a id="toolsbatch--waterfall"></a>
+
+#### `tools/batch` — waterfall
+
+Wrap completion of one scoped batch and add cancellation while retaining its original routing.
+
+```ts cordis-catalog
+/**
+ * Wrap completion of one scoped batch and add cancellation while retaining its original routing.
+ * @param input - tool calls and the owning Agent, cancellation, and log context.
+ * @param restrict - add a cancellation signal to the original caller signal.
+ * @mode waterfall
+ */
+'tools/batch'(this: Scoped<ToolsService>, input: ToolBatchInput, restrict: (signal: AbortSignal) => void, next: () => Promise<ToolBatchResult>): Promise<ToolBatchResult>
+```
+
+Types: [Scoped](scope.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
+
+<a id="toolsbefore-body--emit"></a>
+
+#### `tools/before-body` — emit
+
+Check admission synchronously after around-dispatch middleware. A thrown error prevents the body from running.
+
+```ts cordis-catalog
+/**
+ * Check admission synchronously after around-dispatch middleware. A thrown error prevents the body from running.
+ * @param exec - the tool call with its final fused signal.
+ * @mode emit
+ */
+'tools/before-body'(this: Scoped<ToolsService>, exec: Readonly<ToolExecution>): undefined
+```
+
+Types: [Scoped](scope.md)
+
+Source: [`packages/core/tools/src/events.ts`](../../packages/core/tools/src/events.ts)
 
 <a id="toolschange--emit"></a>
 

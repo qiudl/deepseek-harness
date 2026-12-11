@@ -390,6 +390,8 @@ export class ToolExecutionPipeline {
     exec.signal = signal
     try {
       const tool = this.capturedDefinition(exec)
+      this.ctx.emit(scopeTarget(this.tools, exec.agent), 'tools/before-body', exec)
+      if (isAborted(signal)) return toolAbortedBeforeDispatchResult()
       state.bodyInvoked = true
       const returned = await tool.execute(exec.arguments, exec)
       const result = this.createSuccessResult(exec, tool, returned)
@@ -398,7 +400,7 @@ export class ToolExecutionPipeline {
         : result
     } catch (error: unknown) {
       return isAborted(signal) && isUnclassifiedCancellation(error, signal)
-        ? cancellationErrorResult(error, true)
+        ? cancellationErrorResult(error, state.bodyInvoked)
         : toolErrorResult(error)
     } finally {
       fused.dispose()

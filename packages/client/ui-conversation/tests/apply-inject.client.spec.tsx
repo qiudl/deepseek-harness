@@ -291,6 +291,22 @@ describe('Conversation inject API', () => {
     await vi.waitFor(() => { expect(b.sessionFake.prompt).toHaveBeenCalledTimes(2) })
   })
 
+  it('publishes toolbar availability only while an extension contributes its entry', async () => {
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    const source = b.residentApi(ROOT).hooks.inputToolbar
+    const changed = vi.fn(), unsubscribe = source.subscribe(changed)
+    expect(source.getSnapshot()).toBe(false)
+    const remove = b.slots.register({ name: 'conversation.input.toolbar', id: 'test-control' }, () => null)
+    await b.runtime.flush()
+    expect(source.getSnapshot()).toBe(true)
+    expect(changed).toHaveBeenCalled()
+    remove()
+    await b.runtime.flush()
+    expect(source.getSnapshot()).toBe(false)
+    unsubscribe()
+  })
+
   it('renders literal quote text through the actual Factory and keyed node registration', async () => {
     const b = await bench(true)
     onTestFinished(() => b.runtime.dispose())

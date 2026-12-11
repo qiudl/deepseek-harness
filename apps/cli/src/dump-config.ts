@@ -27,7 +27,7 @@ const NAME = 'dsh'
  * (the recovery diagnostic for a broken `cordis.patch.yml`, which is then
  * never parsed).
  * @param patches - `--patch` overlay paths, in argv order.
- * @param fromDefaultProfile - shipped template that replaces the profile before loading it.
+ * @param fromDefaultProfile - shipped template used to initialize an unused profile.
  */
 export function runDumpConfig(
   profile: string,

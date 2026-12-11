@@ -391,6 +391,7 @@ function makeHarness(
   init: HarnessUpdate = {},
   sessionOverrides: Partial<TestSessionSnapshot> = {},
   chatSnapshot?: ChatSnapshot,
+  separateProcess = false,
 ) {
   const {
     chat: initialChat, nodes, partial, runningCalls, turnTimings, turnEnds, turnUsages,
@@ -460,6 +461,8 @@ function makeHarness(
   const compaction = { openCompaction, useCompactionPreview: bindSnapshotSelector(compactionPreview) }
   // Rows and the harness must observe the same chat-store instance.
   const chat = createChatStore().create()
+  const timeline = createSnapshotStore<readonly import('../src/client/timeline.ts').ChatTimelineRecord[]>([])
+  let timelineSlotOverride: ((recordId: string | null) => React.ReactNode) | undefined
   const transcriptView = createSnapshotStore<TranscriptViewMode>('compact')
   const collapseTiming = createSnapshotStore<CollapseTiming>('completion')
   const foldedReplies = createSnapshotStore<FoldedReplies>('all')
@@ -493,6 +496,7 @@ function makeHarness(
     if (key === 'conversation.chat.node') {
       return renderNodeSlot(key, owner as RoutedChatNodeOwner, opts as Parameters<NodeRenderer>[2])
     }
+    if (key === 'conversation.chat.timeline') return timelineSlotOverride?.((owner as { recordId: string | null }).recordId) ?? null
     throw new Error(`Undeclared flow child: ${key}`)
   }
   /** Owner props the user-actions slot received, in render order. */
@@ -581,9 +585,10 @@ function makeHarness(
     },
     useStore: bindSnapshotSelector(chat),
     actions: chat.actions,
+    useTimeline: bindSnapshotSelector(timeline),
     useInteractionIds: bindSnapshotSelector(createSnapshotStore<readonly string[]>([])),
     dispatchInteraction: () => null,
-    usePresentation: bindSnapshotSelector(derivePresentationPolicy(transcriptView, collapseTiming, foldedReplies)),
+    usePresentation: bindSnapshotSelector(derivePresentationPolicy(transcriptView, collapseTiming, foldedReplies, separateProcess)),
     // The fixture implements the concrete flow dispatch behind the generic slot signature.
     renderSlot: renderSlot as ChatViewSlotProps['renderSlot'],
     SessionProvider: SessionProviderStub,
@@ -641,12 +646,14 @@ function makeHarness(
     setCollapseTiming: (timing: CollapseTiming) => { collapseTiming.set(timing) },
     setFoldedReplies: (replies: FoldedReplies) => { foldedReplies.set(replies) },
     setNodeRenderer: (renderer: NodeRenderer) => { nodeSlotOverride = renderer },
+    setTimeline: (records: readonly import('../src/client/timeline.ts').ChatTimelineRecord[]) => { timeline.set(records) },
+    setTimelineRenderer: (renderer: (recordId: string | null) => React.ReactNode) => { timelineSlotOverride = renderer },
     setImageRenderer: (renderer: ImageRenderer) => { imageSlotOverride = renderer },
     setOriginRenderer: (renderer: UserChainRenderer | undefined) => { originRenderer.set({ renderer }) },
   }
 }
 
-function makeCompletionHarness(mode: TranscriptViewMode, timing: CollapseTiming = 'completion') {
+function makeCompletionHarness(mode: TranscriptViewMode, timing: CollapseTiming = 'completion', separateProcess = false) {
   const nodes = [
     userInTurn(1, 'old question', 1), reasoningAssistant(2, 'old analysis', 1, 1),
     assistant(3, 'old answer', 1, 2),
@@ -664,7 +671,7 @@ function makeCompletionHarness(mode: TranscriptViewMode, timing: CollapseTiming 
     turnTimings: new Map([[1, { startTime: 0 }], [2, { startTime: 5_000 }], ...nextTurn ? [[3, { startTime: 9_000 }] as const] : []]),
     turnEnds: new Map(closed ? [[1, 4], [2, 8]] : [[1, 4]]),
   }))
-  const h = makeHarness({ chat: project(false) }, { running: true })
+  const h = makeHarness({ chat: project(false) }, { running: true }, undefined, separateProcess)
   h.setGrouped(groups)
   h.setTranscriptView(mode)
   h.setCollapseTiming(timing)
@@ -5123,7 +5130,7 @@ it('formats Portuguese elapsed minutes with numeric units', () => {
 it('does not infer menu targets from links or data attributes inside a plugin flow slot', () => {
   const h = makeHarness()
   const custom = vi.fn()
-  const view = render(<ChatView {...h.props} renderSlot={(key: string) => key === 'conversation.chat.aside' ? null : <>
+  const view = render(<h.ChatView {...h.props} renderSlot={(key: string) => key === 'conversation.chat.aside' ? null : <>
     <a href="https://example.com/plugin">Plugin link</a>
     <button data-file-path="/plugin/private.txt">Undeclared file</button>
     <button onContextMenu={(event) => {
@@ -5136,4 +5143,41 @@ it('does not infer menu targets from links or data attributes inside a plugin fl
   fireEvent.contextMenu(view.getByRole('button', { name: 'Custom target' }))
   expect(custom).toHaveBeenCalledOnce()
   expect(h.props.resolveFilePath).not.toHaveBeenCalled()
+})
+
+it('inserts independent record slots among ordinary rows and keeps row DOM and group controls stable', () => {
+  const snapshot = chatSnapshotFixture({ nodes: [user(1, 'before'), user(3, 'after')] })
+  const h = makeHarness({}, {}, snapshot)
+  h.setTimelineRenderer(id => id === null ? null : <article data-testid="independent-row">{id}</article>)
+  h.setTimeline([{ recordId: 'first-source', afterSequence: 1, localOrder: '1' }])
+  const view = render(<h.ChatView {...h.props} />)
+  const before = view.getByText('before'), after = view.getByText('after'), independent = view.getByTestId('independent-row')
+  expect(before.compareDocumentPosition(independent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(independent.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  act(() => { h.setTimeline([{ recordId: 'first-source', afterSequence: 1, localOrder: '1' },
+    { recordId: 'second-source', afterSequence: 3, localOrder: '2' }]) })
+  expect(view.getByText('before')).toBe(before)
+  expect(view.getByText('after')).toBe(after)
+  expect(view.getAllByTestId('independent-row')[0]).toBe(independent)
+  expect(snapshot.order).toHaveLength(2)
+  act(() => { h.setTimeline([]) })
+  expect(view.queryByTestId('independent-row')).toBeNull()
+  expect(view.getByText('before')).toBe(before)
+})
+
+it('native conversation keeps both speaker avatars and answers while moving all reasoning groups out', () => {
+  const h = makeCompletionHarness('standard', 'completion', true)
+  const view = render(<h.ChatView {...h.props} />)
+  expect(view.getByText('old question')).toBeTruthy()
+  expect(view.getByText('old answer')).toBeTruthy()
+  expect(view.queryByText('old analysis')).toBeNull()
+  expect(view.queryByText('current analysis')).toBeNull()
+  expect(view.getAllByText('你').length).toBe(2)
+  expect(view.getByText('DSH Agent')).toBeTruthy()
+  expect(view.container.querySelector('[data-step-process]')).toBeNull()
+  act(() => { h.complete() })
+  expect(view.getByText('current answer')).toBeTruthy()
+  expect(view.getAllByText('DSH Agent').length).toBe(2)
+  act(() => { h.setTranscriptView('verbose') })
+  expect(view.queryByText('current analysis')).toBeNull()
 })

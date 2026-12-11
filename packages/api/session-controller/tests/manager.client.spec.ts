@@ -1200,6 +1200,36 @@ describe('remaining branches', () => {
     expect(await manager.create()).toMatchObject({ ok: false })
   })
 
+  it('forwards creation options and catalogs the Host-returned identity', async ({ mock, remote }) => {
+    remote.session.create.mockResolvedValue(ok({ sessionId: S2 }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+
+    const result = await manager.create({ workspaceId: 'w1' as never, sessionId: S1,
+      dedicatedCollaboration: true, agentPreset: 'fixture' })
+
+    expect(remote.session.create).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'w1', sessionId: S1,
+      dedicatedCollaboration: true, agentPreset: 'fixture' })
+    expect(result).toEqual(ok({ sessionId: S2 }))
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S2])
+  })
+
+  it('forwards dedicated collaboration without hiding an invalid target from the Host', async ({ mock, remote }) => {
+    remote.session.create.mockResolvedValue(err(new RemoteError('gateway/bad-request', 'workspace required', {})))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.create({ cwd: '/tmp/w', dedicatedCollaboration: true })
+    expect(remote.session.create).toHaveBeenCalledExactlyOnceWith({ cwd: '/tmp/w', dedicatedCollaboration: true })
+  })
+
+  it('forwards an exact adoption request for the named identity', async ({ mock, remote }) => {
+    remote.session.create.mockResolvedValue(ok({ sessionId: S1 }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.create({ cwd: '/tmp/w', sessionId: S1, exactAdopt: true })
+    expect(remote.session.create).toHaveBeenCalledExactlyOnceWith({ cwd: '/tmp/w', sessionId: S1, exactAdopt: true })
+  })
+
   it('create forwards the requested Agent preset and catalogs the identity the Host returns', async ({ mock, remote }) => {
     remote.session.create.mockResolvedValue(ok({ sessionId: S2, agentPreset: 'minimal' }))
     const manager = makeManager(mock, remote)
@@ -1236,6 +1266,17 @@ describe('remaining branches', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'session/workspace-attach-failed' } })
     expect(manager.getListSnapshot().items).toEqual([expect.objectContaining({ sessionId: S1 })])
     expect(manager.getListSnapshot().items[0]).not.toHaveProperty('cwd')
+  })
+
+  it('does not classify a Session as Ungrouped when workspace attachment succeeded', async ({ mock, remote }) => {
+    remote.session.create.mockResolvedValue(err(new RemoteError('session/workspace-attach-failed', 'mark failed', {
+      sessionId: S1, workspaceId: 'w1', workspaceAttached: true,
+    })))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    const result = await manager.create({ workspaceId: 'w1' as never, sessionId: S1 })
+    expect(result).toMatchObject({ ok: false, error: { details: { sessionId: S1, workspaceAttached: true } } })
+    expect(manager.getListSnapshot().items).toEqual([])
   })
 
   it.for([undefined, false, true])('forwards fork migration permission %s to the Remote request', async (allowMigration, { mock, remote }) => {

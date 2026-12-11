@@ -38,6 +38,10 @@ Status: implemented
 
 **谁能扳动这个变量。**GitHub 的 API 允许任何具有写权限的协作者管理仓库变量，因此每个开关实际是写者级而非严格的管理员级。在本仓库的信任模型下这并不构成升权：runner group 接纳本私有、禁 fork 仓库的全部工作流（这是让 PR 引用的故障切换得以成立的刻意取舍），因此任何写者本就可以通过推送分支工作流触达这台虚拟机。抵御不可信代码的边界是仓库成员资格；变量只是为成员路由工作。
 
+## 无企业运行器的 fork
+
+`DSH_CI_FAILOVER_LINUX=github` 将 `ci.yml` 的三个企业 Linux worker 路由到标准 `ubuntu-24.04`；`DSH_CI_FAILOVER_WINDOWS=github` 将三个原生 Windows 作业路由到 `windows-2025`。两项选择仅适用于 `qiudl/deepseek-harness`；该仓库在变量为空时也使用这些标准运行器，因为 fork 拉取请求无法读取仓库变量。其他仓库保留既有路由。标准 Windows 覆盖率在两个门禁间共用两个 worker，不覆盖分区设置，使用一个 instrumented worker及门禁并发度二。命令、阈值、超时和依赖汇总结论保持原样，基准主机不变。在此 fork 中将变量设为 `hosted` 可恢复企业标签。已排队作业需要新运行；分配到运行器不等于门禁通过。
+
 ## 切换期间的容量
 
 Linux 开关启用期间，容量需覆盖 master 热备、主 CI 作业，以及每个符合条件的 PR 或 master 推送的三个发布演练作业。每个可信 PR 还会增加两个门禁并发度为一的 Node 兼容性作业，包括需要构建的 Node 24.22.3 条目和冷临时运行时下载。发布演练工作流依据[取消策略](../../../../.github/workflows/ci.yml)取消各工作流/引用组内被取代的运行；不同引用仍可能增加并发构建、打包和安装负载。延长自托管运行前，检查当前 CPU、内存、磁盘和队列压力；同一虚拟机上新增注册只增加调度槽位，不增加机器资源。不能只依据热备负载推断空闲容量。主机资源允许增加注册实例时，使用组织级注册 token（组织 Settings → Actions → Runners → New runner）。复制现有 runner 目录时**必须排除身份文件**——`rsync -a --exclude '.runner*' --exclude '.credentials*' --exclude '_diag' --exclude '_work' <src>/ <dst>/`（通配同时排除 `.runner_migrated`/`.credentials_migrated`——GitHub 会在迁移过的运行器上写入这些文件，它们同样会触发 already-configured 拒绝）——再跑 `config.sh`（原样拷贝 `.runner`/`.credentials` 会使其以 "already configured" 拒绝），然后**启动监听器**：`sudo ./svc.sh install ubuntu && sudo ./svc.sh start`。仅注册不会上线；启动服务增加的是调度槽位，而非 CPU 或内存。
@@ -45,7 +49,7 @@ Linux 开关启用期间，容量需覆盖 master 热备、主 CI 作业，以�
 
 ### 切回
 
-删除 `DSH_CI_FAILOVER_LINUX` 或 `DSH_CI_FAILOVER_WINDOWS` 变量（或改为 `selfhosted` 与 `blacksmith` 之外的任何值），新的运行即解析回各自的托管池。设为 `blacksmith` 会让作业留在 Blacksmith，直到该值改变。若故障期间追加注册过实例，将其移除。
+删除 `DSH_CI_FAILOVER_LINUX` 或 `DSH_CI_FAILOVER_WINDOWS` 变量（或改为 `selfhosted`、`blacksmith` 及 `github` 之外的任何值），新的运行即解析回各自的托管池。设为 `blacksmith` 会让作业留在 Blacksmith，直到该值改变。若故障期间追加注册过实例，将其移除。
 
 ### 信任边界
 
@@ -60,3 +64,7 @@ Linux 开关启用期间，容量需覆盖 master 热备、主 CI 作业，以�
 ## 后果
 
 从托管池故障中恢复只需切换受影响平台的变量（任何写者可设）加一次重跑，关键路径上没有合并。代价是每个平台都要维护第二套运行器拓扑：master 推送会调度热备通道，但依据[取消策略](../../../../.github/workflows/ci.yml)，只有已完成的结论才能证明就绪状态；而 `ci.yml` 中的快照并发与缓存恢复分支带有一条 `selfhosted` 支路（仅 Linux），必须与托管支路保持同步。按平台拆分开关多了一个需要管理的变量，但把每个开关的影响范围限定在单个平台的作业上。
+
+成功分配 runner 不代表 fork 门禁通过。Desktop Host 包发布契约明确列出 broker、worker 入口及固定版本 Hub 的许可与运行时文件；新增发布文件须登记到 `packageFileExtras`，并保持清单的规范顺序。删除仅用于 invariant 的依赖关系后须重新生成模块图，不能跳过时效检查。
+
+包级 tsdown 配置会在首次构建前被检查。Desktop Host 延后至 bundler 调用插件钩子时才加载编译后的 Typert 插件，因此配置检查无需生成入口，原生构建仍消费已生成的 JavaScript。移开生成入口的对照验证应在修复前失败、修复后通过；仅在已有构建产物的本地通过，不能证明干净检出的就绪状态。

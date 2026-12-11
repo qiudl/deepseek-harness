@@ -7,7 +7,8 @@
 import type { Volatile } from '@deepseek-ai/cosmokit'
 
 import { Context, FiberState, Service } from '@deepseek-ai/cordis'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type {
@@ -22,11 +23,12 @@ import type {
   SessionStartSource,
   ModelSelection,
   ModelSelectionProjectionState,
+  OriginalInvocationEntrySessionWitness,
 } from '@deepseek-ai/dsh-agent'
 import { modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionHeader, SessionHeaderMeta, SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionData, SessionDataCreateOptions } from '@deepseek-ai/dsh-session-data'
+import type { OriginalSessionStorage, SessionData, SessionDataCreateOptions } from '@deepseek-ai/dsh-session-data'
 import { SessionPreparation } from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -34,6 +36,7 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { ReactLoopAgent } from './agent.ts'
 import { inboxProjectionDefinition, type InboxProjectionState } from './inbox.ts'
+export { inboxProjectionDefinition } from './inbox.ts'
 import { DEFAULT_MAX_PARALLEL_TOOL_CALLS } from './constants.ts'
 import type {} from './runtime-context.ts'
 
@@ -162,6 +165,7 @@ interface AgentInitializationOptions {
   readonly agentOptions: AgentOptions
   readonly source: SessionStartSource
   readonly data: SessionData
+  readonly originalStorage?: OriginalSessionStorage | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
 }
@@ -306,6 +310,45 @@ export class AgentLoop extends Service implements AgentFactory {
   private readonly runtime: { ctx: Context }
   private modelProjectionHandle!: ProjectionHandle<ModelSelectionProjectionState>
   private inboxProjectionHandle!: ProjectionHandle<InboxProjectionState>
+  private runtimeEntryGeneration = 0n
+  private readonly runtimeEntrySessions = new WeakMap<Agent, {
+    readonly originalStorage: OriginalSessionStorage
+    readonly generation: string
+    isLive(): boolean
+  }>()
+
+  /** Read only the actual startup handle after its own durability barrier; resume and unknown backends are unsupported.
+   * @param agent - Exact actual Agent published by this factory, not a reconstructed ID or caller object.
+   * @returns Header-only original birth/ownership metadata with a current synchronous lease fence.
+   */
+  async readOriginalInvocationEntrySession(agent: Agent): Promise<OriginalInvocationEntrySessionWitness | undefined> {
+    const owned = this.runtimeEntrySessions.get(agent)
+    const persistence = this.runtime.ctx.get('sessionPersistence')
+    const isOwner = () => owned !== undefined && owned.isLive() && this.ownership.isActive()
+      && this.runtime.ctx.get('sessionPersistence')?.identity === owned.originalStorage.backendIdentity
+      && this.runtime.ctx.agents.get(agent.id) === agent
+    if (owned === undefined || persistence === undefined || !isOwner()) return undefined
+    const durable = await owned.originalStorage.readSnapshot()
+    const metadata = await persistence.stat(agent.id)
+    // Current header decoding materializes the released default delegationDepth=0.
+    const header = owned.originalStorage.header
+    const createdHeader = { ...header, delegationDepth: header.delegationDepth ?? 0 }
+    const durableHeader = { ...durable.header, delegationDepth: durable.header.delegationDepth ?? 0 }
+    if (!isOwner() || !durable.isCurrent() || durable.eventCount !== agent.session.seq || metadata === undefined
+      || metadata.formatStatus !== 'current' || metadata.location === undefined
+      || !isDeepStrictEqual(metadata.header, createdHeader) || !isDeepStrictEqual(durableHeader, createdHeader)) return undefined
+    const logOffset = durable.eventCount, surfaceGeneration = agent.session.surface.contentGeneration
+    const hash = (purpose: string, fields: readonly unknown[]) => createHash('sha256')
+      .update('dsh.runtime-entry.session/' + purpose + '/v1\0' + JSON.stringify(fields)).digest('hex')
+    // The header comes from the original create() handle, now independently materialized via flush()+stat().
+    const birthReceiptDigest = hash('birth', ['startup', createdHeader])
+    return Object.freeze({ session: agent.session, birthReceiptDigest, instanceGeneration: owned.generation,
+      sessionAuthorityDigest: hash('ownership', [birthReceiptDigest, owned.generation, metadata.revision, logOffset, surfaceGeneration]),
+      logOffset, surfaceGeneration, prefixLogDigest: durable.prefixLogDigest,
+      isCurrent: () => isOwner() && durable.isCurrent() && agent.session.seq === logOffset
+        && agent.session.surface.contentGeneration === surfaceGeneration,
+    })
+  }
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'agentLoop')
@@ -458,7 +501,7 @@ export class AgentLoop extends Service implements AgentFactory {
     ownerCtx: Context,
     options: AgentInitializationOptions,
   ): Promise<AgentHandle> {
-    const { session, agentOptions, source, data, setup, signal: callerSignal } = options
+    const { session, agentOptions, source, data, originalStorage, setup, signal: callerSignal } = options
     const id = session.id
     const loopCtx = this.runtime.ctx
 
@@ -633,6 +676,15 @@ export class AgentLoop extends Service implements AgentFactory {
           detachAgent = loopCtx.agents.enter(agent)
           await loopCtx.agents.announce(agent, source, abort.signal)
           assertLive()
+          if (source === 'startup' && originalStorage !== undefined
+            && session.header.parentSession === undefined && !session.header.isSeeded && session.header.origin === undefined
+            && (session.header.delegationDepth ?? 0) === 0
+            && session.inheritedEventCount === 0 && originalStorage.inheritedEventCount === 0) {
+            this.runtimeEntrySessions.set(agent, { originalStorage,
+              generation: (++this.runtimeEntryGeneration).toString(),
+              isLive: () => ready && disposing === undefined && !abort.signal.aborted,
+            })
+          }
           ready = true
           callerSignal?.removeEventListener('abort', onCallerAbort)
           return { agent, dispose }
@@ -676,6 +728,7 @@ export class AgentLoop extends Service implements AgentFactory {
     return (await this.initializeAgent(this.ctx, {
       session: preparation.session,
       data,
+      originalStorage: data.originalStorage,
       agentOptions: options,
       source: 'startup',
     })).agent
@@ -739,6 +792,7 @@ export class AgentLoop extends Service implements AgentFactory {
       return await this.initializeAgent(ownerCtx, {
         session: preparation.session,
         data,
+        originalStorage: data.originalStorage,
         agentOptions: options.agentOptions ?? {},
         setup: options.setup,
         signal: options.signal,

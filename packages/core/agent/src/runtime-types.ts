@@ -13,7 +13,58 @@ import type {
 import type { AgentCancelCause, Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
 import type { Agent, InboxTarget, ModelSelection } from './types.ts'
+import type { Branded } from '@deepseek-ai/dsh-brand'
 export type { Agent } from './types.ts'
+
+/** Process-local opaque driver identity; it is never a durable message or an authorization proof. */
+export type OriginalInvocationOccurrenceId = Branded<'OriginalInvocationOccurrenceId'>
+/** Actual driver cut supplied synchronously before any open listener or message materialization. */
+export interface OriginalInvocationEntryDriver {
+  readonly agent: Agent
+  readonly session: Session
+  readonly queueGeneration: string
+  readonly driverReservationId: Branded<'OriginalInvocationDriverReservationId'>
+  readonly signal: AbortSignal
+  /** @returns Whether this exact driver, queue and Session cut still own the operation. */
+  isCurrent(): boolean
+}
+/** Private factory-issued input; callers cannot supply a fact, manifest or completion flag. */
+export interface OriginalInvocationEntryOccurrence {
+  readonly occurrenceId: OriginalInvocationOccurrenceId
+  /** Persist/readback the actual entry or retain an explicit gap before returning.
+   * @param driver - Actual sole driver; no asynchronous or open callback may run inside its commit.
+   */
+  enter(driver: OriginalInvocationEntryDriver): void
+  /** Read original feedback only after enter has returned.
+   * @param signal - The same actual driver cancellation.
+   * @returns Original UserMessage for the unchanged ordinary turn pipeline.
+   */
+  materialize(signal: AbortSignal): Promise<UserMessage>
+}
+/** Private concrete runtime capability, absent on alternate/custom Agent implementations. */
+export interface OriginalInvocationEntryRuntime extends Agent {
+  /** Actual queue/activity serial; empty edits and maintenance also invalidate a pending preparation. */
+  readonly originalInvocationEntryGeneration: string
+  /** Select a sole opaque input and synchronously reserve the actual driver.
+   * @param occurrence - Factory-owned, one-use occurrence.
+   * @returns False without a wake when this Agent or its ordinary queues are busy.
+   */
+  startOriginalInvocationEntry(occurrence: OriginalInvocationEntryOccurrence): boolean
+}
+
+/** Private factory-owned startup witness, never minted from a current header or a caller flag. */
+export interface OriginalInvocationEntrySessionWitness {
+  readonly session: Session
+  readonly birthReceiptDigest: string
+  readonly instanceGeneration: string
+  readonly sessionAuthorityDigest: string
+  readonly logOffset: number
+  /** Original durable logical prefix digest, absent when this backend cannot attest it without a body read. */
+  readonly prefixLogDigest?: string | undefined
+  readonly surfaceGeneration: number
+  /** @returns Whether the original startup handle, backend, Session and exclusive writer remain current. */
+  isCurrent(): boolean
+}
 import type {} from '@deepseek-ai/dsh-system-prompt'
 declare module '@deepseek-ai/dsh-system-prompt' {
   interface AssembleContext {
@@ -69,6 +120,19 @@ export interface Model {
    * @param selection - complete provider, model, and optional explicit effort.
    */
   select(selection: Readonly<ModelSelection>): void
+  /** Read the choice for a future turn, ignoring any active pin.
+   * @returns the selected or fallback route.
+   */
+  selected(): Readonly<ModelSelection> | undefined
+  /** Pin the route for an admitted turn.
+   * @param turn - admitted turn number.
+   * @param selection - captured route.
+   */
+  pinTurn(turn: number, selection: ModelSelection): void
+  /** Release the route pin owned by a completed turn.
+   * @param turn - completed turn number.
+   */
+  releaseTurn(turn: number): void
 }
 
 /** Agent-owned access to pending work; concrete storage belongs to the driver. */
@@ -191,10 +255,10 @@ declare module './types.ts' {
   interface Agent {
     /** Route fallback and output controls; live accessors apply until the Session records a selection or request. */
     readonly options: AgentOptions
-    /** The live session this agent drives; its log is the durable source of truth. */
-    readonly session: Session
     /** Agent-owned access to durable model selection for future steps. */
     readonly model: Model
+    /** The live session this agent drives; its log is the durable source of truth. */
+    readonly session: Session
     /** Agent-owned access to durable pending work. */
     readonly inbox: Inbox
     /** The current lifecycle state, mirrored on every `agent/status` transition. */
@@ -308,6 +372,19 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'agent/status'(this: Scoped<Agent>, payload: { agent: Agent; status: AgentStatus }): void
+    /**
+     * Admit one direct Agent input before its durable inbox splice. A listener
+     * may throw synchronously to refuse it; no inbox event or wake occurs then.
+     * This event does not run for driver-owned runtime context insertion.
+     * Listeners must finish synchronously and derive any state from a local
+     * committed view; asynchronous authorization cannot protect this splice.
+     * @param payload.agent - the agent receiving input.
+     * @param payload.message - the proposed input, including its source.
+     * @param payload.target - the resolved next-turn or next-step queue.
+     * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+     * @mode bail
+     */
+    'agent/pre-inbox'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage; target: InboxTarget }): void
     /**
      * One message entered the live inbox.
      * @param payload.agent - the agent whose inbox changed.

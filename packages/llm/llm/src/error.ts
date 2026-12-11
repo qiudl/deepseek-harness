@@ -56,6 +56,7 @@ export const LLM_FAILURE_CODES = {
   NO_CREDENTIAL_STORE: {},
   NO_DISCOVERY: {},
   PI_AI_ERROR: {},
+  PREPARED_SNAPSHOT_UNSUPPORTED: {},
   QUOTA: { retryChoice: true },
   RATE_LIMIT: { retryChoice: true },
   REGISTRATION_DISPOSED: {},

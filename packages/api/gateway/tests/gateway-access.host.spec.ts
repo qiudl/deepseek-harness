@@ -688,6 +688,37 @@ function eventSource(ctx: Context): (dispatch: TypertRemoteEventDispatch) => voi
   }
 }
 
+describe('Local Session control access', () => {
+  it('allows only an active owner Peer to query or take over local control', async () => {
+    const { ctx } = await setup({ connection: true })
+    const status = vi.fn(() => ({ outcome: 'controlled' }))
+    const takeover = vi.fn(() => ({ outcome: 'controlled' }))
+    ctx.typertGateway.registerBrowserAdmission({
+      invoke() {}, eventResult() {}, localControlStatus: status, localControlTakeover: takeover,
+    })
+    const guest = ctx.connection.createPeer({ principal: GUEST, interactions: 'answer' })
+    const owner = ctx.connection.createPeer({ principal: OWNER, interactions: 'answer' })
+    const passive = ctx.connection.createPeer({ principal: OWNER, interactions: 'none' })
+    const shared = ctx.connection.createSharedFetchHandler('/api')
+    const call = async (peer: PeerScope, method: string, args: Record<string, unknown>) => {
+      const response = await shared.fetch(new Request(`http://host/api/${method}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', rpcId: 'local-control', method, payload: { args } }),
+      }), peer)
+      const result: unknown = await response.json()
+      return result
+    }
+    for (const method of ['session/localControlStatus', 'session/localControlTakeover']) {
+      const args = method.endsWith('Takeover') ? { sessionId: 'session-1', expectedEpoch: 1 } : { sessionId: 'session-1' }
+      expect(await call(guest, method, args)).toMatchObject({ result: { ok: false } })
+      expect(await call(passive, method, args)).toMatchObject({ result: { ok: false } })
+      expect(await call(owner, method, args)).toMatchObject({ result: { ok: true } })
+    }
+    expect(status).toHaveBeenCalledOnce()
+    expect(takeover).toHaveBeenCalledOnce()
+  })
+})
+
 describe('Gateway forwarded events for non-owner Peers', () => {
   it('denies event streams and results for passive owner and guest Peers', async () => {
     const { ctx } = await setup({ connection: true })

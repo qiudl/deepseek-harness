@@ -23,7 +23,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用此包
 
-在具有 Loader 和 `profileContext` 的 profile 应用中挂载此服务。它没有配置字段。
+在具有 Loader 和 `profileContext` 的 profile 应用中挂载此服务。
 
 ```yaml
 - id: config-editor
@@ -35,6 +35,10 @@ kind: "package-reference"
 管理行的调用方还有三个操作。`insert()` 把一行追加到 profile patch 并启动它。`remove()` 删除 profile patch 插入的行，以及该 patch 对这一行的覆盖项；`configuration()` 用 `inserted` 标记这样的行，`remove()` 拒绝其他所有行。`editRow()` 与 `edit()` 一样替换一行的配置，并且接受已停用或启动失败的行：这样的行按原样保存配置，由其插件在下次启动时验证。
 
 `insert()` 或 `editRow()` 写入的行在写入后必须处于激活状态，已停用的行除外。该行启动失败或等待服务时，调用以激活诊断拒绝，文件恢复为之前的内容。
+
+嵌入式 Host 将可选字段 `ownerSettingsPath` 设置为可变迁移代际设置文件的绝对路径。此模式将旧设置节合并到组合后的插件配置上，映射已改名的设置节，并将修改写回同一文件，供重启、旧配置认领和迁移导出读取。文件必须是仅属主可访问、单硬链接、不超过 16 MiB 的普通文件，且 YAML 各节必须是对象。文件缺失或不安全时拒绝启动；编辑器不会重命名源文件。写入保留未安装插件的设置节以及未编辑字段的凭据。应用失败时恢复之前的文件和 Loader 配置。
+
+Host 模式只应用和编辑 volatile Config 字段。已存储的普通字段或未识别字段保留在文档中，但不能重定向 Host 拥有的凭据、存储或配置路径。设置版本包含 owner 覆盖项，因此旧表单不能覆盖另一次修改。
 
 <a id="understand-the-implementation"></a>
 ## 理解实现
@@ -68,7 +72,7 @@ kind: "package-reference"
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- 编辑写入当前 profile patch。Home patch 和命令行 overlay 参与优先级解析，但不作为写入目标。
+- 默认编辑写入当前 profile patch。Home patch 和命令行 overlay 参与优先级解析，但不作为写入目标。设置 `ownerSettingsPath` 后，Host 设置覆盖这些层，且该文件是唯一设置写入目标。
 - 完整配置覆盖保留普通字段，但会在 profile 层固定其当前原始值。
 - 仅可编辑 profile 根 Include 拥有且可唯一定位的条目。
 - `remove()` 只接受 profile patch 的 `insert` 项直接列出的行。位于被插入的 group 内的行，以及由组合包或更高层添加的行，无法移除。移除被插入的 group 时，profile patch 中以其嵌套行为目标、或向该 group 插入行的项会留在文件中，这些项不再生效。

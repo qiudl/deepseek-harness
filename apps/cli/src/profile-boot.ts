@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh/profile-boot
  */
 
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
@@ -38,6 +38,20 @@ import { provideCmdline, type AppReady } from '@deepseek-ai/dsh-cmdline'
 import { createProcessShutdown, type ProcessShutdown } from './process-shutdown.ts'
 
 const NAME = 'dsh'
+
+/** Installation-owned authority profiles accept no user-controlled input. */
+const INSTALLATION_OWNED_PROFILES = new Set(['desktop-host', 'slark-desktop-host'])
+
+/** Reject overlays and forwarded arguments for the trusted Desktop Host profiles. */
+export function assertProfileInvocationPolicy(
+  profile: string,
+  patchFiles: readonly string[],
+  args: readonly string[],
+): void {
+  if (INSTALLATION_OWNED_PROFILES.has(profile) && (patchFiles.length !== 0 || args.length !== 0)) {
+    throw new Error(`dsh: ${profile} profile does not accept user overlays or arguments`)
+  }
+}
 
 /** Launcher-owned readiness signal committed only after boot and host setup succeed. */
 function createAppReady(): { service: AppReady; commit(): void } {
@@ -87,22 +101,15 @@ const PROFILE_ROOT_CONFIG = `# dsh profile root — an empty entry list. The tre
 export const PROFILE_ROOT_FILENAME = 'cordis.yml'
 
 /**
- * Replace the named custom profile with a fresh copy of one shipped template.
- * This copies only the template's bundle list; local state from the
+ * Initialize a missing profile from one shipped template. This copies only
+ * the template's bundle list; local state from the
  * same-named shipped profile is not read, and no inheritance metadata is
- * persisted. The new profile is assembled in a `.<name>.staging-*` directory
- * under the profiles directory and moved into place; only then is any previous
- * target directory, including its dependencies and user patch, deleted. A
- * failed move restores the previous directory; when restoring also fails, it
- * stays in the staging directory. Shipped profile names, compared without
- * case, are reserved. Concurrent replacements leave one complete copy; each
- * one either succeeds or reports the concurrent recreation.
- * @param name - the profile name to create or replace.
+ * persisted. Shipped profile names are reserved, and the target directory is
+ * claimed exclusively so existing or concurrent state is never reused.
+ * @param name - the new profile name.
  * @param fromDefaultProfile - shipped profile template to copy.
  * @param home - Harness home containing the profile directory.
- * @throws when the template is unknown, the target name is shipped, another process recreates the target
- *   between the two renames, or a file-system operation fails; a restore failure is an `AggregateError`
- *   that names the staging path holding the previous profile.
+ * @throws when the template is unknown, the target name is shipped, or the target directory exists.
  */
 export function initializeProfileFromDefault(
   name: string,
@@ -119,7 +126,6 @@ export function initializeProfileFromDefault(
       `${NAME}: unknown default profile ${JSON.stringify(fromDefaultProfile)}; expected one of ${expected}`,
     )
   }
-  // Case-insensitive file systems resolve a case variant such as `Web` to the shipped directory.
   const shipped = Object.keys(PROFILE_TEMPLATES).find(shippedName => shippedName.toLowerCase() === name.toLowerCase())
   if (shipped !== undefined) {
     throw new Error(
@@ -128,53 +134,35 @@ export function initializeProfileFromDefault(
     )
   }
   mkdirSync(dirname(dir), { recursive: true })
-  // The staging directory sits beside the target so both renames stay on one filesystem.
-  const staging = mkdtempSync(join(dirname(dir), `.${name}.staging-`))
-  const previous = join(staging, 'previous')
   try {
-    const fresh = join(staging, 'new', name)
-    initProfile(fresh, template.bundles)
-    let moved = false
-    try {
-      renameSync(dir, previous)
-      moved = true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    try {
-      renameSync(fresh, dir)
-    } catch (error) {
-      // Windows reports EPERM instead of EEXIST or ENOTEMPTY, so the target's state identifies a concurrent winner.
-      if (existsSync(dir)) {
-        // The concurrent replacement supersedes the previous profile.
-        rmSync(previous, { recursive: true, force: true })
-        throw new Error(`${NAME}: profile ${JSON.stringify(name)} was recreated concurrently at ${dir}`, { cause: error })
-      }
-      if (moved) {
-        try {
-          renameSync(previous, dir)
-        } catch (restoreError) {
-          throw new AggregateError(
-            [error, restoreError],
-            `${NAME}: profile replacement failed and ${dir} could not be restored from ${previous}`,
-          )
-        }
-      }
-      throw error
-    }
+    mkdirSync(dir)
   } catch (error) {
-    // A previous profile that could not be restored stays in staging at the reported path.
-    if (!existsSync(previous)) rmSync(staging, { recursive: true, force: true })
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    const manifestPath = join(dir, 'package.json')
+    if (existsSync(manifestPath)) {
+      throw new Error(
+        `${NAME}: profile ${JSON.stringify(name)} already exists at ${manifestPath}; `
+        + 'omit --from-default-profile to use it',
+      )
+    }
+    throw new Error(
+      `${NAME}: profile directory ${dir} already exists; choose an unused profile name`,
+    )
+  }
+  try {
+    initProfile(dir, template.bundles)
+  } catch (error) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `${NAME}: profile initialization failed and ${dir} could not be removed`,
+      )
+    }
     throw error
   }
-  try {
-    rmSync(staging, { recursive: true, force: true })
-  } catch (error) {
-    // The replacement is complete; leftover files only occupy space.
-    process.stderr.write(`${NAME}: replaced profile ${JSON.stringify(name)} but could not remove ${staging}: ${String(error)}\n`)
-  }
 }
-
 /**
  * Load a resolved profile for `name` and (re)write the empty root config. The
  * root is always rewritten: the whole composition is patch layers, and the
@@ -186,7 +174,7 @@ export function initializeProfileFromDefault(
  * the identical base).
  * @param name - the profile name.
  * @param userLayer - `false` skips parsing `cordis.patch.yml` (the default dump).
- * @param fromDefaultProfile - shipped template that replaces the profile before loading it.
+ * @param fromDefaultProfile - shipped template used to initialize an unused profile.
  * @returns the loaded profile.
  * @throws when explicit initialization names an unknown template or a shipped target.
  */
@@ -216,7 +204,7 @@ interface ComposedProfile {
  * then the telemetry switch.
  * @param name - the profile name.
  * @param patchFiles - `--patch` overlay paths, in argv order.
- * @param fromDefaultProfile - shipped template that replaces the named profile.
+ * @param fromDefaultProfile - shipped template used to initialize an unused profile.
  * @param resolvedProfile - application-owned profile and installation.
  * @returns the profile and its patch layers.
  */
@@ -250,7 +238,7 @@ export interface RunProfileOptions {
   profile: string
   /** Loaded application profile; bypasses named profile initialization when supplied. */
   resolvedProfile?: ResolvedProfileRuntime | undefined
-  /** Shipped template that replaces the named profile before boot. */
+  /** Shipped template used to initialize an unused profile before boot. */
   fromDefaultProfile?: string | undefined
   /** `--patch` overlay paths, in argv order. */
   patchFiles: readonly string[]
@@ -279,6 +267,7 @@ export function userAgentProfile(name: string): string {
  * @throws after disposing startup resources; cleanup failures retain the original error.
  */
 export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Context; shutdown: ProcessShutdown }> {
+  assertProfileInvocationPolicy(options.profile, options.patchFiles, options.args)
   // Model providers see which profile sent a request.
   process.env.DSH_USER_AGENT_SUFFIX = `dsh-profile/${userAgentProfile(options.profile)}`
   // Before the first plugin mounts and before anything can issue a request: Node's fetch ignores the

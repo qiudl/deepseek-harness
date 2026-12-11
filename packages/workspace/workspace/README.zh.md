@@ -107,6 +107,16 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 
 `workspace/session-archived` 在归档持久化并发出停止请求后，接纳可选的后续工作。它在注册表的写队列内派发，因此监听器只登记工作并返回；工作本身及其所需的无界 I/O 在之后执行。提供方负责取消、失败报告和释放；准入失败会记录日志，但不撤销归档。`workspace/session-unarchiving` 让提供方在移除归档标记前取消或结束后续工作。注册表不包含 Git 清理策略。
 
+REQ-20261011-0002 在归档前增加 `workspace/session-collaboration` journal 判定。专属或已有 Source 的协同会话在两条普通归档路径写入前均被拒绝：普通归档返回 `WorkspaceCollaborationArchiveUnavailableError`，强制停止归档返回 `WorkspaceCollaborationStopArchiveError`。已认证的 Slark 归档协调器使用下述独立的持久意图路径。
+
+`stageCollaborationArchive` 在云端准备前持久保存与原工作区、会话、环境和账号绑定的重试 token，核验当前归属与本地活动，并拒绝 token 或归属冲突。Registry 随后记录 `prepared`，在同一次持久写入中更新本地归档与 `archived` 阶段；恢复时同样一起更新本地归档与 `restored` 阶段，云端释放成功后才移除 token。旧记录没有阶段时仍按已登记意图读取。存在未完成 token 时，删除所属工作区、移除会话成员关系和普通恢复入口均被拒绝。Workspace 实体写入与 Registry 共用变更队列，成员移除无法与 token 登记竞态。Main 和 Daemon 通过当前 Host 授权及 Slark 云端协调器执行这些状态转移。
+
+私有 Host 控制链路通过 Registry 队列内的 `inspectCollaborationArchiveState` 读取精确的账号绑定阶段；浏览器不能向该链路指定阶段或自行提供 token。只有当前账号授权的 Host 连接会签署读取结果，Slark 协调器在每次云端状态转移前校验它。
+
+`findCollaborationArchiveIntent` 在 Registry 队列内按精确账号、工作区和 Session 读取原 token 与阶段。确认工作区成员关系后才报告无意图；已有意图的账号不匹配会被拒绝。Main 和 Daemon 重启后先调用此读取，再决定是否生成新 token。
+
+REQ-20261020-0010 为原 Session 增加本地群输入栅栏。`installGroupInputFence` 在串行化的归属、存在性、归档、活动检查及持久化写入期间同步关闭准入。相同请求返回已保存的栅栏；冲突的 Session 或群归属会被拒绝。如果存储写入结果无法判定，本进程会保持封闭，直到重启读取持久状态。重启后保留栅栏，Session 不移动也不隐藏。栅栏生效期间，移除 Workspace 或 Session 以及普通归档都会被拒绝；协作归档意图与群栅栏不能并存。本包只提供本地状态：可信 Host 仍须对账待处理 inbox 输入并证明绑定的群版本，Slark 才能把群切到 active。这里没有开放激活或释放入口。
+
 ### 源码地图
 
 | 文件 | 职责 |

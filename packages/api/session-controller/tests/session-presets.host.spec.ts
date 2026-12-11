@@ -18,7 +18,7 @@ import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSessionTestRemote, mountTestPersistence, storeSession } from './test-remote.ts'
+import { createSessionTestController, createSessionTestRemote, testSessionPersistence, mountTestPersistence, storeSession } from './test-remote.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 /** Booted contexts and their temp roots, torn down after each test. */
@@ -192,6 +192,10 @@ async function harness(options: HarnessOptions = {}) {
     defaultModelSelection: () => ({ provider: 'test', model: 'test-model' }),
     cwd,
   })
+  const controller = await createSessionTestController(ctx, {
+    defaultModelSelection: () => ({ provider: 'test', model: 'test-model' }),
+    cwd,
+  })
   const presetOf = (id: SessionId): string | null | undefined => {
     const session = ctx.sessions.get(id)
     return session === undefined ? undefined : preset.stateOf(session)
@@ -202,7 +206,7 @@ async function harness(options: HarnessOptions = {}) {
       .filter(event => event.type === 'agent-preset/selected')
       .map(event => event.data)
   }
-  return { ctx, remote, cwd, selections, resumed, presetOf, selectedEvents }
+  return { ctx, controller, remote, cwd, selections, resumed, presetOf, selectedEvents }
 }
 
 function storedHeader(id: SessionId, cwd: string, extra: Partial<SessionHeader> = {}): SessionHeader {
@@ -241,6 +245,27 @@ describe('session.create Agent preset identity', () => {
     expect(await remote.create({ sessionId: brandString<SessionId>('canonical'), cwd: join(cwd, 'missing') }))
       .toMatchObject({ ok: false, error: { code: 'session/conflict', details: { existingCwd: realpathSync.native(real) } } })
     expect(ctx.agents.list().map(agent => agent.id)).toEqual(['canonical'])
+  })
+
+  it('advertises exact adoption without opening a Session and preserves a started cold identity', async () => {
+    const id = brandString<SessionId>('exact-capability-started')
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-exact-capability-')))
+    tempDirs.push(cwd)
+    const { ctx, controller, remote, resumed } = await harness({
+      stored: new Map([[id, { header: storedHeader(id, cwd), events: completedTurn(0) }]]),
+    })
+    expect(Reflect.get(controller, 'supportsExactAdopt')).toBe(true)
+    expect(Reflect.set(controller, 'supportsExactAdopt', false)).toBe(false)
+    expect(Reflect.get(controller, 'supportsExactAdopt')).toBe(true)
+    expect(resumed).toEqual([])
+    expect(ctx.sessions.get(id)).toBeUndefined()
+    const created = await remote.create({ sessionId: id, cwd, exactAdopt: true })
+    expect(created).toEqual({ ok: true, value: { sessionId: id } })
+    expect(resumed).toEqual([id])
+    expect(ctx.sessions.get(id)?.snapshotEvents()).toEqual([
+      ...completedTurn(0),
+      expect.objectContaining({ type: 'session/end-seed', seq: SessionSeq(2), data: {} }),
+    ])
   })
 
   it('records the requested preset on the Session header', async () => {
@@ -486,6 +511,30 @@ describe('session.create reuse of a live blank Session', () => {
     expect('existingPreset' in response.error.details).toBe(false)
     expect(response.error.message).toBe('the deployment composes no agent preset roster, so session "s7" cannot run preset "standard"')
   })
+
+  it('does not invent a previous preset when exact adoption conflicts with a preset-less Session', async () => {
+    const id = brandString<SessionId>('presetless-stored')
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-preset-stored-')))
+    tempDirs.push(cwd)
+    const { remote } = await harness({ presets: ['standard'],
+      stored: new Map([[id, { header: storedHeader(id, cwd), events: [] }]]) })
+    const response = await remote.create({ sessionId: id, cwd, exactAdopt: true, agentPreset: 'standard' })
+    expect(response).toMatchObject({ ok: false, error: { code: 'agent-preset/conflict',
+      details: { sessionId: id, requestedPreset: 'standard' } } })
+    if (response.ok) throw new Error('expected preset conflict')
+    expect('existingPreset' in response.error.details).toBe(false)
+  })
+
+  it('includes the previous preset when exact adoption names a different one', async () => {
+    const id = brandString<SessionId>('preset-stored')
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-preset-stored-')))
+    tempDirs.push(cwd)
+    const { remote } = await harness({ presets: ['standard', 'other'],
+      stored: new Map([[id, { header: storedHeader(id, cwd, { agentPreset: 'standard' }), events: [] }]]) })
+    const response = await remote.create({ sessionId: id, cwd, exactAdopt: true, agentPreset: 'other' })
+    expect(response).toMatchObject({ ok: false, error: { code: 'agent-preset/conflict',
+      details: { sessionId: id, requestedPreset: 'other', existingPreset: 'standard' } } })
+  })
 })
 
 describe('session.create reuse of a stored blank Session', () => {
@@ -596,12 +645,16 @@ describe('session.create reuse of a stored blank Session', () => {
     const draft = brandString<SessionId>('held-draft')
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-session-preset-stored-')))
     tempDirs.push(cwd)
-    const { ctx, remote } = await harness({
+    const { ctx, controller, remote } = await harness({
       presets: ['standard'],
       stored: new Map([[draft, { header: storedHeader(draft, cwd, { agentPreset: 'standard' }), events: [modelSelection(0)] }]]),
       held: new Set([draft]),
     })
 
+    expect(Reflect.get(controller, 'supportsExactAdopt')).toBe(true)
+    const exact = await remote.create({ sessionId: draft, cwd, exactAdopt: true })
+    expect(exact).toMatchObject({ ok: false, error: { code: 'session/writer-held', details: { sessionId: draft } } })
+    expect(ctx.sessions.get(draft)).toBeUndefined()
     const created = await remote.create({ sessionId: draft, cwd })
 
     if (!created.ok) throw new Error(`create failed: ${created.error.message}`)

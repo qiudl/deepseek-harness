@@ -68,6 +68,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * a compact control rail while collapsed.
      */
     'sidebar': { kind: 'single'; scope: 'root'; owner: SidebarOwnerProps }
+    /** Mobile drawer content supplied by a domain navigation owner. */
+    'shell.navigation': { kind: 'single'; scope: 'root'; owner: { close: () => void } }
+    /** Optional collaboration destination in the generic navigation drawer. */
+    'shell.mobile.collaboration': { kind: 'single'; scope: 'root'; owner: { active: boolean; open: () => void } }
     /**
      * Central panel selected by sidebar entry id. The reserved `conversation`
      * key hosts the Conversation; other keys receive no Session binding.
@@ -140,6 +144,8 @@ export interface SidebarOwnerProps {
    * resize drag or a viewport change; a sidebar that sets its own width eases it on the same curve meanwhile.
    */
   animating: boolean
+  /** Phone Web list category while the sidebar fills the screen. */
+  mobileSection?: 'ordinary' | 'collaboration' | 'chat'
 }
 
 /** Right column owner share: resolved normal geometry and opening eligibility. */
@@ -208,6 +214,8 @@ export function apply(ctx: ClientContext): void {
         'shell.bottom': { kind: 'single', scope: 'root' },
         'shell.overlay': { kind: 'list', scope: 'root' },
         'shell.leading': { kind: 'single', scope: 'root' },
+        'shell.navigation': { kind: 'single', scope: 'root' },
+        'shell.mobile.collaboration': { kind: 'single', scope: 'root' },
       },
       store,
       inject: (): AppFrameInjected => ({ hooks: { foldedLandscape, sidebarOccupied } }),

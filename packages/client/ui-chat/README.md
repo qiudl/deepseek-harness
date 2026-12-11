@@ -210,6 +210,10 @@ Active-Turn highlighting is approximate: `readVisibleTurn` binary-searches the f
 
 -----
 
+Independent history registers validated JSON record identities and positions through `ctx.chatTimeline`. Chat retains ordinary Node, group and pending-input rendering, and renders independent records through `conversation.chat.timeline`; its `recordId: null` occurrence hosts readonly paging and legacy-history notices. A record inside a group exposes that group’s members without changing Session data. Registrations publish late additions and removal; their source subscriptions stop when the Chat view has no readers.
+
+The App-bundled native carrier selects a conversation presentation with speaker avatars and keeps reasoning and tool-process rows in the independent trajectory view. It uses the same Chat nodes and snapshot reducers; ordinary Web and desktop detail preferences retain their existing behavior.
+
 The Chat view detects selection and context-menu gestures on business nodes marked with `data-text-interaction-source`. Both selection endpoints must resolve to the same source container. A selection that ends after its container, with only whitespace text in between, as triple-clicking the last paragraph produces, ends at the container instead. Displayed user content and settled Assistant text or reasoning participate; tools, injected context, streaming or interrupted Assistant text, and Markdown controls do not.
 
 `ctx.uiConversation.interactions` dispatches eligible gestures to plugin registrations and supplies their component to the Chat view. The action surface is absolutely positioned inside the existing Chat column, above the composer seat and its dock. Its wrapper preserves the component's outer stroke and shadow; components own internal scrolling. Scrolling the selection outside that visible region temporarily hides the surface; returning restores it. Chat owns viewport visibility, placement, outside pointer presses, Escape, new selections, source invalidation, and disposal; explicit dismissal preserves browser selection and layout changes do not reopen the surface. [Message quotes](../../session/message-quotes/README.md) owns quotation eligibility and insertion.
@@ -217,6 +221,7 @@ The Chat view detects selection and context-menu gestures on business nodes mark
 Markdown files, links, images, reference chips, and tool-file controls forward explicit right-click targets to [ui-context-menu](../ui-context-menu/README.md). File targets retain their working directory and line; ordinary link clicks retain the configured opening preference.
 
 <a id="model-experience"></a>
+
 ## Model Experience
 
 None, as this package renders logged conversation state in the browser and registers nothing model-facing.

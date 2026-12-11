@@ -157,9 +157,11 @@
     # reports an actionable error when its settings-domain provider is absent.
     - id: ui-settings-account
       name: '@deepseek-ai/dsh-client-ui-settings-account'
+      disabled: !!js "process.env.DSH_SLARK_EMBEDDED === '1'"
 
     - id: ui-account-notifications
       name: '@deepseek-ai/dsh-client-ui-account-notifications'
+      disabled: !!js "process.env.DSH_SLARK_EMBEDDED === '1'"
 
     - id: settings-controller
       name: '@deepseek-ai/dsh-api-settings-controller'
@@ -369,10 +371,11 @@
     - id: ui-sidebar-documentpreview
       name: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
 
-    # Web profiles opt in; Desktop retains sandboxed HTTP(S) Browser tabs.
+    # Slark embeds the web Profile in its signed Desktop carrier.
+    # Other web profiles still opt in; Desktop retains HTTP(S) Browser tabs.
     - id: ui-sidebar-browser
       name: '@deepseek-ai/dsh-client-ui-sidebar-browser'
-      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop' && process.env.DSH_SLARK_EMBEDDED !== '1'"
 
     - id: ui-sidebar-terminal
       name: '@deepseek-ai/dsh-client-ui-sidebar-terminal'
@@ -498,6 +501,10 @@
 
     - id: ui-reference
       name: '@deepseek-ai/dsh-client-ui-reference'
+
+    # REQ-20260929-0006: the live Desktop directory hides candidates until admission is ready.
+    - id: ui-slark-agent
+      name: '@deepseek-ai/dsh-client-ui-slark-agent'
 
     # Display masking for recognized credentials in sent user text; remove
     # this entry to draw credentials as written.

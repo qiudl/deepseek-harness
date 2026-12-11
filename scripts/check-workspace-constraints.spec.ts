@@ -694,6 +694,16 @@ it('requires the standalone shortcut protocol and rejects unrelated runtime file
   }
 })
 
+it('publishes the pinned desktop host-action contract with the Session controller', () => {
+  expect(expectedDshPackageFiles({
+    name: '@deepseek-ai/dsh-api-session-controller',
+  })).toEqual([
+    'lib/index.js',
+    'protocol/dsh-host-actions-v1.schema.json',
+    'lib/types/**/*.d.ts',
+  ])
+})
+
 it('requires the OAR license while rejecting unrelated payload files', () => {
   const dir = 'packages/experimental/subagent-oar'
   const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']

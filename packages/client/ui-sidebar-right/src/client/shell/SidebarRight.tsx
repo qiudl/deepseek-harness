@@ -316,6 +316,10 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
 function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement | null> }): ReactNode {
   const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, panelRef } = panel
   const { expanded } = surface.layout
+  const activeNode = surface.layout.nodes[surface.layout.activePaneId]
+  const activeTab = activeNode?.kind === 'pane' && activeNode.activeTabId !== undefined
+    ? surface.layout.tabs[activeNode.activeTabId] : undefined
+  const collaborationSheet = activeTab?.kind === 'slark-collaboration'
   const types = panel.useTabTypes(value => value)
   const flash = panel.useFlash(value => value)
   // Each request plays at most once, and only on screen: the request current
@@ -354,6 +358,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
       style={{ '--dsh-sidebar-right-panel-width': fullscreen ? 'calc(100vw + 1px)' : `${width}px` } as CSSProperties}
       data-sidebar-right-session={sessionId}
       data-sidebar-right-panel={fullscreen ? 'fullscreen' : 'push'}
+      data-sidebar-right-collaboration={collaborationSheet || undefined}
       data-sidebar-right-open={expanded || undefined}
       data-sidebar-right-opening={opening || undefined}
       onTransitionEnd={opening ? () => { setOpening(false) } : undefined}

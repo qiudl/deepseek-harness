@@ -149,6 +149,7 @@ export function SidebarRoot({
   width,
   drawer,
   animating,
+  mobileSection,
   startSession,
   toggleSidebar,
   selectPanel,
@@ -160,11 +161,15 @@ export function SidebarRoot({
   useEntryActions,
   useShortcuts,
   usePanelInfo,
+  useCollaborationAvailable,
   t,
   renderSlot,
   renderFactorySlot,
 }: SidebarRootComponentProps) {
   const panels = usePanels(snapshot => snapshot)
+  const collaborationAvailable = useCollaborationAvailable(value => value)
+  const [browser, setBrowser] = useState<'ordinary' | 'collaboration'>('ordinary')
+  const activeBrowser = mobileSection && mobileSection !== 'chat' ? mobileSection : browser
   const unpinned = useEntryPins(ids => ids)
   const activePanelId = usePanelInfo(info => info.activePanelId)
   const hasEntryActions = useEntryActions(registered => registered)
@@ -424,10 +429,22 @@ export function SidebarRoot({
             </nav>
           )}
           <div className={css.regionArea}>
-            {renderSlot('sidebar.workspaces', {
+            {wide && collaborationAvailable && !mobileSection && <div className={css.conversationTabs} role="tablist" aria-label={t('conversations.label')}>
+              <button type="button" role="tab" aria-selected={activeBrowser === 'ordinary'}
+                className={clsx(css.conversationTab, activeBrowser === 'ordinary' && css.conversationTabActive)}
+                onClick={() => { setBrowser('ordinary') }}>{t('conversations.ordinary')}</button>
+              <button type="button" role="tab" aria-selected={activeBrowser === 'collaboration'}
+                className={clsx(css.conversationTab, activeBrowser === 'collaboration' && css.conversationTabActive)}
+                onClick={() => { setBrowser('collaboration') }}>{t('conversations.collaboration')}
+                {renderSlot('sidebar.collaboration.badge', {})}</button>
+            </div>}
+            {(activeBrowser === 'ordinary' || !wide || !collaborationAvailable) && renderSlot('sidebar.workspaces', {
               wide,
               expandSidebar: () => { if (collapsed) toggleSidebar() },
             }, { hookContext: sectionHookContext })}
+            {activeBrowser === 'collaboration' && wide && collaborationAvailable && renderSlot('sidebar.collaboration', {
+              wide, expandSidebar: () => { if (collapsed) toggleSidebar() },
+            })}
           </div>
         </div>
         <span className={css.scrollFade} aria-hidden="true" />

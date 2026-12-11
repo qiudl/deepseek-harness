@@ -44,6 +44,7 @@ const CALL = { request: {} }
 const GLOBAL_ACTIONS = [
   'commands/list', 'llm/listConfigurableProviders', 'llm/listProviders', 'desktopFiles/canOpen',
   'session/control', 'session/list', 'models/catalog', 'pluginEvents/follow',
+  'session/canOpenWorkspacePath', 'session/modelCatalog',
   'productAnalytics/enabled', 'productAnalytics/report', 'productAnalytics/watchPolicy',
   'speech/cancelPreparation', 'speech/catalog', 'speech/follow', 'speech/prepare', 'speech/transcribe',
   'workspace/follow',

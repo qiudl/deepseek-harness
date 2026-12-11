@@ -25,8 +25,8 @@ async function fakeAgent(ctx: Context, rawId: string): Promise<Agent> {
   const id = brandString<SessionId>(rawId)
   const session = await createUnpublishedSession(ctx, { id })
   const agent: Agent = {
-    id, options: {}, session, model: unsupportedModel(),
-    inbox: createInboxStub(),
+    get model(): Agent['model'] { throw new Error('model selection is not used by this fixture') },
+    id, options: {}, session, inbox: createInboxStub(),
     status: 'idle',
     ctx: scope.ctx,
     send: () => {},

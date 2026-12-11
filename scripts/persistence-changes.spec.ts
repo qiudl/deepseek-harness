@@ -91,11 +91,11 @@ function inventory(eventShape: Shape = { value: 'string' }, version = 3): Persis
 }
 
 function entry(
-  id: string, schema: PersistenceSchemaInventory, previous: string | null,
+  id: string, schema: PersistenceSchemaInventory, previous: string | readonly string[] | null,
   baseline = false, decision: 'same-version' | 'version-bump' = 'same-version',
 ): PersistenceHistoryEntry {
   return {
-    record: { schemaVersion: 1, id, baseline, changes: schema.roots.map(root => ({
+    record: { schemaVersion: Array.isArray(previous) ? 2 : 1, id, baseline, changes: schema.roots.map(root => ({
       root: root.key, previous, after: root.digest, decision,
     })) },
     snapshot: schema,
@@ -615,6 +615,60 @@ describe('persistence history verification', () => {
     expect(() => validatePersistenceHistory([base, base])).toThrow('exactly one baseline')
     const cycle = entry('2026-09-11-cycle', { ...next.snapshot, roots: [typeRoot('event:cycle/event', {})] }, '2026-09-11-cycle')
     expect(() => validatePersistenceHistory([base, cycle])).toThrow('cycle')
+  })
+
+  it('accepts only explicitly converged compatible branches without rewriting their records', () => {
+    const base = entry(BASE_ID, inventory(), null, true)
+    const leftId = '2026-09-11-left', rightId = '2026-09-11-right', joinId = '2026-09-11-join'
+    const left = entry(leftId, onlyEvent(inventory({ value: 'string', 'left?': 'string' })), BASE_ID)
+    const right = entry(rightId, onlyEvent(inventory({ value: 'string', 'right?': 'string' })), BASE_ID)
+    const joined = entry(joinId, onlyEvent(inventory({ value: 'string', 'left?': 'string', 'right?': 'string' })), [leftId, rightId])
+    expect(() => validatePersistenceHistory([base, left, right])).toThrow('forked')
+    const history = validatePersistenceHistory([base, left, right, joined])
+    expect(history.tips.get('event:example/value')?.id).toBe(joinId)
+    expect(left.record.changes[0]?.previous).toBe(BASE_ID)
+    expect(right.record.changes[0]?.previous).toBe(BASE_ID)
+    const invalid = entry(joinId, onlyEvent(inventory({ value: 'number', 'left?': 'string', 'right?': 'string' })), [leftId, rightId])
+    expect(() => validatePersistenceHistory([base, left, right, invalid])).toThrow('requires compatibility review')
+    const legacyJoin = { ...joined, record: { ...joined.record, schemaVersion: 1 as const } }
+    expect(() => validatePersistenceHistory([base, left, right, legacyJoin])).toThrow('require schema version 2')
+    expect(() => validatePersistenceHistory([base, left, right, entry(joinId, joined.snapshot, [leftId, leftId])])).toThrow('invalid merge predecessors')
+    expect(() => validatePersistenceHistory([base, left, right, entry(joinId, joined.snapshot, [leftId, '2026-09-11-missing'])])).toThrow('missing predecessor')
+    expect(() => validatePersistenceHistory([base, left, right, entry(joinId, joined.snapshot, [leftId, rightId], false, 'version-bump')])).toThrow('same-version')
+    expect(() => validatePersistenceHistory([base, left, entry(joinId, joined.snapshot, [BASE_ID, leftId])])).toThrow('distinct branches')
+    const third = entry('2026-09-11-third', onlyEvent(inventory({ value: 'string', 'third?': 'string' })), BASE_ID)
+    expect(() => validatePersistenceHistory([base, left, right, third, joined])).toThrow('forked')
+    const withoutEvent = { ...base, record: { ...base.record, changes: base.record.changes.filter(change => change.root !== 'event:example/value') }, snapshot: { ...base.snapshot, roots: base.snapshot.roots.filter(root => root.key !== 'event:example/value') } }
+    const first = entry(leftId, left.snapshot, null)
+    const second = entry(rightId, right.snapshot, null)
+    expect(() => validatePersistenceHistory([withoutEvent, first, second, joined])).toThrow('common ancestor')
+  })
+
+  it('retains both merge parents in a finalized checkpoint and rejects a missing parent', () => {
+    const root = fixture()
+    const leftId = '2026-09-11-left', rightId = '2026-09-11-right', joinId = '2026-09-11-join'
+    const base = entry(BASE_ID, inventory({ value: 'string' }, 4), null, true)
+    const left = entry(leftId, onlyEvent(inventory({ value: 'string', 'left?': 'string' }, 4)), BASE_ID)
+    const right = entry(rightId, onlyEvent(inventory({ value: 'string', 'right?': 'string' }, 4)), BASE_ID)
+    const current = inventory({ value: 'string', 'left?': 'string', 'right?': 'string' }, 4)
+    const joined = entry(joinId, onlyEvent(current), [leftId, rightId])
+    const history = validatePersistenceHistory([base, left, right, joined])
+    const checkpoint = createPersistenceFinalizationCheckpoint(history, current)
+    mkdirSync(join(root, 'docs/persistence-changes/finalized'))
+    const path = join(root, 'docs/persistence-changes/finalized/v4.json')
+    writeFileSync(path, JSON.stringify(checkpoint))
+    for (const suffix of ['.md', '.zh.md']) {
+      writeFileSync(join(root, `docs/session-format-status${suffix}`), '```yaml session-format-finalization\nlatestFinalizedVersion: 4\n```\n')
+    }
+    expect(loadPersistenceFinalization(root, history)?.acceptedRecords.has(joinId)).toBe(true)
+    const withoutJoin = { ...checkpoint,
+      acceptedRecords: Object.fromEntries(Object.entries(checkpoint.acceptedRecords).filter(([id]) => id !== joinId)) }
+    writeFileSync(path, JSON.stringify(withoutJoin))
+    expect(() => loadPersistenceFinalization(root, history)).toThrow('unresolved branches')
+    const modified = { ...checkpoint,
+      acceptedRecords: Object.fromEntries(Object.entries(checkpoint.acceptedRecords).filter(([id]) => id !== rightId)) }
+    writeFileSync(path, JSON.stringify(modified))
+    expect(() => loadPersistenceFinalization(root, history)).toThrow(`accepted history omits predecessor ${rightId}`)
   })
 
   it('binds version-bump decisions to the same record header version transition', () => {

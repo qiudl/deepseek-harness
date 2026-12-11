@@ -1116,6 +1116,7 @@ function ImagePromptPill({ first, images, loadImage, t }: ImagePromptPillProps):
     <Fragment>
       <HoverCard
         inline
+        disabled={lightbox !== null}
         openDelayMs={IMAGE_PREVIEW_DELAY_MS}
         anchor={(
           <button
@@ -1146,7 +1147,10 @@ function ImagePromptPill({ first, images, loadImage, t }: ImagePromptPillProps):
           <ImageLightbox
             src={lightbox.src}
             alt={lightbox.alt}
-            labels={{ dialog: t('imagePreview.dialog'), close: t('imagePreview.close') }}
+            labels={{ dialog: t('imagePreview.dialog'), close: t('imagePreview.close'),
+              zoomOut: t('imagePreview.zoomOut'), zoomIn: t('imagePreview.zoomIn'), resetZoom: t('imagePreview.resetZoom'),
+              save: t('imagePreview.save'), saving: t('imagePreview.saving'), saved: t('imagePreview.saved'),
+              saveFailed: t('imagePreview.saveFailed'), cancelSave: t('imagePreview.cancelSave') }}
             onClose={closeLightbox}
           />
         </span>

@@ -114,6 +114,9 @@ export function ChatView({
     labels: {
       open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
       dialog: t('image.dialog'), close: t('image.close'),
+      zoomOut: t('image.zoomOut'), zoomIn: t('image.zoomIn'), resetZoom: t('image.resetZoom'),
+      save: t('image.save'), saving: t('image.saving'), saved: t('image.saved'),
+      saveFailed: t('image.saveFailed'), cancelSave: t('image.cancelSave'),
     },
   }), [directory, t, fileDrag, sessionId])
   const codeLabels = useMemo(() => markdownLabels(t).code, [t])

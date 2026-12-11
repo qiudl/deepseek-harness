@@ -17,6 +17,23 @@ const commandAttachments = {
   unsupportedNotice: (token: string) => `${token.trim()} attachments-unsupported`,
 }
 
+function inputTriggerFixture(overrides: Partial<InputTriggerController>): InputTriggerController {
+  return {
+    launcher: { getSnapshot: () => null, subscribe: () => () => {} },
+    lexicon: { getSnapshot: () => new Map(), subscribe: () => () => {} },
+    track: vi.fn(),
+    arbitrate: () => 'pass',
+    onSpace: () => false,
+    serializeReference: () => Promise.reject(new Error('unexpected reference serialization')),
+    adjudicatesPlainText: () => false,
+    adjudicate: async () => undefined,
+    resolveClaim: async () => undefined,
+    openReference: () => false,
+    toggleSource: () => {},
+    ...overrides,
+  }
+}
+
 function chip(shell: SessionInputShell): void {
   shell.setDraft('@res')
   const accepted = shell.insertReference({
@@ -81,11 +98,13 @@ describe('reference submission', () => {
     ) => Promise<SubmitOutcome>>()
       .mockResolvedValueOnce({ kind: 'error', text: 'snapshot unavailable' })
       .mockResolvedValueOnce({ kind: 'success' })
-    const inputTriggers = {
+    const inputTriggers = inputTriggerFixture({
+      adjudicatesPlainText: () => false,
+      adjudicate: async () => undefined,
       serializeReference,
       track: vi.fn(),
       lexicon: { getSnapshot: () => new Map(), subscribe: () => () => {} },
-    } as unknown as InputTriggerController
+    })
     const shell = new SessionInputShell({
       actx: {} as Context,
       inputTriggers: () => inputTriggers,
@@ -99,10 +118,10 @@ describe('reference submission', () => {
     })
 
     shell.submit('queue')
-    // The composer keeps the sent draft, read-only, until the Host answers.
-    expect(shell.snapshot).toMatchObject({ phase: 'sending', draft: `${mention} ` })
+    // An @ source may claim the line; an ordinary reference settles to the sink.
     await vi.waitFor(() => {
-      expect(shell.snapshot.phase).toBe('plain')
+      expect(sink).toHaveBeenCalledTimes(1)
+      expect(shell.snapshot.draft).toBe(`${mention} `)
     })
     expect(sink).toHaveBeenNthCalledWith(1, mention, [], 'queue', expect.any(AbortSignal), expect.any(Function))
     expect(shell.snapshot).toMatchObject({
@@ -115,7 +134,6 @@ describe('reference submission', () => {
     })
 
     shell.submit('queue')
-    expect(shell.snapshot).toMatchObject({ phase: 'sending', draft: `${mention} ` })
     await vi.waitFor(() => {
       expect(shell.snapshot.draft).toBe('')
     })
@@ -126,11 +144,13 @@ describe('reference submission', () => {
 
   it('blocks submission and retains the chip when its owner cannot serialize it', async () => {
     const sink = vi.fn()
-    const inputTriggers = {
+    const inputTriggers = inputTriggerFixture({
+      adjudicatesPlainText: () => false,
+      adjudicate: async () => undefined,
       serializeReference: () => Promise.reject(new Error('reference codec unavailable')),
       track: vi.fn(),
       lexicon: { getSnapshot: () => new Map(), subscribe: () => () => {} },
-    } as unknown as InputTriggerController
+    })
     const shell = new SessionInputShell({
       actx: {} as Context,
       inputTriggers: () => inputTriggers,
@@ -139,9 +159,10 @@ describe('reference submission', () => {
     })
     chip(shell)
     shell.submit()
-    // The serializer rejection settles the send as failed; the draft never left.
+    // A serializer failure restores the detached draft and its reference.
     await vi.waitFor(() => {
-      expect(shell.snapshot.phase).toBe('plain')
+      expect(shell.notices.getSnapshot()).toMatchObject({ level: 'error' })
+      expect(shell.snapshot.draft).toBe(`${mention} `)
     })
     expect(shell.snapshot.draft).toBe(`${mention} `)
     expect(sink).not.toHaveBeenCalled()
@@ -276,7 +297,7 @@ describe('submit transaction hardening', () => {
     const lexicon = { getSnapshot: () => new Map(), subscribe: () => () => {} }
     const shell = new SessionInputShell({
       actx: {} as Context,
-      inputTriggers: () => ({ track, lexicon } as unknown as InputTriggerController),
+      inputTriggers: () => inputTriggerFixture({ track, lexicon, adjudicatesPlainText: () => false }),
       defaultSink: vi.fn(),
       commandAttachments,
     })
@@ -335,6 +356,7 @@ it.each(['handled', 'claim', 'message'] as const)('counts only a message after a
     lexicon: { getSnapshot: () => new Map(), subscribe: () => () => {} },
     track: () => {}, arbitrate: () => 'pass', onSpace: () => false,
     serializeReference: async () => '', openReference: () => false, toggleSource: () => {},
+    adjudicatesPlainText: () => false,
     adjudicate: () => pending.promise,
     resolveClaim: () => Promise.resolve(undefined),
   }
@@ -373,6 +395,7 @@ it('retains occurrence time and Session facts across arbitration and failed send
       lexicon: { getSnapshot: () => new Map(), subscribe: () => () => {} },
       track: () => {}, arbitrate: () => 'pass', onSpace: () => false,
       serializeReference: async () => '', openReference: () => false, toggleSource: () => {},
+      adjudicatesPlainText: () => false,
       adjudicate: () => pending.promise,
       resolveClaim: () => Promise.resolve(undefined),
     }),

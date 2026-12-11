@@ -2,7 +2,7 @@
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { AnonymousEntries, NamedEntries, ScopedLayers, scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
+import { AnonymousEntries, NamedEntries, ScopedLayers, scopeOf, scopeChainOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRegistryUnavailableError } from './registry.ts'
@@ -484,6 +484,14 @@ export class ToolsService extends Service implements ToolRegistry {
     return record.registry
   }
 
+  /** Read the effective tool registry identity without registering or invoking it.
+   * @param scope - Agent or preset scope; omission reads the deployment selection.
+   * @returns The selected instance as a readonly interface; missing or unloaded selections throw without fallback.
+   */
+  inspectRegistry(scope?: ScopeKey): Readonly<Pick<ToolRegistry, 'get' | 'getAll'>> {
+    return this.selectRoot(scope)
+  }
+
   /**
    * The registry that answers a scope's lookups: the nearest environment
    * registry, which reads the scope's root, else the root itself.
@@ -572,7 +580,10 @@ export class ToolsService extends Service implements ToolRegistry {
         return new ToolNotFoundError(exec.name, [...new Set(callable.map(entry => entry.name))])
       },
     })
-    return executeToolBatch(input, pipeline)
+    let signal = input.signal
+    const restrict = (restriction: AbortSignal): void => { signal = AbortSignal.any([signal, restriction]) }
+    return this.ctx.waterfall(scopeTarget(this, input.agent), 'tools/batch', input, restrict,
+      () => executeToolBatch(signal === input.signal ? input : { ...input, signal }, pipeline))
   }
 
   /**

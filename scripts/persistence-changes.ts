@@ -32,14 +32,18 @@ export type PersistenceDecision = 'same-version' | 'version-bump'
 /** One root's successor; null after values preserve a deletion in its history. */
 export interface PersistenceChange {
   readonly root: string
-  readonly previous: string | null
+  readonly previous: string | readonly string[] | null
   readonly after: string | null
   readonly decision: PersistenceDecision
 }
 
+function predecessorIds(previous: PersistenceChange['previous']): readonly (string | null)[] {
+  return typeof previous === 'string' || previous === null ? [previous] : previous
+}
+
 /** A document's machine record, independent of its translated prose. */
 export interface PersistenceChangeRecord {
-  readonly schemaVersion: 1
+  readonly schemaVersion: 1 | 2
   readonly id: string
   readonly baseline: boolean
   readonly changes: readonly PersistenceChange[]
@@ -547,7 +551,7 @@ function parseDocument(source: string, filename: string, allowIncomplete = false
   if (openings.length !== 1 || block === null) throw new Error(`${filename}: expected exactly one persistence-change block`)
   const input = record(load(block[1] as string, { schema: JSON_SCHEMA }), filename)
   keys(input, ['schemaVersion', 'id', 'baseline', 'changes'], filename)
-  if (input.schemaVersion !== 1) throw new Error(`${filename}: unsupported acknowledgement schema version`)
+  if (input.schemaVersion !== 1 && input.schemaVersion !== 2) throw new Error(`${filename}: unsupported acknowledgement schema version`)
   const id = identifier(input.id, filename)
   if (basename(filename) !== `${id}.md`) throw new Error(`${filename}: record id does not match filename`)
   bool(input.baseline, filename)
@@ -558,11 +562,17 @@ function parseDocument(source: string, filename: string, allowIncomplete = false
     const root = textValue(change.root, 'changed root')
     if (roots.has(root)) throw new Error(`${filename}: duplicate change for ${root}`)
     roots.add(root)
-    if (change.previous !== null) identifier(change.previous, 'previous record')
+    if (Array.isArray(change.previous)) {
+      if (input.schemaVersion !== 2) throw new Error(`${filename}: merge predecessors require schema version 2`)
+      const parents = change.previous.map(value => identifier(value, 'previous record'))
+      if (parents.length < 2 || new Set(parents).size !== parents.length) throw new Error(`${filename}: merge predecessors must be distinct`)
+      if (change.decision !== 'same-version') throw new Error(`${filename}: merge predecessors require same-version`)
+    } else if (change.previous !== null) identifier(change.previous, 'previous record')
     if (change.after !== null) digest(change.after, 'after digest')
     if (change.decision !== 'same-version' && change.decision !== 'version-bump') throw new Error(`${filename}: invalid compatibility decision`)
   }
   if (roots.size === 0) throw new Error(`${filename}: changes must not be empty`)
+  if (input.schemaVersion === 2 && (input.baseline === true || !array(input.changes, `${filename} changes`).some(value => Array.isArray(record(value, filename).previous)))) throw new Error(`${filename}: schema version 2 requires merge predecessors`)
   if (!allowIncomplete && (source.includes(EXPLANATION_PLACEHOLDER) || source.includes(EVIDENCE_PLACEHOLDER))) throw new Error(`${filename}: complete compatibility and verification prose`)
   return input as unknown as PersistenceChangeRecord
 }
@@ -586,6 +596,8 @@ export function validatePersistenceHistory(entries: readonly PersistenceHistoryE
   const records = new Map<string, PersistenceHistoryEntry>()
   for (const entry of entries) {
     if (records.has(entry.record.id)) throw new Error(`duplicate persistence record ${entry.record.id}`)
+    if (entry.record.schemaVersion === 1 && entry.record.changes.some(change => Array.isArray(change.previous))) throw new Error(`${entry.record.id}: merge predecessors require schema version 2`)
+    if (entry.record.schemaVersion === 2 && (entry.record.baseline || !entry.record.changes.some(change => Array.isArray(change.previous)))) throw new Error(`${entry.record.id}: schema version 2 requires merge predecessors`)
     records.set(entry.record.id, entry)
     const expected = entry.record.changes.filter(change => change.after !== null).map(change => change.root).sort()
     if (JSON.stringify(expected) !== JSON.stringify(entry.snapshot.roots.map(root => root.key).sort())) throw new Error(`${entry.record.id}: snapshot roots do not match acknowledged after schemas`)
@@ -596,14 +608,22 @@ export function validatePersistenceHistory(entries: readonly PersistenceHistoryE
     }
   }
   const states = new Map<string, 'visiting' | 'visited'>()
-  const successors = new Map<string, string>()
+  const successors = new Map<string, string[]>()
   const nodes = new Map<string, { entry: PersistenceHistoryEntry; change: PersistenceChange }>()
   const tips = new Map<string, Tip>()
   const nodeKey = (id: string | null, root: string): string => JSON.stringify([id, root])
   for (const entry of entries) for (const change of entry.record.changes) {
-    const parentKey = nodeKey(change.previous, change.root)
-    if (successors.has(parentKey)) throw new Error(`forked persistence history for ${change.root}: ${successors.get(parentKey)} and ${entry.record.id}`)
-    successors.set(parentKey, entry.record.id)
+    const parents = predecessorIds(change.previous)
+    if ((Array.isArray(change.previous) && parents.length < 2) || new Set(parents).size !== parents.length) throw new Error(`${entry.record.id}: invalid merge predecessors`)
+    if (parents.length > 1 && (entry.record.baseline || change.decision !== 'same-version' || parents.some(parent => parent === null))) {
+      throw new Error(`${entry.record.id}: merge predecessors require a same-version non-baseline record`)
+    }
+    for (const parent of parents) {
+      const key = nodeKey(parent, change.root)
+      const children = successors.get(key) ?? []
+      children.push(entry.record.id)
+      successors.set(key, children)
+    }
     nodes.set(nodeKey(entry.record.id, change.root), { entry, change })
   }
   function visit(id: string, root: string): PersistenceRoot | null {
@@ -614,30 +634,59 @@ export function validatePersistenceHistory(entries: readonly PersistenceHistoryE
     const after = found.entry.snapshot.roots.find(item => item.key === root) ?? null
     if (states.get(key) === 'visited') return after
     states.set(key, 'visiting')
-    const before = found.change.previous === null ? null : visit(found.change.previous, root)
-    if (!found.entry.record.baseline) {
-      const differences = classifyPersistenceChange(before, after)
-      if (differences.length === 0) throw new Error(`${id}: unchanged acknowledgement for ${root}`)
-      if (root === 'SessionHeader' && headerVersion(before) !== headerVersion(after) && found.change.decision !== 'version-bump') {
-        throw new PersistenceChangeFailure(`${id}: SessionHeader.version changes require an increasing version-bump transition`,
-          'version-transition-required', differences.map(change => ({ root, ...change })), [rootTransition(before, after)])
-      }
-      if (found.change.decision === 'version-bump') {
-        const header = found.entry.record.changes.find(change => change.root === 'SessionHeader')
-        const oldHeader = header?.previous === null || header === undefined ? null : visit(header.previous, 'SessionHeader')
-        const from = headerVersion(oldHeader)
-        const to = headerVersion(found.entry.snapshot.roots.find(item => item.key === 'SessionHeader') ?? null)
-        if (from === undefined || to === undefined || to <= from) {
-          throw new PersistenceChangeFailure(`${id}: version-bump requires this record's own increasing SessionHeader.version transition`,
+    const parents = predecessorIds(found.change.previous)
+    for (const parent of parents) {
+      const before = parent === null ? null : visit(parent, root)
+      if (!found.entry.record.baseline) {
+        const differences = classifyPersistenceChange(before, after)
+        if (differences.length === 0) throw new Error(`${id}: unchanged acknowledgement for ${root}`)
+        if (parents.length > 1 && differences.some(change => change.requiresCompatibilityReview)) {
+          throw new Error(`${id}: merge transition for ${root} requires compatibility review`)
+        }
+        if (root === 'SessionHeader' && headerVersion(before) !== headerVersion(after) && found.change.decision !== 'version-bump') {
+          throw new PersistenceChangeFailure(`${id}: SessionHeader.version changes require an increasing version-bump transition`,
             'version-transition-required', differences.map(change => ({ root, ...change })), [rootTransition(before, after)])
+        }
+        if (found.change.decision === 'version-bump') {
+          const header = found.entry.record.changes.find(change => change.root === 'SessionHeader')
+          const previous = header?.previous
+          if (previous !== null && previous !== undefined && typeof previous !== 'string') throw new Error(`${id}: version-bump cannot merge predecessors`)
+          const oldHeader = typeof previous === 'string' ? visit(previous, 'SessionHeader') : null
+          const from = headerVersion(oldHeader)
+          const to = headerVersion(found.entry.snapshot.roots.find(item => item.key === 'SessionHeader') ?? null)
+          if (from === undefined || to === undefined || to <= from) {
+            throw new PersistenceChangeFailure(`${id}: version-bump requires this record's own increasing SessionHeader.version transition`,
+              'version-transition-required', differences.map(change => ({ root, ...change })), [rootTransition(before, after)])
+          }
         }
       }
     }
     states.set(key, 'visited')
-    if (!successors.has(key)) tips.set(root, { id, root: after })
+    if (!successors.has(key)) {
+      if (tips.has(root)) throw new Error(`forked persistence history for ${root}: multiple unresolved tips`)
+      tips.set(root, { id, root: after })
+    }
     return after
   }
   for (const entry of entries) for (const change of entry.record.changes) visit(entry.record.id, change.root)
+  function ancestors(id: string, root: string, result = new Set<string>()): Set<string> {
+    if (result.has(id)) return result
+    result.add(id)
+    const previous = nodes.get(nodeKey(id, root))?.change.previous
+    const parents = previous === undefined ? [] : predecessorIds(previous)
+    for (const parent of parents) if (typeof parent === 'string') ancestors(parent, root, result)
+    return result
+  }
+  for (const entry of entries) for (const change of entry.record.changes) {
+    if (!Array.isArray(change.previous)) continue
+    const ids = predecessorIds(change.previous).filter((parent): parent is string => parent !== null)
+    const parents = ids.map(parent => ancestors(parent, change.root))
+    const first = parents[0]
+    const common = first !== undefined && [...first].some(id => parents.every(parent => parent.has(id)))
+    const redundant = ids.some((parent, index) =>
+      parents.some((other, otherIndex) => otherIndex !== index && other.has(parent)))
+    if (!common || redundant) throw new Error(`${entry.record.id}: merge predecessors must be distinct branches with a common ancestor`)
+  }
   const baseline = entries.find(entry => entry.record.baseline) as PersistenceHistoryEntry
   if (!baseline.snapshot.roots.some(root => root.key === 'SessionHeader')
     || !baseline.snapshot.roots.some(root => root.key === 'SessionEventEnvelope')
@@ -745,7 +794,7 @@ function reportedDifferences(history: PersistenceHistory, current: PersistenceSc
 }
 
 function machineBlock(change: PersistenceChangeRecord): string {
-  return ['```yaml persistence-change', 'schemaVersion: 1', `id: ${change.id}`, `baseline: ${String(change.baseline)}`, 'changes:',
+  return ['```yaml persistence-change', `schemaVersion: ${String(change.schemaVersion)}`, `id: ${change.id}`, `baseline: ${String(change.baseline)}`, 'changes:',
     ...change.changes.flatMap(item => [`  - root: ${JSON.stringify(item.root)}`, `    previous: ${item.previous === null ? 'null' : JSON.stringify(item.previous)}`, `    after: ${item.after === null ? 'null' : JSON.stringify(item.after)}`, `    decision: ${item.decision}`]), '```'].join('\n')
 }
 
@@ -843,7 +892,8 @@ function executeCommand(
   const existing = update ? entries.find(entry => entry.record.id === id) : undefined
   if (update && existing === undefined) throw new Error(`${id}: cannot update a missing acknowledgement`)
   if (existing?.record.baseline === true) throw new Error('cannot update the persistence baseline')
-  if (existing !== undefined && entries.some(entry => entry.record.changes.some(change => change.previous === id))) {
+  if (existing !== undefined && entries.some(entry => entry.record.changes.some(change =>
+    predecessorIds(change.previous).includes(id)))) {
     throw new Error(`${id}: cannot update an acknowledgement with successors`)
   }
   const prior = entries.filter(entry => entry !== existing)

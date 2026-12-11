@@ -85,6 +85,36 @@ export interface ModelSelection {
   readonly reasoningEffort?: string
 }
 
+/** Host-inspected workspace ownership and next model choice; not an authorization token. */
+export interface WorkspaceModelSelection {
+  readonly workspaceId: WorkspaceId
+  readonly sessionId: SessionId
+  readonly selection: ModelSelection
+}
+
+/** Host fold state for durable model selection. */
+export interface ModelSelectionProjectionState {
+  /** Selection consumed by the latest recorded model request. */
+  readonly lastUsed: ModelSelection | null
+  /** Later user selection not yet consumed by a matching model request. */
+  readonly pending: ModelSelection | null
+}
+
+/** Client view of the durable model-selection fold. */
+export interface ModelSelectionProjection {
+  /** Selection consumed by the latest recorded model request. */
+  readonly lastUsed: ModelSelection | null
+  /** Selection the next request should use, falling back to {@link lastUsed}. */
+  readonly next: ModelSelection | null
+}
+
+export type { ModelCatalog, ModelCatalogFailure, ModelCatalogModel, ModelProviderGroup,
+  ModelReasoning, ModelReasoningEffort } from '@deepseek-ai/dsh-api-settings-controller/types'
+export type { DesktopFileOpenRequest as SessionOpenWorkspacePathRequest,
+  DesktopFileOpenValue as SessionOpenWorkspacePathValue,
+  NativeFileApplication as SessionWorkspacePathApplication,
+} from '@deepseek-ai/dsh-api-workspace-files/types'
+
 /** One client-requested mutation of a still-pending queue item. */
 export type QueueAction =
   | {
@@ -139,10 +169,11 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/writer-held': { readonly sessionId: SessionId }
     'session/agent-busy': { readonly reason: string }
     'session/invalid-time-zone': { readonly value: string }
-    'session/workspace-attach-failed': { readonly sessionId: SessionId; readonly workspaceId: string }
+    'session/workspace-attach-failed': { readonly sessionId: SessionId; readonly workspaceId: string; readonly workspaceAttached?: true }
     'agent-preset/conflict': {
       readonly sessionId: SessionId
       readonly requestedPreset: string
+      readonly existingPreset?: string
     }
     'session/attachment-invalid': { readonly reason: string }
     'session/queue-item-not-found': { readonly itemId: MessageId }
@@ -186,9 +217,41 @@ export interface SkillListValue {
   readonly skills: readonly SkillEntry[]
 }
 
+/** Profile skill lookup in the default standing preset, without a project or Session. */
+export interface ProfileSkillInspectionRequest {
+  readonly name: string
+}
+
+/** Invocation-neutral definition used to acknowledge Profile-local skill publication. */
+export interface ProfileSkillInspectionValue {
+  readonly skill: {
+    readonly name: string
+    readonly description: string
+    readonly whenToUse?: string
+    readonly content: string
+    readonly source: string
+    readonly provider: string
+    readonly path?: string
+    readonly invocation: { readonly modelInvocable: boolean; readonly userInvocable: boolean }
+  } | null
+}
+
+/** Invocation-neutral winning summaries from the default standing preset. */
+export interface ProfileSkillCatalogValue {
+  readonly complete: boolean
+  readonly skills: readonly {
+    readonly name: string
+    readonly source: string
+    readonly path?: string
+    readonly invocation: { readonly modelInvocable: boolean; readonly userInvocable: boolean }
+  }[]
+}
+
 /** Session list request. */
 export interface SessionListRequest {
   readonly cursor?: string
+  /** Include archived Sessions; authorization still applies to every result. */
+  readonly includeArchived?: boolean
 }
 
 /** Session list response value. */
@@ -196,9 +259,62 @@ export interface SessionListValue {
   readonly items: readonly SessionSummary[]
 }
 
+/** Bounded current ownership check for a Host-side collaboration index page. */
+export interface SessionCollaborationMembershipRequest {
+  readonly entries: readonly { readonly workspaceId: string; readonly sessionId: string }[]
+}
+
+/** Host-verified membership and display flags for one bounded index page. */
+export interface SessionCollaborationMembershipValue {
+  readonly entries: readonly {
+    readonly workspaceId: string
+    readonly sessionId: string
+    readonly owned: boolean
+    readonly pinned: boolean
+    readonly archived: boolean
+  }[]
+}
+
+/** Read original collaboration messages for one Session; exact lookup and pagination are mutually exclusive. */
+export interface SessionCollaborationSourcesRequest {
+  readonly sessionId: SessionId
+  readonly cursor?: string
+  readonly snapshotDigest?: string
+  /** Opt into independent display positions; omission retains the existing response fields. */
+  readonly includeTimeline?: true
+}
+
+/** First observed display position, independent of ordinary Session events and model inputs. */
+export interface SessionCollaborationTimelinePosition {
+  readonly after_sequence: number | null
+  readonly local_order: string
+}
+
+/** Original user text and immutable coordinates; no model configuration, journal grants or cloud proof. */
+export interface SessionCollaborationSourceItem {
+  readonly source: {
+    readonly workspace_id: string
+    readonly session_id: string
+    readonly source_message_id: string
+    readonly source_revision: string
+  }
+  readonly snapshot_digest: string
+  readonly original_message: string
+  /** Included only on opt-in reads; null means an older Source has no recorded position. */
+  readonly timeline_position?: SessionCollaborationTimelinePosition | null
+}
+
+/** At most eight complete messages and 256 KiB of encoded JSON; another page never truncates text. */
+export interface SessionCollaborationSourcesValue {
+  readonly items: readonly SessionCollaborationSourceItem[]
+  readonly next_cursor?: string
+}
+
 /** Session search request. */
 export interface SessionSearchRequest {
   readonly query: string
+  /** Choose which authorized Sessions participate in content search. */
+  readonly archivedFilter?: 'default' | 'show' | 'only'
 }
 
 /** Session search response value. */
@@ -217,6 +333,9 @@ export interface SessionCreateRequest {
   readonly sessionId?: SessionId
   /** Preset the Session runs, replacing a reused Session's recorded preset; the configured default when omitted. */
   readonly agentPreset?: string
+  readonly dedicatedCollaboration?: true
+  /** Adopt the named Session without substituting another identity. */
+  readonly exactAdopt?: true
 }
 
 /** Session creation response value. */
@@ -230,6 +349,8 @@ export interface SessionCreateValue {
 /** Session model-selection request. */
 export interface SessionSelectModelRequest extends ModelSelection {
   readonly sessionId: SessionId
+  /** Set false when selecting a Session-owned model must leave the Profile default unchanged. */
+  readonly saveAsDefault?: boolean
 }
 
 /** Accepted model selection after Host resolution. */
@@ -247,6 +368,16 @@ export interface SessionRenameRequest {
 export interface SessionRenameValue {
   readonly title: string
   readonly seq: number
+}
+
+/** Session requested for user-visible deletion. */
+export interface SessionDeleteRequest {
+  readonly sessionId: SessionId
+}
+
+/** Receipt after the Session is durably hidden and live work has drained. */
+export interface SessionDeleteValue {
+  readonly deleted: true
 }
 
 /** Session fork request. */

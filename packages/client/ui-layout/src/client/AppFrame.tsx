@@ -16,6 +16,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -36,7 +37,7 @@ export interface AppFrameInjected {
 /** Full composed props: runtime, child slots, store, locale, and injected posture. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
-  & PropsRenderSlots<'sidebar' | 'main' | 'rightbar' | 'shell.bottom' | 'shell.overlay' | 'shell.leading'>
+  & PropsRenderSlots<'sidebar' | 'main' | 'rightbar' | 'shell.bottom' | 'shell.overlay' | 'shell.leading' | 'shell.mobile.collaboration' | 'shell.navigation'>
   & PropsStore<ReturnType<typeof createLayoutStore>>
   & PropsLocale<'common'>
   & InjectFace<AppFrameInjected>
@@ -58,9 +59,18 @@ function CenterColumn(props: { children?: ReactNode; inert: boolean }) {
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
 function MainPanel({ usePanelInfo, renderSlot }: Pick<PropsRuntime<'root'>, 'usePanelInfo'> & PropsRenderSlots<'main'>) {
   const panelId = usePanelInfo(info => info.activePanelId)
-  return <div className={css.mainPanel} data-global-panel={panelId !== null || undefined}>
-    {renderSlot('main', {}, { entryKey: panelId ?? 'conversation' })}
-  </div>
+  return (
+    <>
+      <div className={css.mainPanel} data-main-panel="conversation" hidden={panelId !== null}>
+        {renderSlot('main', {}, { entryKey: 'conversation' })}
+      </div>
+      {panelId !== null && (
+        <div className={css.mainPanel} data-main-panel={panelId} data-global-panel>
+          {renderSlot('main', {}, { entryKey: panelId })}
+        </div>
+      )}
+    </>
+  )
 }
 
 /**
@@ -149,6 +159,8 @@ export function AppFrame({
   renderSlot,
   t,
 }: AppFrameProps) {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const closeMobileMenu = useCallback(() => { setMobileMenuOpen(false) }, [])
   const layoutInfo = useStore(state => state.layoutInfo)
   const frameRef = useRef<HTMLDivElement | null>(null)
   const viewport = layoutInfo.viewportWidth
@@ -183,8 +195,21 @@ export function AppFrame({
   }, [actions])
 
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
+  const phoneWeb = viewport <= 640 && !document.documentElement.hasAttribute('data-platform')
+  useEffect(() => { if (!phoneWeb) setMobileMenuOpen(false) }, [phoneWeb])
+  const mobileSection = layoutInfo.mobileSection
+  // Fit the retained chat to the visible area when the phone keyboard opens.
+  useEffect(() => {
+    if (!phoneWeb || !window.visualViewport) return
+    const visual = window.visualViewport, frame = frameRef.current
+    if (!frame) return
+    const fit = () => { if (visual.height > 0) frame.style.height = `${visual.height}px` }
+    fit()
+    visual.addEventListener('resize', fit)
+    return () => { visual.removeEventListener('resize', fit); frame.style.height = '' }
+  }, [phoneWeb])
   const windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
-  const drawer = sidebarOccupied && viewport < SIDEBAR_DRAWER_BREAKPOINT && !windowsTitlebar
+  const drawer = sidebarOccupied && viewport < SIDEBAR_DRAWER_BREAKPOINT && !windowsTitlebar && !phoneWeb
   const centeredSidebar = foldedLandscape && viewport >= SIDEBAR_DRAWER_BREAKPOINT
   const sidebarCollapsed = !sidebarOccupied || (narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0)
   const drawerOpen = drawer && !sidebarCollapsed
@@ -287,11 +312,12 @@ export function AppFrame({
     : cols.sidebar
   const sidebarAnimating = animateTracks && !dragging
   const sidebar = useMemo(() => renderSlot('sidebar', {
-    collapsed: sidebarCollapsed,
-    width: sidebarWidth,
+    collapsed: phoneWeb ? false : sidebarCollapsed,
+    width: phoneWeb ? viewport : sidebarWidth,
     drawer,
     animating: sidebarAnimating,
-  }), [renderSlot, sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating])
+    ...(phoneWeb ? { mobileSection } : {}),
+  }), [renderSlot, sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating, phoneWeb, viewport, mobileSection])
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
@@ -320,6 +346,8 @@ export function AppFrame({
       data-rightbar-instant={layoutInfo.rightbarInstant || undefined}
       data-dragging={dragging || undefined}
       data-animating={animateTracks || undefined}
+      data-phone-web={phoneWeb || undefined}
+      data-mobile-section={phoneWeb ? mobileSection : undefined}
     >
       <DocumentTitle
         productTitle={productTitle}
@@ -345,14 +373,36 @@ export function AppFrame({
       <div className={css.overlayLayer} data-shell-overlay>
         {overlays}
       </div>
+      {phoneWeb && <>
+        <button type="button" className={css.mobileMenu} aria-label={t('mobile.openNavigation')}
+          aria-expanded={mobileMenuOpen} aria-controls="dsh-mobile-navigation" onClick={() => { setMobileMenuOpen(true) }}>☰</button>
+        <Modal open={mobileMenuOpen} onClose={closeMobileMenu} title={t('mobile.navigation')} headless className={css.drawer ?? ''}>
+          <header className={css.drawerHeader}><strong>{productTitle}</strong>
+            <button type="button" aria-label={t('mobile.closeNavigation')} onClick={closeMobileMenu}>×</button></header>
+          <div id="dsh-mobile-navigation" className={css.drawerBody}>
+            {renderSlot('shell.navigation', { close: closeMobileMenu }, { fallback: (
+              <nav aria-label={t('mobile.navigation')}>
+                <button type="button" aria-current={mobileSection === 'ordinary' ? 'page' : undefined}
+                  onClick={() => { actions.showMobileSection('ordinary'); closeMobileMenu() }}>{t('mobile.conversations')}</button>
+                <button type="button" aria-current={mobileSection === 'chat' ? 'page' : undefined}
+                  onClick={() => { actions.showMobileSection('chat'); closeMobileMenu() }}>{t('mobile.chat')}</button>
+                {renderSlot('shell.mobile.collaboration', {
+                  active: mobileSection === 'collaboration',
+                  open: () => { actions.showMobileSection('collaboration'); closeMobileMenu() },
+                })}
+              </nav>
+            ) })}
+          </div>
+        </Modal>
+      </>}
       {leadingMounted && (
         <div className={css.leadingSeat} data-shell-leading {...inertProps(drawerOpen)}>
           {leading}
         </div>
       )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
-      {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
+      {!phoneWeb && !drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {!phoneWeb && layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
         <DragHandle side="rightbar" left={viewport - normal.rightbar} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
       )}
     </div>

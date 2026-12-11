@@ -28,6 +28,10 @@ The set is curated for common source, config, script, data, and markup extension
 
 -----
 
+## KV Cache effect
+
+The table does not change the request prefix; a consumer may include its hint in a tool result.
+
 ## Known Limitations and Deferred Work
 
 <a id="known-limitations-and-deferred-work"></a>

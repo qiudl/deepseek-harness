@@ -83,9 +83,11 @@ function followPluginEvents(ctx: Context, sinks: PluginEventSinks): () => Promis
  * Forward each stream generation's graph and rebuilds to the page's serial entry controller, which also applies each
  * row's synced configuration, while Remote access allows the stream.
  * @param ctx - Plugin context with the client module system and Remote carrier.
- * @returns the disposer of this plugin's `pluginEvents` namespace.
+ * @returns the namespace disposer when the carrier uses the live graph.
  */
-export async function apply(ctx: Context): Promise<() => Promise<void>> {
+export async function apply(ctx: Context): Promise<(() => Promise<void>) | undefined> {
+  // Remote pages bind executable plugins to the authenticated boot manifest until they reconnect.
+  if ((globalThis as { __DSH_TRANSPORT__?: { remoteHost?: boolean } }).__DSH_TRANSPORT__?.remoteHost === true) return
   const unmount = await ctx.remote.$mount(pluginEventsRemote)
   const entries = ctx.modules.entries
   // A malformed graph throws synchronously from sync(); both paths report through the same rejection.

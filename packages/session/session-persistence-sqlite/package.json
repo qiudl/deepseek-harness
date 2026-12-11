@@ -49,6 +49,7 @@
   },
   "dependencies": {
     "@deepseek-ai/dsh-session-persistence-jsonl": "workspace:*",
+    "@deepseek-ai/dsh-launch-environment": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~",
     "@deepseek-ai/dsh-brand": "workspace:*",
     "@deepseek-ai/dsh-llm": "workspace:*",
@@ -57,7 +58,7 @@
     "zod": "4.6.6",
     "@deepseek-ai/node-addon-system": "workspace:~",
     "p-limit": "7.3.3",
-    "koffi": "3.1.1",
+    "koffi": "3.3.8",
     "@deepseek-ai/dsh-util-values": "workspace:*"
   }
 }

@@ -1,6 +1,7 @@
 import { IconEditOutlineRegular, IconTrashOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconUnarchiveOutlineRegular, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconMailReadOutlineRegular, IconMailUnreadOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SessionMenu } from './session-actions/SessionMenu.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 /**
  * Workspace plugin, browser half. Two registrations: WorkspaceBrowser fills
  * the sidebar shell's `sidebar.workspaces` hole (the whole browsing region),
@@ -148,7 +149,7 @@ const NS = 'workspace'
  * `uiSession.sessionStatus` provides the `useSessionStatus` hook the browser rows render with, so the plugin unloads
  * and reloads with it.
  */
-export const inject = ['contextMenus',
+export const inject = ['connection', 'contextMenus',
   'slots', 'sessions', 'workspaces', 'locale', 'remote', 'remote.directoryPicker', 'layout', 'shortcuts', 'remoteAccess',
   'uiSession', 'uiSession.sessionStatus',
 ]
@@ -174,6 +175,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
   const uiWorkspace = new UiWorkspaceService(
     ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
+    !(ctx.get('connection') as ConnectionHandle).isRemoteHost,
   )
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
@@ -186,10 +188,13 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
   const shortcutControls = createWorkspaceShortcutControls()
 
-  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
-    const result = await sessions.search(query, signal)
+  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal, archivedFilter) => {
+    const result = archivedFilter === undefined
+      ? await sessions.search(query, signal)
+      : await sessions.search(query, signal, archivedFilter)
     if (!result.ok) throw new Error(result.error.message)
-    return result.value
+    const dedicated = new Set(workspaces.list.getSnapshot().dedicatedCollaborationSessionIds)
+    return { ...result.value, items: result.value.items.filter(item => !dedicated.has(item.sessionId)) }
   }
 
   // Stable per-surface occupancy sources (the renderer's hook cache keys by

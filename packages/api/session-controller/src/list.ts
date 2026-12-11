@@ -52,6 +52,8 @@ export function truncateUnicodeCodePoints(value: string, maximum: number): strin
 
 /** Owns list projection registration, bounded cold summaries, and authorized search. */
 export class ApiSessionList {
+  private readonly collaborationSessionIds = new Set<SessionId>()
+
   /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
    * @param workSliceMs - Resolved positive integral list-work budget in milliseconds.
@@ -78,6 +80,14 @@ export class ApiSessionList {
   }
 
   /**
+   * Retain nonblank identity from a committed Profile Source without changing Session projections.
+   * @param sessionId - Session named by the immutable Source journal record.
+   */
+  recordCollaborationSource(sessionId: SessionId): void {
+    this.collaborationSessionIds.add(sessionId)
+  }
+
+  /**
    * Build one current attached-Session summary.
    * Blankness and recency come from `sessionQuery.getListMetadata`; projection
    * hints carry every summary key computed through `snapshot`. The first call
@@ -97,7 +107,7 @@ export class ApiSessionList {
       agentAvailable: this.ctx.agents.get(session.id)?.session === session,
       formatStatus: 'current',
       running: this.ctx.agents.get(session.id)?.status === 'running',
-      blank: metadata.blank,
+      blank: !this.collaborationSessionIds.has(session.id) && metadata.blank,
       ...listFields(session.header),
       ...(projections === undefined ? {} : { projections }),
     }
@@ -106,16 +116,19 @@ export class ApiSessionList {
   /**
    * Read every visible attached and persisted Session without activating an Agent.
    * @param signal - optional cancellation for persistence reads and summary generation.
+   * @param includeArchived - include archived Sessions in the result.
    * @returns visible Session summaries ordered by activity.
    */
-  async list(signal?: AbortSignal): Promise<SessionSummary[]> {
+  async list(signal?: AbortSignal, includeArchived = false): Promise<SessionSummary[]> {
     signal?.throwIfAborted()
     const records = await this.ctx.sessionQuery.listSessions(signal)
     signal?.throwIfAborted()
+    const archived = new Set(this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
     const items: SessionSummary[] = []
     const cold: SessionRecord[] = []
     let yieldDeadline = performance.now() + this.workSliceMs
     for (const record of records) {
+      if (!includeArchived && archived.has(record.header.id)) continue
       signal?.throwIfAborted()
       const live = this.ctx.sessions.get(record.header.id)
       if (live !== undefined) {
@@ -153,7 +166,7 @@ export class ApiSessionList {
       ...(formatStatus === undefined ? {} : { formatStatus }),
       running: false,
       // A large, metadata-less, or inaccessible cache miss remains unknown and visible.
-      blank: metadata?.blank ?? false,
+      blank: !this.collaborationSessionIds.has(header.id) && (metadata?.blank ?? false),
       ...listFields(header),
       ...(projections === undefined ? {} : { projections }),
     }
@@ -163,9 +176,10 @@ export class ApiSessionList {
    * Search current visible message content without activating any matching Session.
    * @param query - literal message-content query.
    * @param signal - cancellation for list and search reads.
+   * @param archivedFilter - which archived Sessions may contribute results.
    * @returns authorized bounded Session search results.
    */
-  async search(query: string, signal: AbortSignal): Promise<SessionSearchValue> {
+  async search(query: string, signal: AbortSignal, archivedFilter: 'default' | 'show' | 'only' = 'default'): Promise<SessionSearchValue> {
     const normalizedQuery = normalizeSearchQuery(query)
     signal.throwIfAborted()
     const provider = this.ctx.get('sessionQuery')
@@ -179,9 +193,11 @@ export class ApiSessionList {
     try {
       const visible = await provider.listSessions(signal)
       signal.throwIfAborted()
-      // Subagent children and side conversations are not sidebar rows, so they take no result slot.
+      // Subagent children and side conversations do not consume sidebar result slots.
+      const archived = new Set(this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
       const visibleIds = new Set(visible
-        .filter(record => record.header.cwd !== undefined && record.header.origin === undefined)
+        .filter(record => record.header.cwd !== undefined && record.header.origin === undefined && (archivedFilter === 'show'
+          || (archivedFilter === 'only' ? archived.has(record.header.id) : !archived.has(record.header.id))))
         .map(record => record.header.id))
       if (visibleIds.size === 0) return { items: [], hasMore: false }
       const authorized: SessionSearchItem[] = []

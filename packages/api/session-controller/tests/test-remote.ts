@@ -21,6 +21,7 @@ import {
   SessionPersistenceNotFoundError,
   type SessionPersistenceRevision,
   SessionReadOnlyError,
+  type SessionPersistence,
   type SessionAccess,
   type SessionHandle,
   type SessionHandleReadOptions,
@@ -49,6 +50,8 @@ import type {
   SessionControlFrame,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionDeleteRequest,
+  SessionDeleteValue,
   SessionForkRequest,
   SessionForkValue,
   SessionFollowFrame,
@@ -76,6 +79,7 @@ export interface TestSessionRemote {
   list(request: SessionListRequest, signal?: AbortSignal): Promise<RemoteResult<SessionListValue>>
   search(request: SessionSearchRequest, signal?: AbortSignal): Promise<RemoteResult<SessionSearchValue>>
   create(request: SessionCreateRequest): Promise<RemoteResult<SessionCreateValue>>
+  delete(request: SessionDeleteRequest): Promise<RemoteResult<SessionDeleteValue>>
   selectModel(request: SessionSelectModelRequest): Promise<RemoteResult<SessionSelectModelValue>>
   rename(request: SessionRenameRequest): Promise<RemoteResult<SessionRenameValue>>
   fork(request: SessionForkRequest): Promise<RemoteResult<SessionForkValue>>
@@ -167,19 +171,17 @@ function testReadHandle(
 export function testSessionPersistence(
   _ctx: Context,
   persistence: LegacyTestPersistence,
-): Record<string, unknown> {
+): Omit<LegacyTestPersistence, 'list' | 'stat' | 'open'> & Pick<SessionPersistence, 'list' | 'stat' | 'open'> {
   const listHeaders = async (signal?: AbortSignal): Promise<readonly SessionHeader[]> =>
     await persistence.list?.(signal) ?? []
-  const adapted: Record<string, unknown> = {
+  const adapted: Omit<LegacyTestPersistence, 'list' | 'stat' | 'open'> & Pick<SessionPersistence, 'list' | 'stat' | 'open'> = {
     ...persistence,
     list: async (options?: SessionPersistenceListOptions) =>
       (await listHeaders(options?.signal)).map(header => ({
         header,
         revision: brandString<SessionPersistenceRevision>(`test:${header.id}:list`),
       })),
-  }
-  if (persistence.stat === undefined) {
-    adapted.stat = async (
+    stat: persistence.stat ?? (async (
       sessionId: SessionId,
       options?: SessionPersistenceStatOptions,
     ): Promise<SessionPersistenceSnapshot | undefined> => {
@@ -188,10 +190,8 @@ export function testSessionPersistence(
       return header === undefined
         ? undefined
         : { header, revision: brandString<SessionPersistenceRevision>(`test:${sessionId}:stat`) }
-    }
-  }
-  if (persistence.open === undefined) {
-    adapted.open = async (
+    }),
+    open: persistence.open ?? (async (
       sessionId: SessionId,
       access: SessionAccess,
       options?: SessionPersistenceOpenOptions,
@@ -203,7 +203,7 @@ export function testSessionPersistence(
       const inspection = await persistence.inspect?.(sessionId, options?.signal)
       if (inspection === undefined) throw new SessionPersistenceNotFoundError(sessionId)
       return testReadHandle(sessionId, inspection)
-    }
+    }),
   }
   return adapted
 }
@@ -446,6 +446,7 @@ export async function createSessionTestRemote(
       signal,
     ),
     create: request => remoteResult(() => direct.create(request)),
+    delete: request => remoteResult(() => direct.delete(request)),
     selectModel: request => remoteResult(() => direct.selectModel(request)),
     rename: request => remoteResult(() => direct.rename(request)),
     fork: request => remoteResult(() => direct.fork(request)),

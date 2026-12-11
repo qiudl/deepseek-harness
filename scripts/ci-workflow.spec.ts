@@ -1,3 +1,4 @@
+import { ciWorkerEnvironment, gatesForMode } from './run-gates.ts'
 import { spawnSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -1414,15 +1415,13 @@ describe('Runtime and LLM e2e Blacksmith routing', () => {
 })
 
 describe('bubblewrap preparation script', () => {
-  it('pins bubblewrap to a recorded Launchpad build and excludes Ubuntu pool downloads', () => {
+  it('pins and verifies the same bubblewrap payload across both download sources', () => {
     const script = readFileSync(resolve(root, 'scripts/prepare-ci-bubblewrap.sh'), 'utf8')
-    const url = /^readonly BUBBLEWRAP_URL="([^"]+)"$/mu.exec(script)?.[1]
-
-    expect(url).toMatch(
-      /^https:\/\/launchpad\.net\/ubuntu\/\+source\/bubblewrap\/[^/]+\/\+build\/\d+\/\+files\/bubblewrap_[^/]+_amd64\.deb$/u,
-    )
-    // Ubuntu removes superseded versions from its live package pool.
-    expect(script).not.toMatch(/https?:\/\/[^/'"\s]+\/ubuntu(?:-ports)?\/pool\//u)
+    expect(script).toContain('https://launchpad.net/~ubuntu-security-proposed/+archive/ubuntu/ppa/+build/33605876/+files/bubblewrap_')
+    expect(script).toContain('readonly BUBBLEWRAP_SHA256=')
+    expect(script).toContain('"$BUBBLEWRAP_URL"')
+    expect(script).toContain('"$BUBBLEWRAP_ARCHIVE_URL"')
+    expect(script.indexOf('sha256sum --check --status')).toBeLessThan(script.indexOf('dpkg-deb --extract'))
   })
 
   it('verifies the archive against the pinned digest', () => {
@@ -2418,7 +2417,7 @@ describe('Issue lifecycle workflow', () => {
     expect(preflightStep?.run).toContain('if [ -f .github/issue-management/selective-preflight.json ]; then')
     expect(preflightStep?.run).toContain('node .github/issue-management/policy.mjs pr-preflight')
     expect(preflightStep?.if).toBeUndefined()
-    expect(policyJob.if).toBeUndefined()
+    expect(policyJob.if).toBe("github.repository != 'qiudl/deepseek-harness'")
     expect(validateStep?.if).toBe("${{ steps.preflight.outputs.legacy-automated != 'true' }}")
 
     expect(tokenStep).toMatchObject({
@@ -2630,6 +2629,135 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+it('builds coverage gates from the standard Windows fork workflow environment', () => {
+  const job = workflowJob(loadWorkflow('.github/workflows/ci-windows.yml'), 'windows-coverage')
+  if (!isRecord(job.env)) throw new TypeError('Windows coverage must define its environment')
+  const configured: Record<string, string> = {}
+  for (const key of ['DSH_COVERAGE_MAX_WORKERS', 'DSH_COVERAGE_PARTITIONS', 'DSH_GATE_CONCURRENCY']) {
+    const value: unknown = evaluateRunsOn(job.env[key], {
+      vars: { DSH_CI_FAILOVER_WINDOWS: 'github' },
+      github: { repository: 'qiudl/deepseek-harness', event: { pull_request: { user: { login: 'contributor' } } } },
+    })
+    if (typeof value !== 'string') throw new TypeError(`Invalid Windows coverage setting ${key}`)
+    configured[key] = value
+  }
+  const effective: Record<string, string> = {
+    ...configured,
+    ...ciWorkerEnvironment('ci-coverage', configured, 4),
+    npm_execpath: '/private/pnpm.cjs',
+  }
+  const previous = new Map(Object.keys(effective).map(key => [key, process.env[key]]))
+  try {
+    Object.assign(process.env, effective)
+    const gates = gatesForMode('ci-coverage')
+    const electronPrerequisites = process.platform === 'win32' ? ['electron-install'] : []
+    expect(gates.map(gate => gate.id)).toEqual(['native-system', ...electronPrerequisites, 'coverage', 'coverage-exempt-heavy'])
+    for (const id of ['coverage', 'coverage-exempt-heavy']) {
+      const gate = gates.find(gate => gate.id === id)
+      expect(gate?.args).toContain('--maxWorkers=1')
+      expect(gate?.needs).toEqual(id === 'coverage'
+        ? ['native-system', ...electronPrerequisites]
+        : ['native-system'])
+    }
+    expect(gates.find(gate => gate.id === 'coverage')?.args).toContain('--coverage')
+    expect(effective.DSH_COVERAGE_PARTITIONS).toBe('')
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key)
+      else process.env[key] = value
+    }
+  }
+})
+
+it.each(['windows-build', 'windows-coverage', 'windows-native-tests'])(
+  '%s honors the Slark fork Windows GitHub runner choice', (name) => {
+    const job = workflowJob(loadWorkflow(name.startsWith('windows-') ? '.github/workflows/ci-windows.yml' : '.github/workflows/ci.yml'), name)
+    const evaluate = (repository: string, mode: string, author = 'contributor') => evaluateRunsOn(job['runs-on'], {
+      vars: { DSH_CI_FAILOVER_WINDOWS: mode },
+      github: { repository, event: { pull_request: { user: { login: author } } } },
+      fromJSON: (value: string) => {
+        const parsed: unknown = JSON.parse(value)
+        return parsed
+      },
+    })
+    expect(evaluate('qiudl/deepseek-harness', 'github')).toBe('windows-2025')
+    expect(evaluate('qiudl/deepseek-harness', 'github', 'dependabot[bot]')).toBe('windows-2025')
+    for (const repository of ['deepseek-ai/deepseek-harness', 'another/fork']) {
+      expect(evaluate(repository, 'github')).toBe('dsh-windows-2025-16core')
+      expect(evaluate(repository, '')).toBe('dsh-windows-2025-16core')
+    }
+    expect(evaluate('qiudl/deepseek-harness', '')).toBe('windows-2025')
+    expect(evaluate('qiudl/deepseek-harness', '', 'dependabot[bot]')).toBe('windows-2025')
+    expect(evaluate('qiudl/deepseek-harness', 'hosted')).toBe('dsh-windows-2025-16core')
+    expect(evaluate('qiudl/deepseek-harness', 'selfhosted')).toEqual(['self-hosted', 'dsh-win-ci', 'windows'])
+    expect(evaluate('qiudl/deepseek-harness', 'selfhosted', 'dependabot[bot]')).toBe('dsh-windows-2025-16core')
+    expect(evaluate('qiudl/deepseek-harness', 'blacksmith')).toBe(
+      name === 'windows-native-tests' ? 'blacksmith-2vcpu-windows-2025' : 'blacksmith-16vcpu-windows-2025',
+    )
+  },
+)
+
+it('bounds default and explicitly selected standard Windows fork coverage', () => {
+  const job = workflowJob(loadWorkflow('.github/workflows/ci-windows.yml'), 'windows-coverage')
+  if (!isRecord(job.env)) throw new TypeError('Windows coverage must define its execution budgets')
+  const environment = job.env
+  const budgets = (repository: string, mode: string, author = 'contributor') => Object.fromEntries(
+    ['DSH_COVERAGE_MAX_WORKERS', 'DSH_COVERAGE_PARTITIONS', 'DSH_GATE_CONCURRENCY'].map(key => [key,
+      evaluateRunsOn(environment[key], {
+        vars: { DSH_CI_FAILOVER_WINDOWS: mode },
+        github: { repository, event: { pull_request: { user: { login: author } } } },
+      }),
+    ]),
+  )
+  const standard = { DSH_COVERAGE_MAX_WORKERS: '2', DSH_COVERAGE_PARTITIONS: '', DSH_GATE_CONCURRENCY: '2' }
+  const shared = { DSH_COVERAGE_MAX_WORKERS: '6', DSH_COVERAGE_PARTITIONS: '4', DSH_GATE_CONCURRENCY: '3' }
+  const defaults = { DSH_COVERAGE_MAX_WORKERS: '', DSH_COVERAGE_PARTITIONS: '', DSH_GATE_CONCURRENCY: '' }
+  expect(budgets('qiudl/deepseek-harness', 'github')).toEqual(standard)
+  expect(budgets('qiudl/deepseek-harness', 'github', 'dependabot[bot]')).toEqual(standard)
+  expect(budgets('qiudl/deepseek-harness', 'selfhosted')).toEqual(shared)
+  expect(budgets('qiudl/deepseek-harness', 'selfhosted', 'dependabot[bot]')).toEqual(defaults)
+  for (const repository of ['deepseek-ai/deepseek-harness', 'another/fork']) {
+    expect(budgets(repository, 'github')).toEqual(defaults)
+    expect(budgets(repository, '')).toEqual(defaults)
+  }
+  expect(budgets('qiudl/deepseek-harness', '')).toEqual(standard)
+  expect(budgets('qiudl/deepseek-harness', '', 'dependabot[bot]')).toEqual(standard)
+  expect(budgets('qiudl/deepseek-harness', 'hosted')).toEqual(defaults)
+  expect(budgets('qiudl/deepseek-harness', 'blacksmith')).toEqual(defaults)
+  expect(job.env.DSH_COVERAGE_TEST_TIMEOUT_MS).toBe('90000')
+})
+
+it.each(['node-24', 'node-24-coverage', 'node-24-consumers', 'node-24-lint'])(
+  '%s uses available GitHub runners for the Slark fork without changing upstream defaults', (name) => {
+    const job = workflowJob(loadWorkflow(name.startsWith('windows-') ? '.github/workflows/ci-windows.yml' : '.github/workflows/ci.yml'), name)
+    const evaluate = (repository: string, mode: string) => evaluateRunsOn(job['runs-on'], {
+      vars: { DSH_CI_FAILOVER_LINUX: mode },
+      github: { repository },
+    })
+    expect(evaluate('qiudl/deepseek-harness', 'github')).toBe('ubuntu-24.04')
+    expect(evaluate('deepseek-ai/deepseek-harness', 'github')).toBe('dsh-ubuntu-24-04-16core')
+    expect(evaluate('another/fork', 'github')).toBe('dsh-ubuntu-24-04-16core')
+    expect(evaluate('qiudl/deepseek-harness', '')).toBe('ubuntu-24.04')
+    expect(evaluate('deepseek-ai/deepseek-harness', '')).toBe('dsh-ubuntu-24-04-16core')
+    expect(evaluate('another/fork', '')).toBe('dsh-ubuntu-24-04-16core')
+    expect(evaluate('qiudl/deepseek-harness', 'hosted')).toBe('dsh-ubuntu-24-04-16core')
+  },
+)
+
+it.each(['qiudl/deepseek-harness', 'deepseek-harness/deepseek-harness', 'deepseek-ai/deepseek-harness'])(
+  'limits the organization Project exception to the Slark fork (%s)', (repository) => {
+    const github = {
+      repository, event_name: 'pull_request_review',
+      event: { review: { state: 'changes_requested' }, action: 'submitted', changes: {} },
+    }
+    for (const [file, job] of [['issue-policy.yml', 'policy'], ['issue-lifecycle.yml', 'lifecycle']] as const) {
+      const condition = workflowJob(loadWorkflow('.github/workflows/' + file), job).if
+      expect(condition).toBeTypeOf('string')
+      expect(runInNewContext(String(condition), { github }, { timeout: 1000 }))
+        .toBe(repository !== 'qiudl/deepseek-harness')
+    }
+  },
+)
 describe('Policy workflow shells', () => {
   it.each(['pr-check-on-head-branch.yml', 'pr-check-after-approve.yml', 'pr-check-on-base-branch.yml'])(
     '%s runs shell blocks that parse',

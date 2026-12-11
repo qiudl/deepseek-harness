@@ -70,6 +70,7 @@ function mountFrame(windowWidth = frameWidth, content?: AppFrameProps['renderSlo
   const slotCalls: { key: string; props: object; options: RenderOpts | undefined }[] = []
   const renderSlot: AppFrameProps['renderSlot'] = (key, owner, options) => {
     slotCalls.push({ key, props: owner, options })
+    if (key === 'shell.navigation') return options?.fallback ?? null
     return content?.(key, owner, options) ?? <div data-testid={`${key}-content`} data-entry-key={options?.entryKey} />
   }
   const useSessions: AppFrameProps['useSessions'] = sel => sel({
@@ -209,6 +210,49 @@ describe('AppFrame', () => {
     expect(tracks(frame)[0]).toBeGreaterThan(0)
   })
 
+  it.each(['darwin', 'win32', 'linux'])('keeps desktop navigation at phone widths on %s', (platform) => {
+    document.documentElement.dataset.platform = platform
+    const { frame, queryByRole } = mountFrame(390)
+    resize(390)
+    expect(frame.dataset.phoneWeb).toBeUndefined()
+    expect(queryByRole('button', { name: 'mobile.openNavigation' })).toBeNull()
+  })
+  for (const width of [320, 390, 430]) it(`opens and closes a left drawer without replacing retained chat at ${width}px`, () => {
+    const { frame, instance, sidebarOwner, getByRole, queryByRole } = mountFrame(width)
+    resize(width)
+    expect(frame.dataset.phoneWeb).toBe('true')
+    expect(sidebarOwner()).toMatchObject({ collapsed: false, width, mobileSection: 'chat' })
+    expect(queryByRole('navigation')).toBeNull()
+    const opener = getByRole('button', { name: 'mobile.openNavigation' })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(getByRole('dialog', { name: 'mobile.navigation' })).toBeDefined()
+    fireEvent.click(getByRole('button', { name: 'mobile.conversations' }))
+    expect(frame.dataset.mobileSection).toBe('ordinary')
+    expect(queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+    fireEvent.click(opener)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(queryByRole('dialog')).toBeNull()
+    act(() => { instance.actions.selectPanel('settings' as MainPanelId) })
+    expect(frame.dataset.mobileSection).toBe('chat')
+    fireEvent.click(opener)
+    fireEvent.click(getByRole('button', { name: 'mobile.chat' }))
+    expect(frame.dataset.mobileSection).toBe('chat')
+    expect(queryByRole('dialog')).toBeNull()
+  })
+
+  it('fits the phone frame to the visual viewport when the keyboard opens', () => {
+    const visual = new EventTarget() as VisualViewport & { height: number }
+    Object.defineProperty(visual, 'height', { value: 520, writable: true })
+    vi.stubGlobal('visualViewport', visual)
+    const { frame } = mountFrame(390)
+    resize(390)
+    expect(frame.style.height).toBe('520px')
+    visual.height = 320
+    act(() => { visual.dispatchEvent(new Event('resize')) })
+    expect(frame.style.height).toBe('320px')
+  })
   it('localizes the product title without a configured build title', () => {
     mountFrame()
     expect(document.title).toBe('DSH Local Build')
@@ -253,6 +297,7 @@ describe('AppFrame', () => {
   })
 
   it.each([1920, 390])('keeps Windows caption controls mounted at %ipx with a zero-width collapsed column', (width) => {
+    document.documentElement.dataset.platform = 'win32'
     document.documentElement.setAttribute('data-windows-titlebar', '')
     try {
       const { frame, instance, sidebarOwner, getByTestId, queryByTestId } = mountFrame()
@@ -300,20 +345,37 @@ describe('AppFrame', () => {
 
   it('switches only the keyed main outlet when the active panel changes', () => {
     selectedSessionTitle = 'Session title'
-    const { instance, frame, slotCalls, getByTestId } = mountFrame()
+    const { instance, frame, slotCalls, getByTestId, getAllByTestId } = mountFrame()
     const sessionId = selectedSession
     const layoutInfo = instance.getSnapshot().layoutInfo
     for (const panelId of ['panel-a' as MainPanelId, 'panel-b' as MainPanelId, null]) {
       slotCalls.length = 0
       act(() => { instance.actions.selectPanel(panelId) })
-      expect(slotCalls).toEqual([{ key: 'main', props: {}, options: { entryKey: panelId ?? 'conversation' } }])
-      expect(getByTestId('main-content').getAttribute('data-entry-key')).toBe(panelId ?? 'conversation')
+      expect(slotCalls).toEqual([
+        { key: 'main', props: {}, options: { entryKey: 'conversation' } },
+        ...(panelId === null ? [] : [{ key: 'main', props: {}, options: { entryKey: panelId } }]),
+      ])
+      const panels = panelId === null ? [getByTestId('main-content')] : getAllByTestId('main-content')
+      expect(panels.at(-1)?.getAttribute('data-entry-key')).toBe(panelId ?? 'conversation')
       expect(instance.getSnapshot().panelInfo).toEqual({ activePanelId: panelId })
       expect(instance.getSnapshot().layoutInfo).toBe(layoutInfo)
       expect(tracks(frame)).toEqual([280, 0])
       expect(selectedSession).toBe(sessionId)
       expect(document.title).toBe(panelId === null ? 'Session title — DSH Local Build' : 'DSH Local Build')
     }
+  })
+
+  it('keeps the Conversation mounted while a global main panel is selected', () => {
+    const { instance, getAllByTestId } = mountFrame()
+    const conversation = getAllByTestId('main-content')[0]
+
+    act(() => { instance.actions.selectPanel('extensions' as MainPanelId) })
+
+    const panels = getAllByTestId('main-content')
+    expect(panels).toHaveLength(2)
+    expect(panels[0]).toBe(conversation)
+    expect(panels[0]!.closest('[data-main-panel="conversation"]')?.hasAttribute('hidden')).toBe(true)
+    expect(panels[1]!.getAttribute('data-entry-key')).toBe('extensions')
   })
 })
 
@@ -361,6 +423,7 @@ describe('AppFrame normal width concessions', () => {
   })
 
   it('shrinks the right panel to 300px, drops its track, and only then squeezes center', () => {
+    document.documentElement.dataset.platform = 'linux'
     const { frame, instance, rightOwner } = mountFrame()
     act(() => { instance.actions.setSidebar(420); instance.actions.openRightbar(true, false) })
     resize(1200)
@@ -785,6 +848,7 @@ describe('sidebar drawer', () => {
   })
 
   it('keeps the main content at full width while opening and closing the retained drawer', () => {
+    document.documentElement.dataset.platform = 'darwin'
     frameWidth = 390
     const { frame, instance, sidebarOwner, getByTestId } = mountFrame()
     const sidebar = getByTestId('sidebar-content')

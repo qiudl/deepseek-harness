@@ -38,6 +38,10 @@ The two switches are independent: flip only the one whose platform is degraded.
 
 **Who can flip the variable.** GitHub's API lets any collaborator with write access manage repository variables, so each switch is writer-level, not strictly admin-only. In this repository's trust model that is not an escalation: the runner groups admit all workflows of this private, fork-disabled repository (a deliberate trade to make PR-ref failover possible at all), so any writer could already reach the VMs by pushing a branch workflow. The boundary against untrusted code is repository membership; the variables only route work for members.
 
+## Forks without enterprise runners
+
+`DSH_CI_FAILOVER_LINUX=github` routes the three enterprise Linux workers in `ci.yml` to standard `ubuntu-24.04`; `DSH_CI_FAILOVER_WINDOWS=github` routes the three native Windows jobs to `windows-2025`. Both choices apply only to `qiudl/deepseek-harness`, which also uses these standard runners when the variable is empty: fork pull requests cannot read repository variables. Other repositories retain their existing routes. Standard Windows coverage uses two workers across its two gates, one instrumented worker without a partition override, and gate concurrency two. Commands, thresholds, timeouts, and the dependency verdict stay intact; benchmark hosts stay unchanged. Set the variable to `hosted` to restore enterprise labels in this fork. Already queued jobs need a new run; runner allocation alone does not establish a passing gate.
+
 ## Capacity during failover
 
 Capacity includes the master standby, main-CI jobs, and three release-rehearsal jobs for each eligible PR or master push while the Linux switch is set. Each trusted PR also adds two Node compatibility jobs at gate concurrency one, including the build-backed Node 24.22.3 leg and cold temporary runtime downloads. The release rehearsal workflows cancel superseded runs within each workflow/ref group under the [cancellation policy](../../../../.github/workflows/ci.yml); different refs can still add concurrent build, pack, and install load. Check current CPU, memory, disk, and queue pressure before extending self-hosted operation; extra registrations on this VM add scheduling slots, not machine resources. Do not infer spare capacity from the standby alone. When host resources permit extra registrations, use an org registration token (org Settings → Actions → Runners → New runner). Clone an existing runner directory **excluding its identity files** — `rsync -a --exclude '.runner*' --exclude '.credentials*' --exclude '_diag' --exclude '_work' <src>/ <dst>/` (the globs also catch `.runner_migrated`/`.credentials_migrated`, which GitHub writes on migrated runners and which equally trigger the already-configured refusal) — then run `config.sh` (copying `.runner`/`.credentials` verbatim makes it refuse with "already configured"), and **start the listener**: `sudo ./svc.sh install ubuntu && sudo ./svc.sh start`. Registration alone leaves the runner offline; a started service adds a scheduling slot, not CPU or memory.
@@ -45,7 +49,7 @@ Capacity includes the master standby, main-CI jobs, and three release-rehearsal 
 
 ### Switch back
 
-Delete the `DSH_CI_FAILOVER_LINUX` or `DSH_CI_FAILOVER_WINDOWS` variable (or set it to any value other than `selfhosted` or `blacksmith`). New runs resolve back to their hosted pools. Setting it to `blacksmith` keeps the jobs on Blacksmith until the value changes. Remove any extra instances that were registered during the incident.
+Delete the `DSH_CI_FAILOVER_LINUX` or `DSH_CI_FAILOVER_WINDOWS` variable (or set it to any value other than `selfhosted`, `blacksmith`, or `github`). New runs resolve back to their hosted pools. Setting it to `blacksmith` keeps the jobs on Blacksmith until the value changes. Remove any extra instances that were registered during the incident.
 
 ### Trust boundary
 
@@ -60,3 +64,7 @@ The variables are writer-manageable repository state; a pull request event itsel
 ## Consequences
 
 Recovering from a hosted-pool outage is flipping the affected platform's variable (any writer) plus a re-run, with no merge on the critical path. The cost is a second runner topology per platform to keep working: master pushes schedule the standby lanes, but only completed verdicts establish readiness under the [cancellation policy](../../../../.github/workflows/ci.yml), and the snapshot-concurrency and cache-restore branches in `ci.yml` carry a `selfhosted` leg (Linux only) that must stay in step with the hosted leg. Splitting the switch by platform adds one more variable to manage but bounds the blast radius of each switch to the jobs of a single platform.
+
+A successful runner allocation does not establish a passing fork gate. The Desktop Host package publication contract explicitly lists its broker and worker entrypoints and pinned Hub license/runtime files; new shipped files must be registered in `packageFileExtras` and kept in canonical manifest order. After removing invariant-only dependency wiring, regenerate the module graph rather than bypassing its freshness check.
+
+Package-local tsdown configuration is inspected before the first build. Desktop Host defers loading the compiled Typert plugin until the bundler invokes its hooks, so configuration inspection requires no generated entry and the native build keeps consuming emitted JavaScript. A missing-generated-entry probe must fail before this correction and pass afterwards; a warm local build alone cannot establish clean-checkout readiness.

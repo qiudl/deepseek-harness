@@ -8,7 +8,8 @@
   "include": [
     "src/client/**/*.ts",
     "src/types.ts",
-    "src/remote-events.ts"
+    "src/remote-events.ts",
+    "src/collaboration-discussion.ts"
   ],
   "references": [
     { "path": "../../../vendor/cordis" },
@@ -21,6 +22,8 @@
     { "path": "../../core/session-store" },
     { "path": "../../jobs/jobs" },
     { "path": "../../llm/llm" },
+    { "path": "../settings-controller" },
+    { "path": "../workspace-files/tsconfig.host.json" },
     { "path": "../../session/session-projection" },
     { "path": "../../session/session-title" },
     { "path": "../../session-query/session-query" },

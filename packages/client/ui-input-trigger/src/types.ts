@@ -152,7 +152,7 @@ export interface ReferenceCodec {
  *
  * Space/enter adjudication rides the optional match hooks: implementing one
  * IS the participation claim — the pipeline polls each implementing source
- * with the leading token; the first non-undefined answer wins (registration
+ * with the leading token (Enter sources may opt in to any position); the first non-undefined answer wins (registration
  * order); no claimant → default sink. The hooks split because their timing
  * budgets differ: space fires mid-keystroke and must answer synchronously
  * from hot state, while enter may await the source's own warmup.
@@ -165,7 +165,18 @@ export interface InputTriggerSource {
   readonly order?: number
   /** Whether the menu renders the source-title row; defaults to true. */
   readonly showGroupTitle?: boolean
+  /** Enter hooks poll leading triggers by default; opt in to handle structured references elsewhere in the draft. */
+  readonly matchEnterPosition?: 'leading' | 'anywhere'
+  /** Explicit synchronous opt-in to arbitrate plain text; false preserves immediate ordinary sends. */
+  readonly matchEnterPlainText?: (session: ClientSessionContext) => boolean
   candidates(session: ClientSessionContext, req: CandidateRequest): Promise<readonly InputTriggerCandidate[]>
+  /**
+   * Notify when candidate availability changes without another editor gesture.
+   * @param session - Owning Session projection.
+   * @param listener - Invalidates its current query, including an automatically closed empty menu.
+   * @returns Removal called on source removal or Session disposal; explicit dismissal stays closed.
+   */
+  subscribeCandidates?(session: ClientSessionContext, listener: () => void): () => void
   /**
    * Synchronous breadcrumb rendered above this source's group, re-polled on
    * every hit. Implementing IS the participation claim; `undefined` means

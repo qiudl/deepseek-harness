@@ -6,7 +6,7 @@ import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { ConversationConfig } from '../types.ts'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import { IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, type BoundActions, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only service and declaration merges used by this assembly.
@@ -46,6 +46,7 @@ import { ConversationContent } from './skeleton/ConversationContent.tsx'
 import { ConversationPanel } from './skeleton/ConversationPanel.tsx'
 import { ConversationHeader } from './skeleton/ConversationHeader.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
+import { LocalSessionTakeover } from './skeleton/LocalSessionTakeover.tsx'
 import { InputBar } from './skeleton/InputBar.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { installStopShortcut } from './stop-shortcut.ts'
@@ -158,6 +159,10 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   const sessions = ctx.sessions
   const slots = ctx.slots
   const fileUploadLimit = config.maxConcurrentFileUploads
+  const inputToolbar: ObservableSnapshot<boolean> = {
+    getSnapshot: () => slots.entries('conversation.input.toolbar').length > 0,
+    subscribe: listener => slots.subscribe('conversation.input.toolbar', listener),
+  }
   const workspaceNavigation = ctx.get('uiWorkspace') as WorkspaceNavigation
   const uiConversation = new UiConversation(ctx, sessions)
   uiConversation.userText.register(sessionReferenceRule)
@@ -352,6 +357,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       'conversation.session': { kind: 'single', scope: 'session' },
       'conversation.composer': { kind: 'chain', scope: 'session' },
       'conversation.composer.bar': { kind: 'single', scope: 'session-maybe' },
+      'conversation.input.toolbar': { kind: 'list', scope: 'session' },
       'conversation.input.dock': { kind: 'list', scope: 'session' },
       'conversation.hero.frame': { kind: 'hoc', scope: 'root' },
       'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
@@ -366,11 +372,12 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     inject: (sessionId: SessionId | undefined): ConversationInjected => ({
       hooks: {
         composerBlock: sessionId === undefined ? ABSENT_BLOCK : composerBlocks.storeFor(sessionId),
+        inputToolbar,
       },
       moveDraft: (nextId) => {
         if (sessionId !== undefined && nextId !== sessionId) {
           const from = inputHub.shell(sessionId)
-          // A draft with a submission in flight stays with the Session that is admitting it.
+          // A draft locked by an admission transaction stays with its Session.
           if (from.snapshot.phase !== 'plain' && from.snapshot.phase !== 'claimed') return
           const draft = from.draftSnapshot
           const attachmentIds = from.snapshot.attachmentIds
@@ -456,6 +463,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     locale: NS,
     children: {
       'conversation.session.header.lineage': { kind: 'single', scope: 'session' },
+      'conversation.session.header.title': { kind: 'single', scope: 'session' },
       'conversation.session.header.actions': { kind: 'list', scope: 'session' },
       'conversation.session.header.utilities': { kind: 'list', scope: 'session' },
       'conversation.session.header.corner': { kind: 'single', scope: 'session' },
@@ -595,6 +603,11 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     yield registerSessionHeader()
     yield registerComposerBar()
   })
+
+  slots.inject('conversation.session.header.actions', () => slots.register({
+    name: 'conversation.session.header.actions', id: 'local-session-takeover',
+    order: 30, locale: NS,
+  }, LocalSessionTakeover))
 
   ctx.plugin(ConversationController, {
     input: inputHub,

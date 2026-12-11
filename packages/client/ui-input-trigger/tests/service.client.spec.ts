@@ -68,6 +68,28 @@ const claimOf = (token: string): CommandClaim =>
 /** One microtask hop: lets settled candidate promises flow into the store. */
 const tick = () => Promise.resolve()
 
+it('polls non-leading Enter only for an opted-in source and preserves registration precedence', async () => {
+  const ordinary = vi.fn(async () => undefined)
+  const inline = vi.fn(async () => ({ claim: claimOf('请 @Guide 检查') }))
+  const later = vi.fn(async () => undefined)
+  const source = (name: string, matchEnter: NonNullable<InputTriggerSource['matchEnter']>, anywhere = false): InputTriggerSource => ({
+    trigger: '@', name, candidates: async () => [], onPick: () => undefined, matchEnter,
+    ...(anywhere ? { matchEnterPosition: 'anywhere' as const } : {}),
+  })
+  const { controller, root } = controllerBench([source('ordinary', ordinary), source('inline', inline, true),
+    source('later', later, true)])
+  await root.plugin(() => {})
+  try {
+    expect(await controller.adjudicate('请 @Guide 检查', new AbortController().signal, { attachments: 0 }))
+      .toHaveProperty('claim')
+    expect(ordinary).not.toHaveBeenCalled()
+    expect(inline).toHaveBeenCalledTimes(1)
+    expect(later).not.toHaveBeenCalled()
+    await controller.adjudicate('@file note', new AbortController().signal, { attachments: 0 })
+    expect(ordinary).toHaveBeenCalledTimes(1)
+  } finally { await root.fiber.dispose() }
+})
+
 /** Direct controller bench: real scope tag + live roster array. */
 function controllerBench(sources: InputTriggerSource[] = [], key = 'a') {
   const root = new Context()
@@ -478,6 +500,53 @@ describe('programmatic source launcher', () => {
     expect(controller.launcher.getSnapshot()).toBeNull()
     expect(controller.menu.getSnapshot().groups.map(group => group.source)).toEqual(['command', 'skill'])
   })
+})
+
+it('opens the unchanged @ query when its source registers after typing', async () => {
+  const f = controllerBench(), late = readySource('@', 'slark-agent', [{ name: 'Guide · Project' }])
+  await f.root.plugin(() => {})
+  try {
+    f.controller.track('@Gui', 4, { tier: 'plain' }, 1)
+    expect(f.controller.menu.getSnapshot().open).toBe(false)
+    f.sources.push(late.source)
+    f.controller.sourceAdded(late.source)
+    await tick()
+    expect(f.controller.menu.getSnapshot().open).toBe(true)
+    expect(f.controller.menu.getSnapshot().groups[0]?.items[0]?.name).toBe('Guide · Project')
+  } finally { f.controller.dispose(); await f.root.fiber.dispose() }
+})
+
+it.each(['empty', 'pending', 'dismissed', 'removed', 'disposed', 'different-token'] as const)
+('updates a cold @ query on candidate readiness while respecting %s', async (mode) => {
+  let ready = false, notify: (() => void) | undefined
+  const held = Promise.withResolvers<readonly InputTriggerCandidate[]>()
+  const read = vi.fn(async () => ready ? [{ name: 'Guide · Project' }] : mode === 'pending' ? held.promise : [])
+  const source: InputTriggerSource & { subscribeCandidates(session: ClientSessionContext, listener: () => void): () => void } = {
+    trigger: '@', name: 'slark-agent', candidates: read, onPick: () => undefined,
+    subscribeCandidates: (_session, listener) => { notify = listener; return () => { notify = undefined } },
+  }
+  const f = controllerBench([source])
+  await f.root.plugin(() => {})
+  try {
+    f.controller.track('@Gui', 4, { tier: 'plain' }, 1)
+    await tick()
+    if (mode === 'dismissed') f.controller.dismiss()
+    if (mode === 'removed') { f.sources.length = 0; f.controller.sourceRemoved(source) }
+    if (mode === 'disposed') f.controller.dispose()
+    if (mode === 'different-token') f.controller.track('ordinary text', 13, { tier: 'plain' }, 2)
+    ready = true
+    notify?.()
+    await tick(); await tick()
+    if (mode === 'empty' || mode === 'pending') {
+      expect(f.controller.menu.getSnapshot().groups[0]?.items).toEqual([{ name: 'Guide · Project' }])
+      held.resolve([{ name: 'obsolete' }]); await tick()
+      expect(f.controller.menu.getSnapshot().groups[0]?.items).toEqual([{ name: 'Guide · Project' }])
+    } else {
+      expect(f.controller.menu.getSnapshot().open).toBe(false)
+      expect(read).toHaveBeenCalledTimes(1)
+    }
+    if (mode === 'removed' || mode === 'disposed') expect(notify).toBeUndefined()
+  } finally { held.resolve([]); f.controller.dispose(); await f.root.fiber.dispose() }
 })
 
 describe('scope-birth warm', () => {
@@ -1335,4 +1404,21 @@ describe('reference activation', () => {
     controller.dispose()
     expect(controller.openReference('skill', { ref: '/review' })).toBe(false)
   })
+})
+
+it('arbitrates plain text only while an explicit non-leading source opts in', async () => {
+  let enabled = false
+  const source: InputTriggerSource = { trigger: '@', name: 'plain', candidates: async () => [], onPick: () => undefined,
+    matchEnterPosition: 'anywhere', matchEnterPlainText: () => enabled, matchEnter: async () => undefined }
+  const f = controllerBench([source])
+  await f.root.plugin(() => {})
+  expect(f.controller.adjudicatesPlainText()).toBe(false)
+  enabled = true
+  expect(f.controller.adjudicatesPlainText()).toBe(true)
+  f.sources.splice(0)
+  expect(f.controller.adjudicatesPlainText()).toBe(false)
+  f.sources.push(source)
+  f.controller.dispose()
+  await f.root.fiber.dispose()
+  expect(f.controller.adjudicatesPlainText()).toBe(false)
 })

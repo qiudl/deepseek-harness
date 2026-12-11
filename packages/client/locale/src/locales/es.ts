@@ -42,6 +42,12 @@ export const es = {
   'json.label': 'JSON',
   'markdown.footnotes': 'Notas a pie de página',
   'markdown.truncatedCharacters': '… truncado a {total} caracteres',
+  'mobile.openNavigation': 'Abrir navegación',
+  'mobile.closeNavigation': 'Cerrar navegación',
+  'mobile.navigation': 'Navegación móvil',
+  'mobile.conversations': 'Conversaciones',
+  'mobile.chat': 'Chat',
+  'mobile.backToList': 'Volver a la lista',
   'number.thousand': '{value}K',
   'number.million': '{value}M',
 } satisfies Record<keyof typeof en, string>

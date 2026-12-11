@@ -235,6 +235,9 @@ export class WorkspaceController extends TypertRemoteService {
         items: items.map(item => ({ ...item, sessionIds: sessions(item.sessionIds) })),
         archivedSessionIds: sessions(value.archivedSessionIds),
         pinnedSessionIds: sessions(value.pinnedSessionIds),
+        ...(value.dedicatedCollaborationSessionIds === undefined ? {} : {
+          dedicatedCollaborationSessionIds: sessions(value.dedicatedCollaborationSessionIds),
+        }),
       }
     }
     for await (const frame of this.feed.follow(signal)) {
@@ -264,6 +267,9 @@ export class WorkspaceController extends TypertRemoteService {
           break
         case 'archived':
           yield { type: 'archived', archivedSessionIds: sessions(frame.archivedSessionIds) }
+          break
+        case 'dedicatedCollaboration':
+          yield { type: 'dedicatedCollaboration', sessionIds: sessions(frame.sessionIds) }
           break
         case 'pinned':
           yield { type: 'pinned', pinnedSessionIds: sessions(frame.pinnedSessionIds) }

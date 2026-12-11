@@ -297,10 +297,17 @@ describe('WorkspaceController commands', () => {
     stopListening()
     await expect(controller.unarchiveSession({ sessionId: session.id }))
       .resolves.toEqual({ archivedSessionIds: [] })
+    await ctx.workspaceRegistry.markCollaborationSession(session.id)
+    await expect(controller.archiveSession({ sessionId: session.id, stopActivity: true }))
+      .rejects.toMatchObject({ code: 'workspace/collaboration-force-archive-forbidden',
+        details: { sessionId: session.id } })
+    expect([...ctx.workspaceRegistry.archivedSessionIds]).toEqual([])
     stopReporting()
 
     await expect(controller.archiveSession({ sessionId: session.id }))
-      .resolves.toEqual({ archivedSessionIds: [session.id] })
+      .rejects.toMatchObject({ code: 'workspace/collaboration-archive-unavailable',
+        details: { sessionId: session.id } })
+    expect([...ctx.workspaceRegistry.archivedSessionIds]).toEqual([])
     await expect(controller.archiveSession({ sessionId: brandString<SessionId>('unknown') }))
       .rejects.toMatchObject({ code: 'session/not-found' })
     await expect(controller.unarchiveSession({ sessionId: session.id }))
@@ -370,6 +377,20 @@ describe('WorkspaceController commands', () => {
 })
 
 describe('WorkspaceController follow', () => {
+  it('preserves an older baseline without the optional dedicated Session list', async () => {
+    const { controller } = await harness()
+    const baseline = { items: [], archivedSessionIds: [], pinnedSessionIds: [] }
+    const read = vi.spyOn(WorkspaceFeed.prototype, 'baseline').mockReturnValue(baseline)
+    const abort = new AbortController()
+    const iterator = controller.follow(abort.signal)[Symbol.asyncIterator]()
+    try {
+      await expect(nextFrame(iterator)).resolves.toEqual({ type: 'baseline', value: baseline })
+    } finally {
+      abort.abort()
+      await iterator.return?.()
+      read.mockRestore()
+    }
+  })
   it('seeds a new feed from existing rows and rejects an inconsistent registry commit', async () => {
     const { ctx, root } = await harness()
     const existing = await ctx.workspaceRegistry.create(stageDir(root, 'existing'))
@@ -415,13 +436,34 @@ describe('WorkspaceController follow', () => {
     }
   })
 
+  it('publishes a dedicated collaboration Session in the live Workspace feed', async () => {
+    const { controller, ctx, root } = await harness()
+    const created = await controller.create({ path: stageDir(root, 'dedicated-feed') })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('dedicated-feed-session'), meta: { cwd: created.workspace.path } })
+    const workspace = ctx.workspaceRegistry.get(created.workspace.workspaceId)
+    if (!workspace) throw Error('Workspace missing')
+    await workspace.attachSession(session.id)
+    const feed = new WorkspaceFeed(ctx)
+    const abort = new AbortController()
+    const iterator = feed.follow(abort.signal)[Symbol.asyncIterator]()
+    try {
+      await expect(nextFrame(iterator)).resolves.toMatchObject({ type: 'baseline',
+        value: { dedicatedCollaborationSessionIds: [] } })
+      await ctx.workspaceRegistry.markDedicatedCollaborationSession(session.id)
+      await expect(nextFrame(iterator)).resolves.toEqual({ type: 'dedicatedCollaboration', sessionIds: [session.id] })
+    } finally {
+      abort.abort()
+      await iterator.return?.()
+    }
+  })
+
   it('starts with a complete baseline and emits committed increments in domain order', async () => {
     const { controller, ctx, root } = await harness()
     const abort = new AbortController()
     const iterator = controller.follow(abort.signal)[Symbol.asyncIterator]()
     await expect(nextFrame(iterator)).resolves.toEqual({
       type: 'baseline',
-      value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] },
+      value: { items: [], archivedSessionIds: [], dedicatedCollaborationSessionIds: [], pinnedSessionIds: [] },
     })
 
     const first = await controller.create({ path: stageDir(root, 'first') })
@@ -502,11 +544,15 @@ describe('WorkspaceController follow', () => {
     await workspace.attachSession(secret.id)
     await controller.pinSession({ sessionId: shared.id })
     await controller.pinSession({ sessionId: secret.id })
+    const hiddenDedicated = await createLiveSession(ctx, { id: brandString<SessionId>('hidden-dedicated') })
+    const visibleDedicated = await createLiveSession(ctx, { id: brandString<SessionId>('visible-dedicated') })
+    await ctx.workspaceRegistry.markDedicatedCollaborationSession(hiddenDedicated.id)
     ctx.remoteAccess.registerPolicy('test-guest', {
       bindings: () => [
         { role: FOLLOWER, resource: { kind: 'global' } },
         { role: WORKSPACE_VIEWER, resource: { kind: 'workspace', id: shownId } },
         { role: SESSION_VIEWER, resource: { kind: 'session', id: shared.id } },
+        { role: SESSION_VIEWER, resource: { kind: 'session', id: visibleDedicated.id } },
       ],
     })
     const guest: Principal = { kind: 'test-guest', guest: 'workspace-controller' }
@@ -517,9 +563,12 @@ describe('WorkspaceController follow', () => {
       value: {
         items: [expect.objectContaining({ workspaceId: shownId, sessionIds: [shared.id] })],
         archivedSessionIds: [],
+        dedicatedCollaborationSessionIds: [],
         pinnedSessionIds: [shared.id],
       },
     })
+    await ctx.workspaceRegistry.markDedicatedCollaborationSession(visibleDedicated.id)
+    await expect(nextFrame(iterator)).resolves.toEqual({ type: 'dedicatedCollaboration', sessionIds: [visibleDedicated.id] })
 
     await controller.rename({ workspaceId: hiddenId, title: 'still hidden' })
     await controller.rename({ workspaceId: shownId, title: 'renamed' })

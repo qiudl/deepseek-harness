@@ -1,8 +1,10 @@
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import {
+  AgentModel,
   agentEvents,
   installModelSelection,
+  foldModelSelection,
   type Agent,
   type AgentOptions,
   type ModelSelection,
@@ -14,7 +16,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { AgentModel, modelSelectionProjectionDefinition } from '../src/model-selection.ts'
+import { modelSelectionProjectionDefinition } from '../src/model-selection.ts'
 
 const INITIAL = { provider: 'alpha', model: 'a0' }
 const SIGNAL = new AbortController().signal
@@ -278,5 +280,46 @@ describe('installModelSelection()', () => {
     await expect(preStep(h.agent, selected, { messages: [], offered: [], step: 2 })).resolves.toMatchObject({
       messages: [expectedNotice('a0', 'a1')],
     })
+  })
+})
+
+
+describe('AgentModel durable selection', () => {
+  it('uses the live fallback until an explicit selection is recorded', async () => {
+    const { session } = await harness()
+    const model = new AgentModel(() => foldModelSelection(session.snapshotEvents()), session, INITIAL)
+    const fallback: { value: ModelSelection | undefined } = { value: undefined }
+    model.setFallback(() => fallback.value)
+    expect(model.selected()).toBeUndefined()
+    fallback.value = { provider: 'live', model: 'first' }
+    const value = model.selected()!
+    expect(value).toEqual(fallback.value)
+    fallback.value.model = 'second'
+    expect(value.model).toBe('first')
+    expect(model.selected()?.model).toBe('second')
+    model.select({ provider: 'chosen', model: 'fixed' })
+    expect(model.selected()).toEqual({ provider: 'chosen', model: 'fixed' })
+  })
+  it('keeps explicit selections durable while a turn pin controls request routing', async () => {
+    const { session } = await harness()
+    const model = new AgentModel(() => foldModelSelection(session.snapshotEvents()), session, { provider: 'default', model: 'default' })
+    const selected = { provider: 'new', model: 'model' }
+    model.pinTurn(4, { provider: 'old', model: 'model' })
+    model.select(selected)
+    expect(session.snapshotEvents().at(-1)).toMatchObject({ type: 'model/selection', data: selected })
+    const count = session.snapshotEvents().length
+    model.select(selected)
+    expect(session.snapshotEvents()).toHaveLength(count)
+    expect(model.current()).toEqual({ provider: 'old', model: 'model' })
+    model.releaseTurn(4)
+    expect(model.current()).toEqual(selected)
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(MemorySessionDataService)
+    const restored = await createUnpublishedSession(ctx, {
+      id: brandString<SessionId>('model-restored'), seed: session.snapshotEvents(),
+    })
+    const resumed = new AgentModel(() => foldModelSelection(restored.snapshotEvents()), restored, {})
+    expect(resumed.current()).toEqual(selected)
   })
 })

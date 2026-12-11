@@ -67,10 +67,10 @@ interface Agent {
   readonly id: SessionId
   /** Route fallback and output controls; live accessors apply until the Session records a selection or request. */
   readonly options: AgentOptions
-  /** The live session this agent drives; its log is the durable source of truth. */
-  readonly session: Session
   /** Agent-owned access to durable model selection for future steps. */
   readonly model: Model
+  /** The live session this agent drives; its log is the durable source of truth. */
+  readonly session: Session
   /** Agent-owned access to durable pending work. */
   readonly inbox: Inbox
   /** The current lifecycle state, mirrored on every `agent/status` transition. */
@@ -241,7 +241,19 @@ interface Model {
    * @param selection - complete provider, model, and optional explicit effort.
    */
   select(selection: Readonly<ModelSelection>): void
-
+  /** Read the choice for a future turn, ignoring any active pin.
+   * @returns the selected or fallback route.
+   */
+  selected(): Readonly<ModelSelection> | undefined
+  /** Pin the route for an admitted turn.
+   * @param turn - admitted turn number.
+   * @param selection - captured route.
+   */
+  pinTurn(turn: number, selection: ModelSelection): void
+  /** Release the route pin owned by a completed turn.
+   * @param turn - completed turn number.
+   */
+  releaseTurn(turn: number): void
 }
 ```
 
@@ -551,6 +563,12 @@ Source: [`packages/core/agent-default-model/src/index.ts`](../../packages/core/a
 Concrete agent factory and driver service.
 
 ```ts cordis-catalog
+/** Read only the actual startup handle after its own durability barrier; resume and unknown backends are unsupported.
+ * @param agent - Exact actual Agent published by this factory, not a reconstructed ID or caller object.
+ * @returns Header-only original birth/ownership metadata with a current synchronous lease fence.
+ */
+async readOriginalInvocationEntrySession(agent: Agent): Promise<OriginalInvocationEntrySessionWitness | undefined>
+
 /**
  * Create an agent and session under one caller-supplied identity, owned by
  * the accessing fiber. Constructor-driven config calls mint a fresh combined
@@ -1035,6 +1053,32 @@ One message entered the live inbox.
  * @mode emit
  */
 'agent/inbox/inserted'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage }): void
+```
+
+Types: [Scoped](scope.zh.md) · [UserMessage](session.zh.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
+<a id="agentpre-inbox--bail"></a>
+
+#### `agent/pre-inbox` — bail
+
+Admit one direct Agent input before its durable inbox splice. A listener may throw synchronously to refuse it; no inbox event or wake occurs then. This event does not run for driver-owned runtime context insertion. Listeners must finish synchronously and derive any state from a local committed view; asynchronous authorization cannot protect this splice.
+
+```ts cordis-catalog
+/**
+ * Admit one direct Agent input before its durable inbox splice. A listener
+ * may throw synchronously to refuse it; no inbox event or wake occurs then.
+ * This event does not run for driver-owned runtime context insertion.
+ * Listeners must finish synchronously and derive any state from a local
+ * committed view; asynchronous authorization cannot protect this splice.
+ * @param payload.agent - the agent receiving input.
+ * @param payload.message - the proposed input, including its source.
+ * @param payload.target - the resolved next-turn or next-step queue.
+ * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
+ * @mode bail
+ */
+'agent/pre-inbox'(this: Scoped<Agent>, payload: { agent: Agent; message: UserMessage; target: InboxTarget }): void
 ```
 
 Types: [Scoped](scope.zh.md) · [UserMessage](session.zh.md)

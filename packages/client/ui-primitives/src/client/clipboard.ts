@@ -18,7 +18,8 @@ async function writeWithClipboardApi(text: string): Promise<boolean> {
 }
 
 /**
- * Write text to the host clipboard, preferring the async Clipboard API and
+ * Write text to the host clipboard using the versioned Desktop bridge when present.
+ * The browser path uses the async Clipboard API,
  * falling back to `execCommand('copy')` when that API is missing (jsdom,
  * insecure contexts) or refuses the write (for example, a denied clipboard
  * permission). The fallback replaces the page selection and succeeds only while
@@ -27,6 +28,19 @@ async function writeWithClipboardApi(text: string): Promise<boolean> {
  * @returns true only when the host accepted the write.
  */
 export async function writeClipboard(text: string): Promise<boolean> {
+  const desktop = desktopClipboardHost()
+  if (desktop !== undefined) {
+    try {
+      const hello = await desktop.hello()
+      if (hello.protocol !== 1 || !hello.ok || !hello.features?.includes('clipboard-write-v1')) {
+        return false
+      }
+      const result = await desktop.writeClipboard(text)
+      return result.protocol === 1 && result.ok
+    } catch {
+      return false
+    }
+  }
   // lib.dom types clipboard non-optional, but insecure contexts omit it —
   // that runtime gap is exactly what this guard detects.
   /* oxlint-disable-next-line typescript/no-unnecessary-condition */
@@ -58,4 +72,24 @@ export async function writeClipboard(text: string): Promise<boolean> {
     if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
   }
   /* oxlint-enable typescript/no-deprecated */
+}
+
+interface DesktopHostResponse {
+  readonly ok: boolean
+  readonly protocol: number
+  readonly features?: readonly string[]
+}
+
+interface DesktopClipboardHost {
+  readonly hello: () => Promise<DesktopHostResponse>
+  readonly writeClipboard: (text: string) => Promise<DesktopHostResponse>
+}
+
+function desktopClipboardHost(): DesktopClipboardHost | undefined {
+  const candidate: unknown = Reflect.get(globalThis, '__DSH_DESKTOP_HOST__')
+  if (!candidate || typeof candidate !== 'object') return undefined
+  const value = candidate as Partial<DesktopClipboardHost>
+  return typeof value.hello === 'function' && typeof value.writeClipboard === 'function'
+    ? value as DesktopClipboardHost
+    : undefined
 }

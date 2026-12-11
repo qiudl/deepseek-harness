@@ -42,6 +42,29 @@ export class AcpModelControl {
     private readonly model: Model,
   ) {}
 
+  /** Capture the next prompt's route before admission.
+   * @returns a detached selection, or undefined when no route is configured.
+   */
+  snapshot(): ModelSelection | undefined {
+    const selected = this.model.selected()
+    return selected === undefined ? undefined : { ...selected }
+  }
+
+  /** Pin the route for one admitted turn.
+   * @param turn - admitted turn number.
+   * @param selection - route captured for the prompt.
+   */
+  pinTurn(turn: number, selection: ModelSelection): void {
+    this.model.pinTurn(turn, selection)
+  }
+
+  /** Release the completed turn's pin.
+   * @param turn - completed turn number.
+   */
+  releaseTurn(turn: number): void {
+    this.model.releaseTurn(turn)
+  }
+
   /**
    * Return the complete standard config-option state after prior mutations settle.
    * @param signal - optional catalog and exact-model cancellation.
@@ -61,7 +84,7 @@ export class AcpModelControl {
   set(configId: string, value: unknown, signal?: AbortSignal): Promise<SessionConfigOption[]> {
     return this.serialize(async () => {
       if (typeof value !== 'string') throw new AcpModelConfigError(`${configId} requires a select value`)
-      const current = this.model.current()
+      const current = this.model.selected()
       if (current === undefined) throw new AcpModelConfigError('this session has no model selection')
       if (configId === MODEL_CONFIG_ID) {
         const state = await this.state(signal)
@@ -100,7 +123,7 @@ export class AcpModelControl {
 
   /** Build detached model choices and the dependent reasoning option. */
   private async state(signal?: AbortSignal): Promise<ConfigState> {
-    const selected = this.model.current()
+    const selected = this.model.selected()
     if (selected === undefined) return { choices: new Map(), options: [] }
     let resolved: ModelSelection
     let routeAvailable = true

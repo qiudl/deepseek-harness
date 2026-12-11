@@ -53,7 +53,7 @@ async function standInAgent(id: SessionId, cwd: string): Promise<Omit<Agent, 'ct
   const unsupported = (): never => { throw new Error('this fixture does not drive an Inbox') }
   return {
     id, session, options: {}, status: 'idle',
-    model: { current: () => undefined, select: () => {} },
+    model: { current: () => undefined, selected: () => undefined, select: () => {}, pinTurn: () => {}, releaseTurn: () => {} },
     inbox: {
       nextTurn: [], nextStep: [], clear: unsupported, append: unsupported,
       prepend: unsupported, replace: unsupported, remove: unsupported, splice: unsupported,

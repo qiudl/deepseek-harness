@@ -2363,7 +2363,7 @@ describe('prompt images', () => {
     // A portalled image click must not collapse the row that owns the pill.
     expect(stepRows()).toHaveLength(1)
 
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(stepRows()).toHaveLength(1)
   })

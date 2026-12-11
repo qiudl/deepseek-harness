@@ -7,6 +7,7 @@ export { COLLAPSE_TIMINGS, FOLDED_REPLIES, type CollapseTiming, type FoldedRepli
 /** Presentation capabilities that one work-details mode enables. */
 export interface ChatPresentationPolicy {
   /** Preference identity for layout resets and diagnostics; renderers select the capabilities below. */
+  readonly separateProcess?: boolean
   readonly mode: TranscriptViewMode
   /** Saved collapse timing; completion retains the default immediate folding and scrolling. */
   readonly collapseTiming: CollapseTiming
@@ -96,15 +97,27 @@ export function presentationPolicyFor(
  * @param mode - live work-details mode.
  * @param collapseTiming - live Host-backed collapse timing.
  * @param foldedReplies - live Host-backed folded-reply choice.
+ * @param separateProcess - show execution details in the independent trajectory view.
  * @returns observable policy whose subscriptions follow all three preferences.
  */
 export function derivePresentationPolicy(
   mode: ObservableSnapshot<TranscriptViewMode>,
   collapseTiming: ObservableSnapshot<CollapseTiming>,
   foldedReplies: ObservableSnapshot<FoldedReplies>,
+  separateProcess = false,
 ): ObservableSnapshot<ChatPresentationPolicy> {
+  const nativePolicies = new Map<ChatPresentationPolicy, ChatPresentationPolicy>()
   return {
-    getSnapshot: () => presentationPolicyFor(mode.getSnapshot(), collapseTiming.getSnapshot(), foldedReplies.getSnapshot()),
+    getSnapshot: () => {
+      const policy = presentationPolicyFor(mode.getSnapshot(), collapseTiming.getSnapshot(), foldedReplies.getSnapshot())
+      if (!separateProcess) return policy
+      let native = nativePolicies.get(policy)
+      if (native === undefined) {
+        native = { ...policy, separateProcess: true, foldCompletedTurns: false }
+        nativePolicies.set(policy, native)
+      }
+      return native
+    },
     subscribe: (listener) => {
       const unsubscribeMode = mode.subscribe(listener)
       const unsubscribeTiming = collapseTiming.subscribe(listener)

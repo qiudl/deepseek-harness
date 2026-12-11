@@ -1,6 +1,6 @@
 /** Profile-owned configuration edits, serialized with Loader hot reload. */
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { Context, FiberState, Service } from '@deepseek-ai/cordis'
 import { parseEntryYaml, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
@@ -8,13 +8,29 @@ import type { Entry, EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-hmr'
 import { composeEntries, loadProfileDirectory, readProfilePatches, reconcileProfilePatches } from '@deepseek-ai/dsh-app-boot'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
-import { isMap, isNode, isSeq, parseDocument, Scalar, visit, type Document, type YAMLSeq } from 'yaml'
+import { isMap, isNode, isSeq, parseDocument, Scalar, stringify, visit, type Document, type YAMLSeq } from 'yaml'
+import z from '@deepseek-ai/schemastery'
+import {
+  mergeOwnerSettings, ownerSettingsOverride, ownerSettingsSection, ownerSettingsValues,
+  readOwnerSettings, replaceOwnerSettingsSection, updateOwnerSettingsValues,
+} from './owner-settings.ts'
+
+function settingsSchema(fiber: Entry['fiber']): z | undefined {
+  const schema = fiber?.runtime?.Config
+  return schema !== undefined && 'toJSON' in schema ? schema as z : undefined
+}
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Persistent edits to the active profile's plugin configuration. */
     configEditor: ConfigEditor
   }
+}
+
+/** Optional mutable settings authority supplied by an embedded Host. */
+export interface Config {
+  /** Absolute path to the owner-only settings file in the active migration generation. */
+  ownerSettingsPath?: string
 }
 
 function flatten(rows: EntryOptions[]): EntryOptions[] {
@@ -36,13 +52,55 @@ function deleteItem(document: Document, items: YAMLSeq, index: number): void {
 /** Persist complete raw configs and profile rows, and apply them through the normal Loader path. */
 export class ConfigEditor extends Service {
   static inject = ['loader', 'profileContext']
+  static Config = z.object({ ownerSettingsPath: z.string() })
+  private validatingEntry: Entry | undefined
 
-  constructor(private readonly ownerContext: Context) {
+  constructor(private readonly ownerContext: Context, private readonly options: Config = {}) {
     super(ownerContext, 'configEditor')
   }
 
-  /** The profile patch edited by this service. */
-  get documentPath(): string { return this.ownerContext.profileContext.patchPath }
+  async [Service.init](): Promise<void> {
+    const ownerContext = this.ownerContext
+    const path = this.options.ownerSettingsPath
+    if (path === undefined) return
+    if (!isAbsolute(path)) {
+      throw new Error('Owner settings path must be absolute')
+    }
+    readOwnerSettings(path)
+    ownerContext.on('internal/config', (fiber, next) => {
+      const raw: unknown = next()
+      const entry = fiber.entry
+      if (entry === undefined || entry === this.validatingEntry
+        || fiber.parent.fiber?.entry === entry
+        || entry.parent.tree.ctx.fiber.entry?.id !== 'include') return raw
+      const stored = ownerSettingsSection(readOwnerSettings(path).sections, entry.options.id)
+      const section = ownerSettingsValues(settingsSchema(fiber), stored)
+      return Object.keys(section).length === 0 ? raw : mergeOwnerSettings(raw, section)
+    }, { global: true })
+    // Bundle row order does not determine activation order. Consumers that started
+    // before this service need the same owner overlay as subsequently loaded rows.
+    for (const entry of this.entries()) {
+      const entryFiber = entry.fiber?.ctx.fiber
+      if (entryFiber === undefined) continue
+      const stored = ownerSettingsSection(readOwnerSettings(path).sections, entry.options.id)
+      if (Object.keys(ownerSettingsValues(settingsSchema(entryFiber), stored)).length === 0) continue
+      if (entryFiber.state === FiberState.ACTIVE) await entryFiber.update(entry.options.config, true)
+      else if (entryFiber.state === FiberState.LOADING) {
+        const stop = ownerContext.on('internal/status', (fiber) => {
+          if (fiber.ctx.fiber !== entryFiber || fiber.state === FiberState.LOADING) return
+          stop()
+          if (fiber.state === FiberState.ACTIVE) {
+            void Promise.resolve().then(() => fiber.update(entry.options.config, true)).catch((error: unknown) => {
+              ownerContext.logger.error(error)
+            })
+          }
+        }, { global: true })
+      }
+    }
+  }
+
+  /** The profile patch, or the Host-owned mutable settings document when configured. */
+  get documentPath(): string { return this.options.ownerSettingsPath ?? this.ownerContext.profileContext.patchPath }
 
   /** Addressable profile rows; nested Includes have independent configuration ownership.
    * @returns Active entries with unique profile patch ids.
@@ -62,9 +120,18 @@ export class ConfigEditor extends Service {
     const profile = this.ownerContext.profileContext
     const loaded = loadProfileDirectory('dsh', profile.dir, profile.installAnchor)
     const entries = this.entries()
+    const inserted = new Set(loaded.patches.flatMap(patch => patch.insert ?? []).map(row => row.id))
+    if (this.options.ownerSettingsPath !== undefined) {
+      const { sections } = readOwnerSettings(this.options.ownerSettingsPath)
+      const base = new Map(flatten(composeEntries([readProfilePatches('dsh', profile)])).map(row => [row.id, row.config]))
+      return entries.map(entry => ({ entry,
+        inherited: structuredClone((base.get(entry.options.id) ?? {}) as Record<string, unknown>),
+        override: ownerSettingsValues(settingsSchema(entry.fiber), ownerSettingsSection(sections, entry.options.id)),
+        inserted: inserted.has(entry.options.id),
+      }))
+    }
     // An own config key can replace inherited config even when its value is undefined.
     const overridden = new Set(loaded.patches.filter(patch => patch.insert === undefined && Object.hasOwn(patch, 'config')).map(patch => patch.id))
-    const inserted = new Set(loaded.patches.flatMap(patch => patch.insert ?? []).map(row => row.id))
     const composed = new Map<string, EntryOptions>()
     if (entries.some(entry => !overridden.has(entry.options.id))) {
       for (const row of flatten(composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches]))) {
@@ -181,6 +248,12 @@ export class ConfigEditor extends Service {
     await this.exclusive(async () => {
       if (requireActive && entry.fiber === undefined) throw new Error('Configuration entry is no longer available')
       const beforePatches = await this.synchronize(entry)
+      if (requireActive && this.options.ownerSettingsPath !== undefined) {
+        const fiber = entry.fiber
+        if (fiber?.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
+        await this.editOwnerSettings(entry, change, beforePatches, this.options.ownerSettingsPath, fiber)
+        return
+      }
       const id = entry.options.id
       const current = structuredClone((entry.options.config ?? {}) as Record<string, unknown>)
       const profile = this.ownerContext.profileContext
@@ -245,7 +318,7 @@ export class ConfigEditor extends Service {
     expected: ReadonlyMap<string, Record<string, unknown>>,
     rewrite: (document: Document, items: YAMLSeq) => void,
   ): Promise<void> {
-    const path = this.documentPath
+    const path = this.ownerContext.profileContext.patchPath
     let before: string
     try { before = await readFile(path, 'utf8') }
     catch (error) {
@@ -283,6 +356,44 @@ export class ConfigEditor extends Service {
       await this.reconcile(beforePatches).catch((restoreError: unknown) => {
         this.ownerContext.logger.warn('Prior profile patches did not reconcile after a rejected write', restoreError)
       })
+      throw error
+    }
+  }
+
+  private async editOwnerSettings(
+    entry: Entry,
+    change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    beforePatches: PatchOptions[],
+    path: string,
+    fiber: NonNullable<Entry['fiber']>,
+  ): Promise<void> {
+    const before = readOwnerSettings(path)
+    const base = flatten(composeEntries([beforePatches])).find(row => row.id === entry.options.id)
+    const inherited = structuredClone((base?.config ?? {}) as Record<string, unknown>)
+    const schema = settingsSchema(fiber)
+    const previous = ownerSettingsSection(before.sections, entry.options.id)
+    const current = mergeOwnerSettings(inherited, ownerSettingsValues(schema, previous)) as Record<string, unknown>
+    const next = change(current, inherited)
+    if (fiber.state !== FiberState.ACTIVE) throw new Error('Configuration plugin is no longer active')
+    if (!isDeepStrictEqual(next, mergeOwnerSettings(inherited, ownerSettingsValues(schema, next)))) {
+      throw new Error('Owner settings edits may change only volatile Config fields')
+    }
+    this.validatingEntry = entry
+    try {
+      fiber.resolveConfig(next)
+    } finally { this.validatingEntry = undefined }
+    const values = updateOwnerSettingsValues(schema, previous, ownerSettingsOverride(inherited, next))
+    const document = stringify(replaceOwnerSettingsSection(before.sections, entry.options.id, values))
+    await writeFileAtomic(path, document, { mode: 0o600 })
+    try {
+      // The raw Loader row can be unchanged while its external settings changed.
+      // noSave keeps Cordis' update hook from persisting a second configuration authority.
+      await fiber.update(inherited, true)
+      await this.reconcile(beforePatches, [entry.options.id])
+    } catch (error) {
+      await writeFileAtomic(path, before.text, { mode: 0o600 })
+      await fiber.update(inherited, true)
+      await this.reconcile(beforePatches, [entry.options.id])
       throw error
     }
   }

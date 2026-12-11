@@ -42,6 +42,8 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'llm/listProviders': 'reader-global-read', // the page lists providers
   'desktopFiles/canOpen': 'reader-global-read', // the page asks whether a path can be opened
   'models/catalog': 'reader-global-read', // the page reads the model catalog
+  'session/canOpenWorkspacePath': 'reader-global-read', // the existing carrier checks desktop support
+  'session/modelCatalog': 'reader-global-read', // existing clients read the model catalog
   'pluginEvents/follow': 'reader-global-read', // the page follows the plugin graph; the Host sends a non-owner schema defaults, never configured values
   'productAnalytics/enabled': 'reader-global-read', // the page asks whether this host accepts analytics
   'productAnalytics/report': 'reader-global-read', // the page reports its own product events
@@ -54,7 +56,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
 
   // ── reader-session-read ─────────────────────────────────────────────────────────────
   'commands/list': 'reader-session-read', // the page lists slash commands for a visible Session (also granted globally)
-  'fileReferences/list': 'reader-session-read', // the reader lists files of a Session workspace it can read
+  'fileReferences/list': 'reader-session-read', // the page finds file references for a visible Session
   'fileUploads/upload': 'reader-session-read', // the reader attaches a file to a Session it can see; visibility alone decides
   'session/control': 'reader-session-read', // the page follows a visible Session control stream (also granted globally)
   'session/list': 'reader-session-read', // the page lists Sessions (also granted globally)
@@ -65,8 +67,8 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'goals/create': 'reader-session-read', // the page creates a goal on a visible Session
   'goals/pause': 'reader-session-read', // the page pauses the goal of a visible Session
   'goals/resume': 'reader-session-read', // the page resumes the goal of a visible Session
-  'job/list': 'reader-session-read', // the page lists the background jobs of a visible Session
   'job/follow': 'reader-session-read', // the page follows one background job of a visible Session
+  'job/list': 'reader-session-read', // the page lists background jobs of a visible Session
   'sessionReferenceResolver/candidates': 'reader-session-read', // the page lists sessions for an @ reference
   'userQuestions/answer': 'reader-session-read', // the page answers a pending question of a visible Session
   'userQuestions/attachWait': 'reader-session-read', // the page joins a pending question of a visible Session
@@ -117,8 +119,16 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
   'job/kill': 'owner-only', // owner background jobs
+  'session/collaborationMembership': 'owner-only', // private Host operation
+  'session/collaborationSources': 'owner-only', // private Host operation
+  'session/delete': 'owner-only', // private Host operation
+  'skills/inspectProfile': 'owner-only', // private Host operation
+  'skills/profileCatalog': 'owner-only', // private Host operation
   'session/create': 'owner-only', // owner creates a Session
   'models/initializeDefaultModel': 'owner-only', // owner initializes the deployment default model
+  'session/initializeDefaultModel': 'owner-only', // existing owner carrier initializes the default
+  'session/openWorkspacePath': 'owner-only', // existing owner carrier opens a verified path
+  'session/workspacePathApplications': 'owner-only', // existing owner carrier lists file applications
   'desktopFiles/open': 'owner-only', // owner opens or reveals a Host path on the desktop
   'session/search': 'owner-only', // owner searches across Sessions
   'session/selectModel': 'owner-only', // owner selects a Session model

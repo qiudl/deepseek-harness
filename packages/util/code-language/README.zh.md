@@ -28,6 +28,10 @@ kind: "package-library"
 
 -----
 
+## KV Cache effect
+
+此表不改变请求前缀；消费方可能在工具结果中包含语言提示。
+
 ## 已知限制与暂缓事项
 
 <a id="known-limitations-and-deferred-work"></a>

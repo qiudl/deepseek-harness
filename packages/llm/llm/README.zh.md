@@ -23,6 +23,7 @@ kind: "package-reference"
 -----
 
 <a id="use-this-package"></a>
+
 ## 使用本包
 
 `listModels` 描述目录驱动界面提供的模型。核心解析与流式调用仍可接受未列出的 ID。GUI 的模型选择与提交要求模型出现在目录中，`isModelInCatalog(provider, model)` 判断这一点；供 GUI 使用的适配器必须实现 `listModels`，公布其可用模型。基类实现返回空列表，因此不向 GUI 提供模型。条目可选的 `badge` 包含选择器文字（单一文字，或以小写语言 id 为键且包含 `en` 的译文）和 `neutral`、`info`、`success` 或 `warning` 语调；`resolveModelInfo` 不返回它，模型请求也不携带它。 提供方在公布的目录变化时发出 `llm/models-updated(provider)`；客户端重新加载完整目录，省略的角标也随之清除。
@@ -63,6 +64,8 @@ for await (const chunk of ctx.llm.stream({
 
 辅助请求的生产方通过扩展 `@deepseek-ai/dsh-llm/types` 中的 `LlmRequestPurposeMap` 声明自己的 `purpose`，每个键映射到 `true`。`GenerateOptions.purpose` 接受已声明的键，普通对话请求则省略它。构造辅助请求前，应导入生产方包或其公开类型。适配器将用途作为模型不可见的传输元数据传递，并在遇到不熟悉的用途时继续处理请求。
 
+`prepareSnapshot(config, signal)` 准备一次性调用，适配器已捕获连接及解析后的凭据。它在异步工作前复制 config，并将所属操作的取消信号保留到发送。冻结的公开 `snapshot` 包含 provider、model、可选有效推理强度、十进制准备代次及 SHA-256 注册指纹，不含凭据。每次成功准备都会取得不同代次，即使设置相同。指纹标识运行时注册，路由替换或重启后变化，不证明软件身份，也不对配置密钥计算摘要。不支持完整捕获的适配器以 `PREPARED_SNAPSHOT_UNSUPPORTED` 拒绝；普通 `prepareCall()` 保留现有行为。准备句柄仅在当前进程有效，重启后不能从公开元数据重建。
+
 `GenerateOptions.messages` 接受持久 `Message` 值和仅供请求使用的 `RequestUserInput` 值。仅供请求使用的输入包含 user-role 内容，不含 `id` 或 `source`；Session 写入和 Agent 投递仍然要求持久消息。调用方必须在流结束前保持辅助输入不变。会记录完整请求的调用方（例如会话标题生成）必须使用持久消息。
 
 `prepareCall(config, signal, configure?)` 接受具体的 `LlmCallConfig` 值。可选的同步纯函数 `ConfigureCall` 接收已分离且深度冻结的 `LlmCallControls`，以及捕获的适配器代次所提供的模型元数据。调用方可组合普通函数来选择具体控制项；后执行的写入替换先前的值。准备操作保留捕获的路由，为省略的控制项应用默认值，校验结果，再返回用于记录与分发的冻结配置。回调失败或取消会在分发前拒绝。准备操作要求注册适配器。
@@ -101,6 +104,7 @@ const configure = (maxTokens: number): ConfigureCall =>
 -----
 
 <a id="understand-the-implementation"></a>
+
 ## 理解实现
 
 <details>
@@ -150,6 +154,7 @@ const configure = (maxTokens: number): ConfigureCall =>
 -----
 
 <a id="further-exploration"></a>
+
 ## 进一步探索
 
 当包级约定不够用时阅读以下页面。它们从共享类型逐步进入具体适配器、重试执行器与计量服务。
@@ -164,7 +169,10 @@ const configure = (maxTokens: number): ConfigureCall =>
 
 -----
 
+Prepared `stream(options, assertRequest?)` 在中间件及请求投影之后、捕获的适配器发送之前执行可选 Host 断言。受约束请求保留原取消信号，并在验证后深度冻结。重复末端 continuation 不能再次发送同一个已准备调用；断言失败成为终止错误。中间件直接替换整个流时不会运行该断言，因此受约束调用方必须拒绝没有断言执行证据的输出。
+
 <a id="model-experience"></a>
+
 ## 模型体验
 
 没有直接影响，因为 LLM 服务不添加内容；适配器决定何时添加本包导出的共享图片描述符与逐图片占位符。
@@ -177,7 +185,6 @@ const configure = (maxTokens: number): ConfigureCall =>
 
 <a id="known-limitations-and-deferred-work"></a>
 
-
 这些限制说明本服务在哪里停止、由其他包或未来工作接续。它们是当前包约束，不是任务积压。
 
 - **本服务不提供重试执行、缓存或速率限制**——提供方注册会存储重试策略，但一次流仍是一次提供方尝试；`@deepseek-ai/dsh-llm-retry` 在持久 agent 步骤边界上执行该策略。
@@ -189,6 +196,7 @@ const configure = (maxTokens: number): ConfigureCall =>
 - **工具更新需要会话历史** — `GenerateOptions.tools` 包含当前有效定义。`toolHistory` 提供 `Session.toolHistory()` 派生的初始声明及已解析历史定义的添加记录。适配器分发时，`projectToolUpdates` 构造延迟声明，并在 `in-history` 模式保留已移除定义；`addition-only` 省略已移除定义和移除消息。在 addition-only 路由移除任何工具或向空工具集添加工具时，使用该次更新后的可用声明重建基线。延迟声明也计入已有工具。已被取代的工具块会被省略，其他内容保留；后续添加仍保持延迟加载。不支持更新的路由接收有效工具，不携带 developer 消息或 `deferLoading`。缺少历史或请求前缀遗漏已记录更新时，回退为当前声明且不发送 developer 消息。显式延迟工具仅在已有添加记录将其激活时，才会在重建时变为立即加载；尚未激活的声明仍保持延迟加载。
 
 <a id="dev-note"></a>
+
 ### 开发备注
 
 <details>
@@ -203,3 +211,5 @@ const configure = (maxTokens: number): ConfigureCall =>
 - `llm/adapters-updated` 事件按设计不携带载荷；消费方重新读取注册表，而不是在事件中接收新拓扑。
 
 </details>
+
+`bindRequestTrace` 将已持久化的 W3C 传输关联绑定到不可变中间件请求。最终适配器边界将关联复制到 `GenerateOptions.traceparent`，不修改冻结请求或模型可见消息。`requestTraceHeaders` 校验 trace，并移除大小写不敏感的部署请求头冲突。关联信息不具有授权含义。

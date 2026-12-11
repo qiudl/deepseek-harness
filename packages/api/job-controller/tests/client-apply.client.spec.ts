@@ -21,6 +21,7 @@ async function mount(): Promise<{ ctx: Context; observeCalls: unknown[]; rowsCal
   const rowsCalls: unknown[] = []
   const killCalls: unknown[] = []
   const connection: ConnectionHandle = {
+    isRemoteHost: false,
     interactions: 'answer',
     openWebSocket: () => { throw new Error('unexpected WebSocket') },
     isLoopback: true,

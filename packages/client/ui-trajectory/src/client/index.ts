@@ -82,8 +82,11 @@ export function apply(ctx: Context): void {
     id: 'trajectory',
     order: 10,
     locale: NS,
-    label: () => t('view.trajectory'),
-    children: { 'conversation.trajectory.images': { kind: 'single', scope: 'session' } },
+    label: () => t(document.documentElement.dataset.dshNative === 'true' ? 'view.thinking' : 'view.trajectory'),
+    children: {
+      'conversation.trajectory.external': { kind: 'list', scope: 'session' },
+      'conversation.trajectory.images': { kind: 'single', scope: 'session' },
+    },
     inject: (sessionId: SessionId): TrajectoryViewInjected => {
       const session = ctx.sessions.binding(sessionId)?.session
       if (session === undefined) {

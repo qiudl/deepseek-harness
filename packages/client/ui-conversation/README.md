@@ -112,6 +112,10 @@ Drafts retain plain text and file, folder, and Session reference chips across Se
 
 A claimed command is one atomic chip at the start of the draft, and the claim lasts exactly as long as that chip. Deleting the arguments and separator keeps the claim. At the chip's edge, the first Backspace or Delete selects the whole chip and the next one removes it and releases the claim, leaving the arguments as plain text; any other key, a click, or a caret move clears the selection. Text or a line break inserted before the chip turns it back into its literal token and releases the claim, and undo restores a deleted chip together with its claim. The persisted draft records the chip's token, so a reload rebuilds the chip once the command catalog resolves the claim; editing the draft first keeps the literal token, which Enter still submits as the command. The same rules apply to every command and locale, including `/goal`, `/目标`, `/plan`, and `/计划`. Command hints and ordinary placeholders remain hidden throughout IME composition and reappear only after the editor commits the final text and the corresponding input is empty.
 
+Drafts containing structured references pass through Enter adjudication even when ordinary text precedes the reference. Sources opt in to handling non-leading references through the trigger pipeline. A draft-bound claim may declare `retainOnFailure: false`; failure preserves the editor contents and returns to plain mode so the next send reads the edited draft again. Other command claims keep their existing failure-retention rules.
+
+The input shell arbitrates structured references and plain text only when the current trigger controller explicitly requests it. Plain-text participation uses the same frozen submit attempt, cancellation, draft retention and first-owner dispatch as command and reference sends. With no participating source, ordinary messages keep their immediate send path.
+
 Workspace selection uses `uiWorkspace.openWorkspace` to prepare the target and commit navigation. Draft content, including structured references, and attachments move in its synchronous preparation callback only while that request is current and no submission is in flight; later navigation, owner disposal, or a submission in flight leaves the original draft in its Session.
 
 The package occupies the root-scoped `main` key `conversation`. Its `main.conversation` shell keeps the resident `conversation.header` outside the optional-Session `conversation.content` Component Factory. The header hosts root-scoped navigation without a selected Session; titles, actions, and View tabs remain in its strict Session child. The Factory owns the shared body and Composer, reads the current Session through its standard Hook, and exposes strict-Session `views` plus root-scoped `widthControls` local positions. Its default adapter renders the existing `conversation.session` entry, while the main occurrence selects the width handles; an embedded occurrence can replace `views` and omit those handles without rendering the main Header. Every occurrence passes `onWorkspaceSelected`, which decides what a Workspace picked in the Hero does. It receives the Workspace and an `adopt` function, resolves that Workspace's blank Session, shows it in place of the Session shown before, and calls `adopt` with it in the same step while it retains both Sessions; `adopt` moves the draft. The main occurrence opens the blank as the main Session, and an embedded owner may show it itself. A pick the owner no longer wants resolves without calling `adopt`; a failed pick rejects, its owner reports the failure, and the Hero returns to the Workspace it showed. An embedded occurrence may also pass `headline`, which replaces the Hero headline and preview badge. The shared body and Composer register the queue and Todo docks. The Todo dock uses the shared panel elevation above the composer; its rows use the shared idle, ongoing, and done markers for pending, in-progress, and completed items. `ctx.uiSession.provide()` materializes the Conversation and input sources from the same Session binding and supplies `inputActions` as a stable standard prop.
@@ -165,6 +169,10 @@ File chips and editable skill references share a whole-reference hover backgroun
 When another writer owns the Session, the send-error toast asks the user to quit other running DSH instances and retry.
 
 Two independent Escape presses in the focused Chat or Composer stop its current running turn and preserve queued messages. The interval comes from the shortcuts plugin’s `stopSequenceMs` configuration (500 ms by default). A menu, approval, modal, terminal, embedded webpage, composition, repeated key, changed input region, Session or turn breaks the sequence. The shortcut uses the same scoped cancellation as the Stop button. The plugin registers Stop as a fixed action in the `input` display group. Its registration reserves plain Escape against editable shortcuts and supplies the `Esc Esc` sequence shown in the Stop button’s hover and keyboard-focus tooltip.
+
+Session-scoped extensions contribute compact controls beside the workspace and Agent preset through `conversation.input.toolbar`. This row stays above the composer in blank conversations and, when an extension contributes a toolbar entry, active conversations; larger status content remains in `conversation.input.dock`.
+
+The current ordinary Session title has one optional `conversation.session.header.title` slot. A domain may occupy it with an identity switcher; the default title remains the fallback. This replaces only that title, retaining the shared actions, utilities and View tabs. Ancestor and subagent lineage keep their own existing slot. Before the first message, this slot is still available with an empty `displayTitle` and no fallback; a domain switcher can remain visible while ordinary blank-Session chrome stays hidden.
 
 ### Control geometry
 
@@ -226,7 +234,10 @@ The selector must be a pure function of the owner currency. Its non-null return 
 
 Session title context gestures use the shared [context menu](../ui-context-menu/README.md) with the clicked breadcrumb’s Session. The reusable image gallery receives `getTriggerProps` from its Factory’s injected `useContextMenu` hook.
 
+An independent-history owner can register a readonly activity source on a Conversation binding. Present records activate the existing Session view even when the ordinary Session remains blank; this does not create a Session event or start an Agent. The binding observes activity only while its snapshot has readers, stops observations after the last reader leaves, and removes activity when its owner or Session is disposed.
+
 <a id="model-experience"></a>
+
 ## Model Experience
 
 ### Manual continuation request
@@ -266,3 +277,7 @@ Serialization of the empty retry message depends on the adapter. Prefix reuse de
 None.
 
 </details>
+
+**Runtime invariant:** No companion is published. Conversation Definitions, target builders, and Views are already validated by their owning registries and the Slot ledger.
+
+External activity owners can retain a Session's shell through `ConversationBinding.retainActivity(target)` and release it when their current authorized history becomes empty or their owner is disposed. This permits views of external work before an ordinary chat turn exists; it does not change Session blank state or append model-visible events.

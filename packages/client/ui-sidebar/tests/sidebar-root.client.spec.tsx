@@ -80,6 +80,7 @@ function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts 
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector(panels)} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector(shortcuts)}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={startSession} toggleSidebar={toggleSidebar} trackEntryClick={trackEntryClick} t={t}
@@ -184,6 +185,47 @@ describe('SidebarRoot shell', () => {
     expect(bound.defaultPrevented).toBe(true)
   })
 
+  it('switches the desktop browser tab and follows the mobile collaboration section', () => {
+    const rendered: string[] = []
+    const toggleSidebar = vi.fn()
+    let collaborationOwner: SidebarSectionOwnerProps | undefined
+    const props = { useContextMenu: contextMenuHook(), ...responsiveHooks(), ...themeHooks(),
+      drawer: false, animating: false, collapsed: false, width: 300, mobileSection: undefined as 'collaboration' | 'ordinary' | undefined,
+      useSessions: neverHook, useSessionStatus, useSessionRetainInfo: neverHook,
+      usePanelInfo, selectPanel: () => {}, usePanels: (select: (rows: never[]) => unknown) => select([]),
+      useShortcuts: (select: (rows: never[]) => unknown) => select([]),
+      useCollaborationAvailable: (select: (available: boolean) => unknown) => select(true),
+      useEntryPins: (select: (ids: never[]) => unknown) => select([]),
+      useEntryActions: (select: (available: boolean) => unknown) => select(false),
+      setPinned: vi.fn(), trackEntryClick: vi.fn(), ...allowAllAccess,
+      useResource, useWorkspaces: neverHook, startSession: vi.fn(), toggleSidebar, t,
+      renderFactorySlot: () => null,
+      renderSlot: (key: string, owner: unknown) => {
+        rendered.push(key)
+        if (key === 'sidebar.collaboration') collaborationOwner = owner as SidebarSectionOwnerProps
+        return <span data-testid={key}>{key}</span>
+      },
+    } as SidebarRootComponentProps
+    const view = render(<SidebarRoot {...props} />)
+    expect(screen.getByRole('tab', { name: /Collaboration/ }).getAttribute('aria-selected')).toBe('false')
+    expect(screen.getByTestId('sidebar.workspaces')).toBeTruthy()
+    expect(screen.getByTestId('sidebar.collaboration.badge')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: /Collaboration/ }))
+    expect(screen.getByRole('tab', { name: /Collaboration/ }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('sidebar.collaboration')).toBeTruthy()
+    collaborationOwner?.expandSidebar()
+    expect(toggleSidebar).not.toHaveBeenCalled()
+    view.rerender(<SidebarRoot {...{ ...props, collapsed: true }} />)
+    collaborationOwner?.expandSidebar()
+    expect(toggleSidebar).toHaveBeenCalledOnce()
+    view.rerender(<SidebarRoot {...props} />)
+    fireEvent.click(screen.getByRole('tab', { name: /Conversations/ }))
+    expect(screen.getByTestId('sidebar.workspaces')).toBeTruthy()
+    view.rerender(<SidebarRoot {...{ ...props, mobileSection: 'collaboration' }} />)
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.getByTestId('sidebar.collaboration')).toBeTruthy()
+    expect(rendered).toContain('sidebar.collaboration.badge')
+  })
   it('advertises the effective new-session binding', () => {
     const shortcut: ShortcutCatalogEntry = { id: 'session.new' as ShortcutCommandId, label: 'New', aliases: [],
       binding: null, modified: true, conflicts: [], issue: null, keys: ['Ctrl', 'N'], aria: 'Control+N' }
@@ -204,7 +246,8 @@ describe('SidebarRoot shell', () => {
       {...responsiveHooks()} {...themeHooks()}
       {...allowAllAccess}
       usePanels={select => select([])} useEntryPins={select => select([])}
-      useEntryActions={select => select(false)} setPinned={vi.fn()} useShortcuts={select => select([shortcut])} />)
+      useEntryActions={select => select(false)} setPinned={vi.fn()} useShortcuts={select => select([shortcut])}
+      useCollaborationAvailable={select => select(false)} />)
     const button = screen.getByRole('button', { name: 'New session' })
     expect(screen.getByRole('button', { name: 'Open sidebar' }).hasAttribute('data-sidebar-opener')).toBe(true)
     expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+N')
@@ -249,6 +292,7 @@ describe('SidebarRoot shell', () => {
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       useRemoteAccess={useRemoteAccess}
@@ -282,6 +326,7 @@ describe('SidebarRoot shell', () => {
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
@@ -307,6 +352,7 @@ describe('SidebarRoot shell', () => {
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
@@ -336,6 +382,7 @@ describe('SidebarRoot shell', () => {
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={startSession} toggleSidebar={vi.fn()} trackEntryClick={trackEntryClick} t={t}
@@ -388,6 +435,7 @@ describe('SidebarRoot shell', () => {
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
@@ -460,6 +508,7 @@ describe('SidebarRoot shell', () => {
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
+      useCollaborationAvailable={selector => selector(false)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}

@@ -708,7 +708,7 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, SPAWN_TIMEOUT_MS + 30_000)
 
-  it('creates and then replaces a custom profile from the shipped web template before booting it', async () => {
+  it('creates a custom profile once and preserves it on a repeated request', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-from-default-profile-'))
     try {
       const created = await runBuiltBin(
@@ -736,9 +736,9 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
         ['rescue', '--from-default-profile', 'web', '--help'],
         { DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1' },
       )
-      expect(repeated.code).toBe(0)
-      expect(repeated.stderr).toBe('')
-      expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).not.toContain('local-change')
+      expect(repeated.code).toBe(1)
+      expect(repeated.stderr).toContain('already exists')
+      expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toContain('local-change')
 
       const reopened = await runBuiltBin(
         ['rescue', '--help'],

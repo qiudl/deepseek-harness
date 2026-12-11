@@ -10,7 +10,7 @@ import { checkSessionLog, interruptedTurnClosers, SessionLogOffset } from '@deep
 import type { CheckSessionLogResult, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { appendInheritedSeedMarker, SESSION_DATA_CORRUPT, SessionDataService } from '@deepseek-ai/dsh-session-data'
 import type {
-  ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
+  OriginalSessionStorage, ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
 } from '@deepseek-ai/dsh-session-data'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionAccess, SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
@@ -35,7 +35,16 @@ export class PersistedSessionDataService extends SessionDataService {
       ...parentSource === undefined ? {} : { parentSource: { ...parentSource, events: log.events } },
       ...signal === undefined ? {} : { signal },
     })
-    return new PersistedSessionData(log, this.ctx, { handle, storedCount: parentSource === undefined ? 0 : log.events.length })
+    const readSnapshot = handle.runtimeEntrySnapshot?.bind(handle)
+    const originalStorage: OriginalSessionStorage | undefined = readSnapshot === undefined ? undefined : Object.freeze({
+      backendIdentity: persistence.identity,
+      header: handle.header,
+      inheritedEventCount: handle.inheritedEventCount,
+      readSnapshot,
+    })
+    return new PersistedSessionData(log, this.ctx, {
+      handle, storedCount: parentSource === undefined ? 0 : log.events.length,
+    }, originalStorage)
   }
 
   open(id: SessionId, options: SessionDataWriteOptions): Promise<SessionData>

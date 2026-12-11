@@ -115,6 +115,8 @@ export interface ClientTransportHooks {
    * transport can set this; served pages never carry the global at all.
    */
   ownsHost?: boolean
+  /** This shell connects to another machine's Host; page localhost never grants Host-local privileges. */
+  remoteHost?: boolean
   /** Authenticated WebSocket factory; omission uses the browser API and its cookie jar. */
   createWebSocket?: ConnectionWebSocketFactory
   /** Host base URL for desktop or Node sockets; omission uses the document base. */
@@ -154,8 +156,11 @@ export interface ConnectionHandle {
    * Whether the privileged surface is reachable: the page authority is
    * loopback, the transport declares the page owns the Host
    * ({@link ClientTransportHooks.ownsHost}), or the context is not a browser.
+   * A remote Host carrier overrides all three local classifications.
    */
   readonly isLoopback: boolean
+  /** The carrier connects to another machine; a presentation fact, never an authority grant. */
+  readonly isRemoteHost: boolean
   /** Current Remote event generation and the Host facts carried by its opening frame. */
   readonly generation: ConnectionGenerationState
   /** Current recovery lifecycle for connection-specific consumers. */
@@ -272,7 +277,9 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
   const handle: ConnectionHandle = {
     interactions,
     openWebSocket: path => openConnectionWebSocket(path, transport?.createWebSocket, transport?.streamBaseUrl),
-    isLoopback: transport?.ownsHost === true || pageLocation === undefined || isLoopbackHostname(pageLocation.hostname),
+    isRemoteHost: transport?.remoteHost === true,
+    isLoopback: transport?.remoteHost === true ? false
+      : transport?.ownsHost === true || pageLocation === undefined || isLoopbackHostname(pageLocation.hostname),
     generation: {
       getSnapshot: () => generation,
       subscribe: (listener) => {

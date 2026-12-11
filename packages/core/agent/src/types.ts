@@ -121,3 +121,6 @@ declare module '@deepseek-ai/dsh-session/types' {
     'model/selection': ModelSelection
   }
 }
+
+/** Model-selection value shared with Host consumers. */
+export type ModelSelectionValue = ModelSelection

@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
-import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import AgentRegistry, { AgentModel, foldModelSelection } from '@deepseek-ai/dsh-agent'
+import { createInboxStub, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -27,18 +27,24 @@ async function expectFailure(operation: Promise<unknown>, code: string): Promise
   await expect(operation).rejects.toMatchObject({ code })
 }
 
-/** The Agent controller with a fixed Agent composition, and optionally a fixed creation outcome. */
-function controllerAgents(
-  ctx: Context,
-  fixed: {
-    readonly composeAgent?: ApiSessionAgentController['composeAgent']
-    readonly createSession?: ApiSessionAgentController['createSession']
-  } = {},
-): ApiSessionAgentController {
-  const agents = new ApiSessionAgentController(ctx)
-  vi.spyOn(agents, 'composeAgent').mockImplementation(fixed.composeAgent ?? (() => Promise.resolve({ setup: () => {} })))
-  if (fixed.createSession !== undefined) vi.spyOn(agents, 'createSession').mockImplementation(fixed.createSession)
-  return agents
+function controllerAgents(ctx: Context, overrides: Partial<ApiSessionAgentController> = {}): ApiSessionAgentController {
+  const controller = new ApiSessionAgentController(ctx)
+  return Object.assign(controller, {
+    createSession: async ({ sessionId = brandString<SessionId>('session-created'), cwd }: { sessionId?: SessionId; cwd: string }) => {
+      const session = await createLiveSession(ctx, { id: sessionId, meta: { cwd } })
+      const agent: Agent = {
+        id: sessionId, session, ctx, options: {}, status: 'idle', inbox: createInboxStub(),
+        model: new AgentModel(() => foldModelSelection(session.snapshotEvents()), session, {}),
+        send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
+        runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve(),
+      }
+      return { agent, agentPreset: undefined }
+    },
+    adoptExactSession: () => Promise.reject(new Error('unexpected exact adoption')),
+    composeAgent: () => Promise.resolve({ setup: () => {} }),
+    presetForSession: () => undefined,
+    presetForObservation: () => undefined,
+  }, overrides)
 }
 
 /** A creation outcome that publishes `sessionId` in `cwd` as a stand-in Agent. */
@@ -65,6 +71,58 @@ async function baseContext(): Promise<Context> {
 }
 
 describe('Session creation failures', () => {
+  it('routes exact adoption to the named identity and never mints a replacement', async () => {
+    const ctx = await baseContext()
+    const id = brandString<SessionId>('exact-adoption')
+    const session = await createLiveSession(ctx, { id, meta: { cwd: '/workspace' } })
+    const adoptExactSession = vi.fn(() => Promise.resolve({ agent: { id, session } as Agent, agentPreset: undefined }))
+    const createSession = vi.fn()
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx, { adoptExactSession, createSession }), '/default')
+    await expect(controller.create({ sessionId: id, cwd: '/workspace', exactAdopt: true })).resolves.toEqual({ sessionId: id })
+    expect(adoptExactSession).toHaveBeenCalledWith(id, '/workspace', true, undefined)
+    expect(createSession).not.toHaveBeenCalled()
+    await expectFailure(controller.create({ exactAdopt: true }), 'gateway/bad-request')
+    await ctx.fiber.dispose()
+  })
+
+  it('reports the actual identity if dedicated collaboration marking fails', async () => {
+    const ctx = await baseContext()
+    const id = brandString<SessionId>('created-before-mark')
+    const workspace = { id: 'workspace-1' as WorkspaceId, path: '/workspace', attachSession: vi.fn().mockResolvedValue(undefined) }
+    ctx.provide('workspaceRegistry', { get: () => workspace, archivedSessionIds: [],
+      markDedicatedCollaborationSession: () => Promise.reject(new Error('mark failed')) } as never)
+    const session = await createLiveSession(ctx, { id, meta: { cwd: '/workspace' } })
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx, { createSession: () => Promise.resolve({ agent: { id, session } as Agent, agentPreset: undefined }) }), '/default')
+    await expect(controller.create({ workspaceId: workspace.id, dedicatedCollaboration: true }))
+      .rejects.toMatchObject({ code: 'session/workspace-attach-failed', details: { sessionId: id, workspaceId: workspace.id, workspaceAttached: true } })
+    expect(workspace.attachSession).toHaveBeenCalledWith(id)
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects a dedicated collaboration without a Workspace before creating a Session', async () => {
+    const ctx = await baseContext()
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+    await expectFailure(controller.create({ dedicatedCollaboration: true }), 'gateway/bad-request')
+    await ctx.fiber.dispose()
+  })
+
+  it('records dedicated collaboration only after its Session is attached to a Workspace', async () => {
+    const ctx = await baseContext()
+    const calls: string[] = []
+    const workspace = { id: 'workspace-1' as WorkspaceId, path: '/workspace',
+      attachSession: async () => { calls.push('attached') } } as Pick<Workspace, 'id' | 'path' | 'attachSession'>
+    ctx.provide('workspaceRegistry', { get: () => workspace, list: () => [workspace],
+      markDedicatedCollaborationSession: async () => { calls.push('marked') } } as never)
+    const createSession = async ({ sessionId = brandString<SessionId>('session-created'), cwd }: { sessionId?: SessionId; cwd: string }) => {
+      const session = await createLiveSession(ctx, { id: sessionId, meta: { cwd } })
+      return { agent: { id: sessionId, session } as Agent, agentPreset: undefined }
+    }
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx, { createSession }), '/default')
+    await controller.create({ workspaceId: workspace.id, dedicatedCollaboration: true })
+    expect(calls).toEqual(['attached', 'marked'])
+    await ctx.fiber.dispose()
+  })
+
   it('creates in the default cwd without a named identity when no explicit target is supplied', async () => {
     const ctx = await baseContext()
     ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [], archivedSessionIds: [] } as never)

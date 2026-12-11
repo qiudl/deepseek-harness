@@ -338,6 +338,16 @@ export function probeFreePort(): Promise<number> {
  * @param locale - current UI language.
  */
 export async function revealNavigationDrawer(page: Page, locale: 'en' | 'zh' | 'ja' | 'de'): Promise<void> {
+  const phoneWeb = await page.evaluate(() => window.innerWidth <= 640
+    && !document.documentElement.hasAttribute('data-platform'))
+  if (phoneWeb) {
+    const navigation = page.locator('button[aria-controls="dsh-mobile-navigation"]')
+    await navigation.waitFor()
+    const conversations = { en: 'Conversations', zh: '会话', ja: '会話', de: 'Unterhaltungen' } as const
+    await navigation.click()
+    await page.getByRole('button', { name: conversations[locale], exact: true }).click()
+    return
+  }
   const drawer = await page.evaluate(() => window.innerWidth < 768
     && !document.documentElement.hasAttribute('data-windows-titlebar'))
   await page.waitForFunction(expected => Boolean(document.querySelector('[data-sidebar-drawer]')) === expected, drawer)

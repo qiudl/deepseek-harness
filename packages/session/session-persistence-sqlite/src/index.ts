@@ -1,6 +1,7 @@
 /** SQLite Session persistence and event storage. @module */
 import { Context, type Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { JsonlCompressionSchema, JsonlSessionPersistence } from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type { Config as JsonlConfigOptions } from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { SqliteSessionPersistence } from './persistence.ts'
@@ -33,6 +34,9 @@ export const Config: z<Config> = z.object({
  * @returns resolves after the persistence service is registered.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
+  // A supervising launcher can forbid automatic replacement even after profile config reloads.
+  const reportOnly = launchEnvironmentOf(ctx).getFrom('DSH_SQLITE_REPORT_ONLY', ['process'])?.value === '1'
+  const storageConfig: Config = reportOnly ? { ...config, recovery: 'report' } : config
   let service!: Fiber
   ctx.effect(function* () {
     const resources = ctx.plugin({ name: 'session-segment-resources', apply() {} })
@@ -41,7 +45,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       name: 'session-persistence-sqlite-service',
       apply(serviceCtx: Context) {
         const legacy = new JsonlSessionPersistence(serviceCtx.isolate('sessionPersistence'), config)
-        new SqliteSessionPersistence(serviceCtx, resources.ctx, config, legacy)
+        new SqliteSessionPersistence(serviceCtx, resources.ctx, storageConfig, legacy)
       },
     })
     yield service.dispose

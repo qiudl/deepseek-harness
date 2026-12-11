@@ -91,8 +91,10 @@ export class FileUploads extends TypertRemoteService {
 
   /**
    * Register the ordinary-Session resolver used when a raw upload addresses a cold Session.
+   * Only one registration may be active; the owning plugin must dispose it before reloading.
    * @param resolve - resolver that returns the exact live Agent or throws a Remote error.
-   * @returns disposer removing this resolver.
+   * @returns idempotent disposer removing only this registration, never its replacement.
+   * @throws when another resolver registration is active.
    */
   registerAgentResolver(resolve: AgentResolver): () => void {
     if (this.agentResolution.resolver !== undefined) throw new Error('file-upload: Agent resolver is already registered')

@@ -36,8 +36,8 @@ Arguments:
 Options:
   -V, --version                  output the version number
   --profile <name>               the profile under $DSH_HOME/profiles to boot
-  --from-default-profile <name>  replace a custom profile with a fresh copy of a
-                                 shipped profile template
+  --from-default-profile <name>  initialize an unused profile from a shipped
+                                 profile template
   --patch <path>                 extra patch-list overlay applied after the
                                  profile layer (repeatable)
   --dump-config                  print the composed profile tree and exit

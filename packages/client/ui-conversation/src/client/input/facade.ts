@@ -494,6 +494,8 @@ export class SessionInputShell implements SessionInput {
       quotes: [...this.projection.quotes],
       attachmentIds: [...this.attachmentIds],
       submission,
+      ...(this.projection.occurrences.length > 0 || this.deps.inputTriggers?.()?.adjudicatesPlainText()
+        ? { adjudicateSources: true as const } : {}),
     })
     if (frozen(this.snapshot.phase)) {
       this.deps.popup?.()?.dismiss()

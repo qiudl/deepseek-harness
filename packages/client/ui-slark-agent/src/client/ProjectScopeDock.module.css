@@ -1,0 +1,18 @@
+.panel {
+  height: 100%;
+  min-width: 0;
+  overflow: auto;
+  border: 0;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+}
+.body { padding: 12px; }
+.count { margin-left: 2px; color: var(--dsw-alias-label-tertiary); }
+.hint { color: var(--dsw-alias-label-secondary); }
+.heading { font-weight: 500; margin: 12px 0 8px; }
+.rows { max-height: 160px; overflow: auto; display: grid; gap: 8px; }
+.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.agent { display: flex; justify-content: space-between; gap: 8px; }
+.agent small { color: var(--dsw-alias-label-tertiary); }
+
+.launcher { flex: none; height: 26px; min-height: 26px; padding: 0 7px; gap: 5px; font-size: 12px; white-space: nowrap; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-interactive-bg-hover); }

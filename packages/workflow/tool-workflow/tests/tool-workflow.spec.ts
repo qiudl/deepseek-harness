@@ -485,8 +485,8 @@ describe('dsh-tool-workflow', () => {
       const engine = ctx.workflowEngine as StubEngine
       const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>('caller') })
       const parent: Agent = {
-        id: session.id, options: {}, session, model: unsupportedModel(),
-        inbox: createInboxStub(), status: 'idle', ctx,
+        get model(): Agent['model'] { throw new Error('model selection is not used by this fixture') },
+        id: session.id, options: {}, session, inbox: createInboxStub(), status: 'idle', ctx,
         send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
         runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve(),
       }
@@ -718,8 +718,8 @@ describe('dsh-tool-workflow', () => {
       await ctx.plugin(toolWorkflow, {})
       const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>('caller') })
       const parent: Agent = {
-        id: session.id, options: {}, session, model: unsupportedModel(),
-        inbox: createInboxStub(), status: 'idle', ctx,
+        get model(): Agent['model'] { throw new Error('model selection is not used by this fixture') },
+        id: session.id, options: {}, session, inbox: createInboxStub(), status: 'idle', ctx,
         send: () => {}, followup: () => {}, steer: () => {}, inject: () => {}, cancel: () => {},
         runMaintenance: task => task(new AbortController().signal), whenIdle: () => Promise.resolve(),
       }

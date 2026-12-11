@@ -440,6 +440,20 @@ interface TypertGateway {
   /** Carrier adapter shared by WebSocket and in-process transports. */
   readonly wireStream: TypertGatewayWireStream
   /**
+   * Admit browser-origin writes and approval replies before their final Host operation.
+   * @param admission - callbacks that hold a browser write through settlement.
+   * @returns disposer removing this exact policy.
+   */
+  registerBrowserAdmission(admission: {
+    readonly invoke: (endpoint: string, args: Readonly<Record<string, unknown>>) => (() => void) | undefined
+    readonly eventResult: (sessionId: string) => (() => void) | undefined
+    readonly localControlStatus?: (sessionId: string) => unknown
+    readonly localControlTakeover?: (sessionId: string, expectedEpoch: number) => unknown
+  }): () => void
+  /** Settle one forwarded waterfall event from an authenticated in-process carrier. */
+  respondRemoteEvent(result: RemoteEventResult): void
+
+  /**
    * Check for an active owner Client event stream, the only kind that can answer forwarded waterfalls.
    * @returns whether an owner stream is open and has not been cancelled.
    */
@@ -661,6 +675,13 @@ Resolve strict generated definitions or conservative SRC markers against current
 
 ```ts cordis-catalog
 /**
+ * Install one Profile-owned browser admission policy for this Gateway generation.
+ * @param admission - callbacks that hold a browser write through settlement.
+ * @returns disposer removing this exact policy.
+ */
+registerBrowserAdmission(admission: { readonly invoke: (endpoint: string, args: Readonly<Record<string, unknown>>) => (() => void) | undefined readonly eventResult: (sessionId: string) => (() => void) | undefined readonly localControlStatus?: (sessionId: string) => unknown readonly localControlTakeover?: (sessionId: string, expectedEpoch: number) => unknown }): () => void
+
+/**
  * Check for an active owner Client event stream, the only kind that can answer forwarded waterfalls.
  * @returns whether an owner stream is open and has not been cancelled.
  */
@@ -679,6 +700,13 @@ getPendingRemoteEvents(): readonly PendingRemoteEventInfo[]
  * @returns disposer removing this source and cancelling its active streams.
  */
 registerRemoteEvents( source: TypertRemoteEventSource, host: RemoteEventHostInfo, ): () => Promise<void>
+
+/**
+ * Settle one forwarded waterfall event without routing through the browser RPC carrier.
+ * @param result - The forwarded event result to settle.
+ * @param source - trusted direct Host call or authenticated browser RPC.
+ */
+respondRemoteEvent(result: RemoteEventResult, source: 'host' | 'browser' = 'host'): void
 
 /**
  * Invoke one live Remote method through strict generated reflection or SRC markers.

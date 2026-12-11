@@ -23,6 +23,9 @@ export const PROFILE_TEMPLATES: Record<string, ProfileTemplate> = {
   'sdk-minimal': {
     bundles: ['@deepseek-ai/dsh-sdk-minimal'],
   },
+  'slark-desktop-host': {
+    bundles: ['@deepseek-ai/dsh-slark-desktop-host'],
+  },
 }
 
 /**

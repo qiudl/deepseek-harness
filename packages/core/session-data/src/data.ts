@@ -119,8 +119,24 @@ export interface ReadonlySessionData {
   fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>
 }
 
+/** Header-only durability attestation from the write lease that created the Session. */
+export interface OriginalSessionStorage {
+  readonly backendIdentity: symbol
+  readonly header: SessionHeader
+  readonly inheritedEventCount: SessionLogOffset
+  /** Flush the originating write handle and capture its exact lease and cursor. */
+  readSnapshot(): Promise<Readonly<{
+    header: SessionHeader
+    eventCount: number
+    prefixLogDigest?: string | undefined
+    isCurrent(): boolean
+  }>>
+}
+
 /** Writable Session data: the event log plus the write handle it owns. */
 export interface SessionData extends ReadonlySessionData {
+  /** Offered by supported storage on the original create path. */
+  readonly originalStorage?: OriginalSessionStorage
   /**
    * Add committed events to the in-memory log. Only `Session.append` calls this, after validation.
    * @param events - validated, deeply frozen events at the next sequence numbers.

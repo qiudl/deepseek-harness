@@ -137,6 +137,15 @@ export {
 export { GuideArtworkBrowser, GuideArtworkFiles } from './guide-artwork.tsx'
 export { ImageLightbox } from './ImageLightbox.tsx'
 export type { ImageLightboxLabels } from './ImageLightbox.tsx'
+export {
+  saveDesktopAttachment,
+  cancelDesktopAttachmentSave,
+  desktopAttachmentSaveAvailable,
+  presentDesktopAttachmentSave,
+  type DesktopAttachmentSaveInput,
+  type DesktopAttachmentSaveOutcome,
+  type DesktopAttachmentSavePresentation,
+} from './attachment-save.ts'
 
 export { QuotePreview } from './QuotePreview.tsx'
 export type { QuotePreviewProps, QuotePreviewRemoval, QuoteSummary } from './QuotePreview.tsx'

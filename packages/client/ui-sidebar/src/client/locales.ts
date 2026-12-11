@@ -10,6 +10,9 @@ export const zh = {
   'toggle.collapse': '收起侧边栏',
   'panels.label': '全局面板',
   'navigation.label': '导航',
+  'conversations.label': '会话分类',
+  'conversations.ordinary': '普通会话',
+  'conversations.collaboration': '协同',
   'panels.more': '更多',
   'version.copied': '版本号复制成功',
 } satisfies Record<string, string>
@@ -27,6 +30,9 @@ export const en = {
   'toggle.collapse': 'Collapse sidebar',
   'panels.label': 'Global panels',
   'navigation.label': 'Navigation',
+  'conversations.label': 'Conversation categories',
+  'conversations.ordinary': 'Conversations',
+  'conversations.collaboration': 'Collaboration',
   'panels.more': 'More',
   'version.copied': 'Version copied',
 } satisfies Record<SidebarKey, string>
@@ -41,6 +47,9 @@ export const ja = {
   'toggle.collapse': 'サイドバーを折りたたむ',
   'panels.label': 'グローバルパネル',
   'navigation.label': 'ナビゲーション',
+  'conversations.label': '会話カテゴリ',
+  'conversations.ordinary': '会話',
+  'conversations.collaboration': 'コラボレーション',
   'panels.more': 'その他',
   'version.copied': 'バージョンをコピーしました',
 } satisfies Record<keyof typeof en, string>
@@ -55,6 +64,9 @@ export const es = {
   'toggle.collapse': 'Contraer barra lateral',
   'panels.label': 'Paneles globales',
   'navigation.label': 'Navegación',
+  'conversations.label': 'Categorías de conversación',
+  'conversations.ordinary': 'Conversaciones',
+  'conversations.collaboration': 'Colaboración',
   'panels.more': 'Más',
   'version.copied': 'Versión copiada',
 } satisfies Record<keyof typeof en, string>
@@ -69,6 +81,9 @@ export const fr = {
   'toggle.collapse': 'Réduire la barre latérale',
   'panels.label': 'Panneaux globaux',
   'navigation.label': 'Navigation',
+  'conversations.label': 'Catégories de conversation',
+  'conversations.ordinary': 'Conversations',
+  'conversations.collaboration': 'Collaboration',
   'panels.more': 'Plus',
   'version.copied': 'Version copiée',
 } satisfies Record<keyof typeof en, string>
@@ -83,6 +98,9 @@ export const de = {
   'toggle.collapse': 'Seitenleiste einklappen',
   'panels.label': 'Globale Bereiche',
   'navigation.label': 'Navigation',
+  'conversations.label': 'Unterhaltungskategorien',
+  'conversations.ordinary': 'Unterhaltungen',
+  'conversations.collaboration': 'Zusammenarbeit',
   'panels.more': 'Mehr',
   'version.copied': 'Version kopiert',
 } satisfies Record<keyof typeof en, string>
@@ -97,6 +115,9 @@ export const ru = {
   'toggle.collapse': 'Свернуть боковую панель',
   'panels.label': 'Глобальные панели',
   'navigation.label': 'Навигация',
+  'conversations.label': 'Категории бесед',
+  'conversations.ordinary': 'Беседы',
+  'conversations.collaboration': 'Совместная работа',
   'panels.more': 'Ещё',
   'version.copied': 'Версия скопирована',
 } satisfies Record<keyof typeof en, string>
@@ -111,6 +132,9 @@ export const pt = {
   'toggle.collapse': 'Recolher barra lateral',
   'panels.label': 'Painéis globais',
   'navigation.label': 'Navegação',
+  'conversations.label': 'Categorias de conversa',
+  'conversations.ordinary': 'Conversas',
+  'conversations.collaboration': 'Colaboração',
   'panels.more': 'Mais',
   'version.copied': 'Versão copiada',
 } satisfies Record<keyof typeof en, string>

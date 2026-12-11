@@ -9,6 +9,15 @@
   ],
   "references": [
     {
+      "path": "../../api/session-controller/tsconfig.host.json"
+    },
+    {
+      "path": "../../api/gateway/tsconfig.host.json"
+    },
+    {
+      "path": "../../host/control-protocol"
+    },
+    {
       "path": "../../../vendor/cordis"
     },
     {
@@ -36,10 +45,25 @@
       "path": "../../util/launch-environment"
     },
     {
+      "path": "../../core/system-prompt"
+    },
+    {
+      "path": "../../core/tool-registry-native"
+    },
+    {
+      "path": "../../core/agent-default-model"
+    },
+    {
+      "path": "../../llm/llm"
+    },
+    {
       "path": "../../shell/shell-env"
     },
     {
       "path": "../../subprocess/subprocess"
+    },
+    {
+      "path": "../../core/agent-loop"
     }
   ]
 }

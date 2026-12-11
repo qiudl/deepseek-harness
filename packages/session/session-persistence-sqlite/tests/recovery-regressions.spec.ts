@@ -1,13 +1,14 @@
 /** Initialization retries, automatic rollbacks, and durable parent writes. @module */
 import { randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { SessionId, SessionSeq, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
 import { sqliteLogs, forkSession } from './fixtures/store.ts'
 import { persistenceFixture } from './fixtures/persistence.ts'
@@ -21,6 +22,34 @@ async function fixture(recovery?: 'replace' | 'report') {
   const event = (seq: number): SessionEvent<'turn/start'> => ({ type: 'turn/start', seq: SessionSeq(seq), time: 0, data: { turn: seq + 1 } })
   return { root, path, logs, header, event }
 }
+
+it.each(['process', 'project-env'] as const)('checks report-only recovery with the flag supplied by %s', async (source) => {
+  const fixture = await persistenceFixture()
+  const { persistence, context } = await fixture.mount('sqlite')
+  const writer = await persistence.create({ version: SESSION_FORMAT_VERSION, id: SessionId('existing'), createdAt: 0, isSeeded: false })
+  await writer.flush()
+  await writer.close()
+  await context.fiber.dispose()
+  const directory = join(fixture.root, '.segments')
+  const database = join(directory, 'sessions.sqlite')
+  const damaged = Buffer.from('existing unreadable database')
+  await writeFile(database, damaged)
+  const environment = createLaunchEnvironmentSnapshot([{ source, values: { DSH_SQLITE_REPORT_ONLY: '1' } }])
+  const restarted = await fixture.mount('sqlite', 'none', 'replace', environment)
+  const create = restarted.persistence.create({ version: SESSION_FORMAT_VERSION, id: SessionId('new'), createdAt: 0, isSeeded: false })
+  if (source === 'process') {
+    await expect(create).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
+    expect(await readFile(database)).toEqual(damaged)
+    expect(await readdir(directory)).not.toEqual(expect.arrayContaining([expect.stringContaining('.unreadable-')]))
+  } else {
+    const replacement = await create
+    await replacement.flush()
+    await replacement.close()
+    const aside = (await readdir(directory)).find(name => name.startsWith('sessions.sqlite.unreadable-'))
+    if (aside === undefined) throw new Error('Expected the original database to be retained')
+    expect(await readFile(join(directory, aside))).toEqual(damaged)
+  }
+})
 
 it('reports a lock as locked, never as corruption, and refuses nothing on close', async () => {
   const { path, logs, header } = await fixture('report')

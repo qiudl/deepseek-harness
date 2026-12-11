@@ -9,7 +9,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { CheckSessionLogResult, SessionId } from '@deepseek-ai/dsh-session'
 import { buildForkCreation, ReadonlyArraySessionData, SESSION_DATA_SERVICE_UNAVAILABLE } from '@deepseek-ai/dsh-session-data'
-import type { SessionData, SessionForkOptions } from '@deepseek-ai/dsh-session-data'
+import type { OriginalSessionStorage, SessionData, SessionForkOptions } from '@deepseek-ai/dsh-session-data'
 import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 
 /**
@@ -107,6 +107,14 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
 
 /** Writable persisted data: {@link ReadonlyPersistedSessionData} with its `writable` flag set. */
 export class PersistedSessionData extends ReadonlyPersistedSessionData implements SessionData {
+  readonly originalStorage?: OriginalSessionStorage
+
+  constructor(log: CheckSessionLogResult, ctx: Context,
+    options?: ConstructorParameters<typeof ReadonlyPersistedSessionData>[2], originalStorage?: OriginalSessionStorage) {
+    super(log, ctx, options)
+    if (originalStorage !== undefined) this.originalStorage = originalStorage
+  }
+
   protected override get writable(): boolean {
     return true
   }

@@ -1605,7 +1605,13 @@ export async function readPersistedEvents(scaffold: WebScaffold, id: SessionId):
 const ARIA_AGE =
   /(?:now|\d+min|\d+h|\d+d|\d+mo|\d+y|刚刚|\d+分钟|\d+小时|\d+天|\d+个月|\d+年)(?=")/g
 
-function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
+/** Normalize dynamic values in browser golden captures.
+ * @param snapshot - Rendered accessibility tree.
+ * @param workspaceCwd - Scenario workspace to replace with a stable token.
+ * @param age - Whether relative ages are part of the normalization.
+ * @returns The deterministic accessibility tree.
+ */
+export function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
   // The session heading renders the workspace's basename, not the full
   // path, so both spellings must collapse to the token.
   const base = workspaceCwd.split('/').pop()!
@@ -1631,6 +1637,7 @@ function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): st
     .replace(/(Compacted \d+ history items \(~)\d+( tokens\))/g, '$1{{tokens}}$2')
     // Session summaries and Message IconActions clocks cross calendar
     // boundaries; collapse every shape so goldens stay stable across them.
+    .replace(/(Time sampled while preparing turn \d+, step \d+: )\d{4}-\d{2}-\d{2}(?=T)/g, '$1{{date}}')
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '{{timestamp}}')
     .replace(/\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2}/g, '{{clock}}')
     .replace(/\d{1,2}月\d{1,2}日 \d{2}:\d{2}/g, '{{clock}}')

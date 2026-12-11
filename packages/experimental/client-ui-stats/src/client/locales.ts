@@ -186,6 +186,14 @@ export const zh = {
   'steps.filter': '只看 {tool}',
   'steps.clear': '取消筛选',
   'steps.matched': '{count} 步用到 {tool}',
+  'imagePreview.zoomOut': '缩小图片',
+  'imagePreview.zoomIn': '放大图片',
+  'imagePreview.resetZoom': '恢复适应窗口',
+  'imagePreview.save': '另存附件',
+  'imagePreview.saving': '正在保存…',
+  'imagePreview.saved': '附件已保存',
+  'imagePreview.saveFailed': '保存失败，请重试',
+  'imagePreview.cancelSave': '取消保存',
 } as const
 
 /** The performance dictionary key union. */
@@ -384,6 +392,14 @@ export const en: Record<StatsKey, string> = {
   'steps.filter': 'Only {tool}',
   'steps.clear': 'Clear filter',
   'steps.matched': '{count} steps used {tool}',
+  'imagePreview.zoomOut': 'Zoom out image',
+  'imagePreview.zoomIn': 'Zoom in image',
+  'imagePreview.resetZoom': 'Fit image to window',
+  'imagePreview.save': 'Save attachment as',
+  'imagePreview.saving': 'Saving…',
+  'imagePreview.saved': 'Attachment saved',
+  'imagePreview.saveFailed': 'Save failed; try again',
+  'imagePreview.cancelSave': 'Cancel save',
 }
 
 /** Japanese dictionary, checked complete against the Chinese source of truth. */
@@ -569,6 +585,14 @@ export const ja: Record<StatsKey, string> = {
   'steps.filter': '{tool} のみ',
   'steps.clear': '絞り込みを解除',
   'steps.matched': '{count} ステップが {tool} を使用',
+  'imagePreview.zoomOut': '画像を縮小',
+  'imagePreview.zoomIn': '画像を拡大',
+  'imagePreview.resetZoom': '画像をウィンドウに合わせる',
+  'imagePreview.save': '添付ファイルに名前を付けて保存',
+  'imagePreview.saving': '保存中…',
+  'imagePreview.saved': '添付ファイルを保存しました',
+  'imagePreview.saveFailed': '保存できませんでした。再試行してください',
+  'imagePreview.cancelSave': '保存をキャンセル',
 }
 
 /** Spanish dictionary. */
@@ -751,6 +775,14 @@ export const es: Record<StatsKey, string> = {
   'steps.filter': 'Solo {tool}',
   'steps.clear': 'Quitar filtro',
   'steps.matched': '{count} pasos usaron {tool}',
+  'imagePreview.zoomOut': 'Reducir imagen',
+  'imagePreview.zoomIn': 'Ampliar imagen',
+  'imagePreview.resetZoom': 'Ajustar imagen a la ventana',
+  'imagePreview.save': 'Guardar adjunto como',
+  'imagePreview.saving': 'Guardando…',
+  'imagePreview.saved': 'Adjunto guardado',
+  'imagePreview.saveFailed': 'Error al guardar; inténtalo de nuevo',
+  'imagePreview.cancelSave': 'Cancelar guardado',
 }
 
 /** French dictionary. */
@@ -933,6 +965,14 @@ export const fr: Record<StatsKey, string> = {
   'steps.filter': 'Uniquement {tool}',
   'steps.clear': 'Effacer le filtre',
   'steps.matched': '{count} étapes ont utilisé {tool}',
+  'imagePreview.zoomOut': 'Réduire l’image',
+  'imagePreview.zoomIn': 'Agrandir l’image',
+  'imagePreview.resetZoom': 'Ajuster l’image à la fenêtre',
+  'imagePreview.save': 'Enregistrer la pièce jointe sous',
+  'imagePreview.saving': 'Enregistrement…',
+  'imagePreview.saved': 'Pièce jointe enregistrée',
+  'imagePreview.saveFailed': 'Échec de l’enregistrement ; réessayez',
+  'imagePreview.cancelSave': 'Annuler l’enregistrement',
 }
 
 /** German dictionary. */
@@ -1115,6 +1155,14 @@ export const de: Record<StatsKey, string> = {
   'steps.filter': 'Nur {tool}',
   'steps.clear': 'Filter löschen',
   'steps.matched': '{count} Schritte haben {tool} verwendet',
+  'imagePreview.zoomOut': 'Bild verkleinern',
+  'imagePreview.zoomIn': 'Bild vergrößern',
+  'imagePreview.resetZoom': 'Bild an Fenster anpassen',
+  'imagePreview.save': 'Anhang speichern unter',
+  'imagePreview.saving': 'Wird gespeichert…',
+  'imagePreview.saved': 'Anhang gespeichert',
+  'imagePreview.saveFailed': 'Speichern fehlgeschlagen; erneut versuchen',
+  'imagePreview.cancelSave': 'Speichern abbrechen',
 }
 
 /** Russian dictionary. */
@@ -1297,6 +1345,14 @@ export const ru: Record<StatsKey, string> = {
   'steps.filter': 'Только {tool}',
   'steps.clear': 'Сбросить фильтр',
   'steps.matched': 'Шагов с {tool}: {count}',
+  'imagePreview.zoomOut': 'Уменьшить изображение',
+  'imagePreview.zoomIn': 'Увеличить изображение',
+  'imagePreview.resetZoom': 'Вписать изображение в окно',
+  'imagePreview.save': 'Сохранить вложение как',
+  'imagePreview.saving': 'Сохранение…',
+  'imagePreview.saved': 'Вложение сохранено',
+  'imagePreview.saveFailed': 'Не удалось сохранить; повторите попытку',
+  'imagePreview.cancelSave': 'Отменить сохранение',
 }
 
 /** Portuguese dictionary. */
@@ -1479,4 +1535,12 @@ export const pt: Record<StatsKey, string> = {
   'steps.filter': 'Apenas {tool}',
   'steps.clear': 'Limpar filtro',
   'steps.matched': '{count} etapas usaram {tool}',
+  'imagePreview.zoomOut': 'Reduzir imagem',
+  'imagePreview.zoomIn': 'Ampliar imagem',
+  'imagePreview.resetZoom': 'Ajustar imagem à janela',
+  'imagePreview.save': 'Salvar anexo como',
+  'imagePreview.saving': 'Salvando…',
+  'imagePreview.saved': 'Anexo salvo',
+  'imagePreview.saveFailed': 'Falha ao salvar; tente novamente',
+  'imagePreview.cancelSave': 'Cancelar salvamento',
 }

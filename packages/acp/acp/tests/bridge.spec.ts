@@ -722,7 +722,7 @@ describe('automation-only ACP bridge', () => {
     expect(harness.adapter.requests[0]?.reasoningEffort).toBeUndefined()
   })
 
-  it('checks images against the admission route and uses the latest selection when the step starts', async () => {
+  it('keeps the image admission route for the admitted turn', async () => {
     harness = await makeBridgeHarness({ imageCapable: true, script: [textResponse('image accepted')] })
     await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
     const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
@@ -751,7 +751,7 @@ describe('automation-only ACP bridge', () => {
     releaseValidation.resolve(undefined)
     await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' })
 
-    expect(harness.adapter.requests[0]).toMatchObject({ provider: 'mock', model: 'plain' })
+    expect(harness.adapter.requests[0]).toMatchObject({ provider: 'mock', model: 'mock' })
     harness.attachments!.beforeValidate = undefined
     await expect(harness.client.prompt({
       sessionId: created.sessionId,
@@ -759,7 +759,7 @@ describe('automation-only ACP bridge', () => {
     })).rejects.toThrow(/does not declare image input/)
   })
 
-  it('applies a mid-turn model change to the following step', async () => {
+  it('applies a mid-turn model change to the following turn', async () => {
     harness = await makeBridgeHarness({ script: [oneToolCall(), textResponse('first turn'), textResponse('second turn')] })
     await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
     const created = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
@@ -770,7 +770,7 @@ describe('automation-only ACP bridge', () => {
     if (plain === undefined) throw new Error('expected Mock Plain in the model catalog')
     harness.ctx.tools.register(defineContentToolFixture({
       name: 'switch_model',
-      description: 'Switch the following step to the plain model.',
+      description: 'Switch the following turn to the plain model.',
       parameters: {},
       execute: async () => {
         await harness!.client.setSessionConfigOption({
@@ -785,7 +785,7 @@ describe('automation-only ACP bridge', () => {
     await harness.client.prompt({ sessionId: created.sessionId, prompt: [{ type: 'text', text: 'first' }] })
     await harness.client.prompt({ sessionId: created.sessionId, prompt: [{ type: 'text', text: 'second' }] })
 
-    expect(harness.adapter.requests.map(request => request.model)).toEqual(['mock', 'plain', 'plain'])
+    expect(harness.adapter.requests.map(request => request.model)).toEqual(['mock', 'mock', 'plain'])
   })
 
   it('mounts a standard stdio MCP server inside the created session', async () => {

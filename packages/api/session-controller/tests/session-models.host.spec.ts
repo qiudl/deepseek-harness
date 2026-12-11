@@ -3,9 +3,10 @@
  * without stale catalog injection, unavailable-model refusals, and the prompt-assembly
  * boundary for a running selection change.
  */
-import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import { AgentModel, foldModelSelection, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import { createInboxStub, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { ModelController } from '@deepseek-ai/dsh-api-settings-controller'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 
 import { describe, expect, it, vi, onTestFinished } from 'vitest'
@@ -25,7 +26,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionPromptRequest, SessionRequestId } from '../src/types.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import { createSessionTestRemote } from './test-remote.ts'
+import { createSessionTestController, createSessionTestRemote } from './test-remote.ts'
 
 function request<P>(payload: P): P {
   return payload
@@ -158,6 +159,19 @@ function expectValue<T>(result: { ok: true; value: T } | { ok: false }): T {
   if (!result.ok) throw new Error('expected successful response')
   return result.value
 }
+
+it('serves the same model catalog to existing Session clients and new Models clients', async () => {
+  const { ctx } = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  const controller = await createSessionTestController(ctx, {
+    cwd: '/tmp',
+    defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+  })
+  await ctx.plugin(ModelController)
+  const catalog = await ctx.modelController.catalog()
+  expect(catalog.routableProviders).toContain('deepseek-official')
+  await expect(controller.modelCatalog()).resolves.toEqual(catalog)
+})
 
 function registerTextOnly(ctx: Context): void {
   ctx.llm.registerAdapter(['text-only'], new class extends CatalogAdapter {
@@ -414,6 +428,29 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
+  it('selects a Session model without changing the Profile default when requested', async () => {
+    const { ctx, agent, sessionId } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    let stored = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    const saves: string[] = []
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => stored,
+      saveDefaultModelSelection: (selection) => {
+        saves.push(`${selection.provider}/${selection.model}`)
+        stored = selection
+      },
+      cwd: '/tmp',
+    })
+
+    const selected = expectValue(await remote.selectModel({
+      sessionId, provider: 'deepseek-official', model: 'deepseek-reasoner', saveAsDefault: false,
+    }))
+    expect(selected.selected).toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+    expect(agent.model.current()).toEqual(selected.selected)
+    expect(stored).toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+    expect(saves).toEqual([])
+  })
+
   it('follows default changes until an explicit selection through the Web create entrypoint', async () => {
     const { ctx, agent: template } = await harness()
     onTestFinished(() => ctx.fiber.dispose())
@@ -468,6 +505,30 @@ describe('Web session model selection', () => {
     stored = { provider: 'duplicate', model: 'same' }
     expect(currentSelection(ctx, sessionId))
       .toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
+    await ctx.fiber.dispose()
+  })
+
+  it('consumes a defaulted-effort selection and reconstructs it after replay', async () => {
+    const { ctx, agent, sessionId } = await harness()
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'duplicate', model: 'same' }), cwd: '/tmp',
+    })
+    const selected = expectValue(await remote.selectModel({ sessionId, provider: 'deepseek-official', model: 'deepseek-reasoner' }))
+    expect(selected.selected).toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+    agent.session.append('request/header', {
+      header: { config: { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: brandString<ReasoningEffortId>('high') },
+        adapterDefaults: { reasoningEffort: true } }, reason: 'initial',
+    })
+    const state = foldModelSelection(agent.session.snapshotEvents())
+    expect(state).toEqual({ pending: null, lastUsed: { provider: 'deepseek-official', model: 'deepseek-reasoner' } })
+    const events = agent.session.snapshotEvents()
+    const { ctx: restarted } = await harness()
+    const replayed = await createLiveSession(restarted, {
+      id: brandString<SessionId>('replayed-default-effort'), seed: events,
+    })
+    expect(foldModelSelection(replayed.snapshotEvents()))
+      .toEqual({ pending: null, lastUsed: { provider: 'deepseek-official', model: 'deepseek-reasoner' } })
+    await restarted.fiber.dispose()
     await ctx.fiber.dispose()
   })
 

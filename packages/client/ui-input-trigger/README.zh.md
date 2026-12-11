@@ -35,6 +35,10 @@ kind: "package-reference"
 
 -----
 
+Enter 钩子默认只在去除首尾空白后的草稿以其触发符开头时参与。来源可声明 `matchEnterPosition: 'anywhere'`，检查句中其他位置的结构化引用，但仍须自行判断是否拥有该提交。注册顺序和首个有效结果优先的规则保持不变。输入框会为含结构化引用的草稿请求裁决，普通文字保持立即默认发送路径。
+
+非开头 Enter 来源还可提供 `matchEnterPlainText(session)`，明确请求普通文字裁决。控制器在输入框冻结发送尝试前同步读取此回调；未提供或返回 false 时，普通消息仍立即发送。返回 true 时运行既有的有序 Enter 钩子，首个非 undefined 结果优先。来源必须对不属于自己的消息返回 undefined；控制器或来源释放后不再参与，无需第二套输入链路。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -44,6 +48,8 @@ kind: "package-reference"
 <summary>实现细节——点击展开</summary>
 
 `src/core/` 是纯内核——触发器检测、菜单归约与精确匹配，零 React／DOM／cordis——而 `src/client/service.ts` 把内核接到菜单快照存储、逐 hit 候选拉取（以 generation 把关、被后继请求通过 `AbortSignal` 取代、失败的 source 静默丢弃并留一条 console 记录）与 pick 路径上。每个会话 scope 各解析一个 `InputTriggerController`（`sessionOf`）；对话接线层在控制器上驱动 `track`／`arbitrate`／`onSpace`／`adjudicate`。source 会被预热进它能触达的每个会话控制器；`lexicon` 名录在预热后变化的 source 实现 `subscribeLexicon`，控制器每收到通知就重拉。`MenuView` 自注册进 `conversation.input.overlay`（列表类，会话 scope），菜单关闭期间渲染 null。`listbox` 角色落在其滚动视口而非有界外壳上，因为面包屑头部不是选项，listbox 也不得承载它；面包屑走菜单存储之外的独立快照存储，冻结的归约器因此对它一无所知。overlay 的 SlotMap 合并放在本包，因为依赖方向（ui-conversation → ui-input-trigger）不允许反向的类型导入。
+
+来源延迟注册后会重新查询已输入的触发词，无需重新输入。候选可用性会独立变化的来源实现 `subscribeCandidates`；通知会更新当前查询，即使空菜单已自动关闭，也不会重新打开用户明确关闭的菜单。来源或会话释放时移除订阅。
 
 </details>
 

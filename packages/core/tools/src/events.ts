@@ -2,9 +2,24 @@
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
 import type { ToolsService } from './index.ts'
+import type { ToolBatchInput, ToolBatchResult } from './registry.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /**
+     * Wrap completion of one scoped batch and add cancellation while retaining its original routing.
+     * @param input - tool calls and the owning Agent, cancellation, and log context.
+     * @param restrict - add a cancellation signal to the original caller signal.
+     * @mode waterfall
+     */
+    'tools/batch'(this: Scoped<ToolsService>, input: ToolBatchInput,
+      restrict: (signal: AbortSignal) => void, next: () => Promise<ToolBatchResult>): Promise<ToolBatchResult>
+    /**
+     * Check admission synchronously after around-dispatch middleware. A thrown error prevents the body from running.
+     * @param exec - the tool call with its final fused signal.
+     * @mode emit
+     */
+    'tools/before-body'(this: Scoped<ToolsService>, exec: Readonly<ToolExecution>): undefined
     /**
      * Allow, deny, cancel, or ask before dispatch. `next()` delegates to allow;
      * `cancel` selects the canonical pre-dispatch cancellation result, and missing

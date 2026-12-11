@@ -200,6 +200,7 @@ root [AppFrame]
       ├─ conversation.header [ConversationHeader]
       │  ├─ conversation.header.leading
       │  └─ conversation.session.header [ConversationSessionHeader]
+      │     ├─ conversation.session.header.title
       │     ├─ conversation.session.header.lineage
       │     ├─ conversation.session.header.actions
       │     ├─ conversation.session.header.utilities
@@ -221,6 +222,7 @@ Factory: conversation.content [ConversationContent]
 │     │  │  │     └─ conversation.session.panel.environment.row [list]
 │     │  │  └─ conversation.session.panel.section.actions [keyed]
 │     │  └─ conversation.chat.flow [ChatFlow]
+│     │     ├─ conversation.chat.timeline
 │     │     └─ conversation.chat.node [ChatNodeSeat dispatch]
 │     │        ├─ key=user [UserMessageNodeView]
 │     │        │  ├─ conversation.chat.user.before [chain]
@@ -244,7 +246,8 @@ Factory: conversation.content [ConversationContent]
 │     │           ├─ conversation.chat.turnTail
 │     │           └─ conversation.chat.assistant-actions
 │     └─ id=trajectory [TrajectoryView / TrajectoryTable]
-│        └─ conversation.trajectory.images [MessageImages]
+│        ├─ conversation.trajectory.images [MessageImages]
+│        └─ conversation.trajectory.external
 ├─ conversation.composer
 │  ├─ conversation.approval.detail
 │  └─ conversation.plan-review.actions
@@ -268,7 +271,8 @@ Factory: conversation.content [ConversationContent]
 ├─ conversation.hero.workspace
 │  └─ conversation.hero.workspace.directoryFlow
 ├─ conversation.hero.agentPreset
-└─ conversation.hero.options
+├─ conversation.hero.options
+└─ conversation.input.toolbar
 
 Factory: conversation.chat.user.content [UserContent]
 ├─ conversation.chat.user.images [MessageImages]
