@@ -55,7 +55,8 @@ interface ProfilePluginExecutorOptions {
   dataUpgrade?: ProfilePluginUpgradeOwner
   togglePlan?(this: void, profileId: string, packageName: string, enabled: boolean, patch: string): PluginTogglePlan
   /** Plan an exact bundled update without changing Profile files. */
-  upgradePlan?(this: void, profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true):
+  upgradePlan?(this: void, profileId: string, packageName: string, spec: string, patch: string,
+    originalDependency: string, repairLegacySource?: true):
   Promise<{ patch: string; rollback: { spec: string; digest: string } }>
   acknowledgeToggle?(this: void, profileId: string, plan: PluginTogglePlan, context: Lifetime): Promise<void>
   repair?(this: void, profileRoot: string, packageName: string, context: Lifetime): Promise<void>
@@ -751,7 +752,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
       && this.needsUpgradePlan(profileId, parsed, this.read(this.root(profileId), 'profiles/web/cordis.patch.yml') ?? '')) {
       const owner = this.options.dataUpgrade
       return owner?.handles(parsed.packageName)
-        ? owner.run(profileId, parsed.spec, context, participant => this.executeBundledUpgrade(profileId, parsed, context, participant), parsed.repairLegacySource)
+        ? owner.run(profileId, parsed.spec, context,
+          participant => this.executeBundledUpgrade(profileId, parsed, context, participant), parsed.repairLegacySource)
         : this.executeBundledUpgrade(profileId, parsed, context)
     }
     const evidence = this.packageIntent(profileId, { action: 'action' in parsed ? parsed.action : 'install',

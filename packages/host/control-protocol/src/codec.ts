@@ -48,6 +48,8 @@ import { parseHostBotUpdateMutationRequest } from './bot-update-mutation.ts'
 import { parseHostTwinBindingInput, parseHostTwinBindingResult } from './twin-binding.ts'
 import type { ProfileTwinBindingRequest, ProfileTwinBindingResult } from './types.ts'
 import { parseHostBotChatSubmission } from './bot-chat-submission.ts'
+import { parseHostBotRoomReplyRequest, parseHostBotRoomReplyReceiptRequest,
+  parseHostBotRoomReplyTargetsRequest } from './bot-room-reply.ts'
 import { parseHostBotRoomSubmission } from './bot-room-submission.ts'
 import { parseHostBotRoomUpdateRequest } from './bot-room-update.ts'
 import { parseHostBotChannelMirrorMutationRequest } from './bot-channel-mirror-mutation.ts'
@@ -58,6 +60,7 @@ import { parseHostBotIdentity, parseHostBotIdentityV2, parseHostBotIdentityTarge
 import { parseHostNativeRoomAssertion, parseHostNativeRoomTarget } from './native-room.ts'
 import { parseHostNativeRoomCommand, parseHostNativeRoomReply } from './native-room-operations.ts'
 import { parseHostNativeAgentResultInput } from './native-agent-result.ts'
+import { parseHostMirrorMembershipAssertion } from './native-room-mirror-membership.ts'
 import { parseHostNativeRoomTurnAssertion } from './native-room-turn-assertion.ts'
 import { parseHostBotGroupDeliveryInput, parseHostBotGroupStopInput,
   parseHostBotGroupResponse } from './bot-group.ts'
@@ -228,7 +231,7 @@ import { encodeSkillHubPackageReceiptPayload } from './skillhub-package-receipt.
 import { parseSkillHubExecutionReceipt } from './skillhub-execution-receipt.ts'
 
 /** Maximum UTF-8 bytes in one JSON object, excluding its terminating LF. */
-export const HOST_CONTROL_MAX_FRAME_BYTES = 64 * 1024
+export const HOST_CONTROL_MAX_FRAME_BYTES = 65_536
 
 /** Machine-readable reasons a local frame cannot be accepted. */
 export type HostControlProtocolFailure =
@@ -852,6 +855,14 @@ function remoteSessionCommand(value: unknown): HostRemoteSessionCommand {
   if (command.operation === 'bot.channel-mirror.mutate') {
     exactKeys(command, ['operation', 'command_id', 'session_id', 'control', 'request'])
     const request = parseHostBotChannelMirrorMutationRequest(command.request)
+    const session_id = remoteIdentifier(command.session_id)
+    if (session_id !== request.roomId) reject()
+    return { operation: command.operation, command_id, session_id,
+      control: remoteSessionControlProof(command.control), request }
+  }
+  if (command.operation === 'bot.room.reply.send') {
+    exactKeys(command, ['operation', 'command_id', 'session_id', 'control', 'request'])
+    const request = parseHostBotRoomReplyRequest(command.request)
     const session_id = remoteIdentifier(command.session_id)
     if (session_id !== request.roomId) reject()
     return { operation: command.operation, command_id, session_id,
@@ -2207,7 +2218,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   }
   if (frame.method === 'profile.remote_ui_read') {
     exactKeys(params, [...AUTHORIZED_KEYS, 'view_lease_id', 'lease_generation', 'runtime_generation', 'endpoint', 'payload'])
-    if (params.endpoint !== 'bot/chat' && params.endpoint !== 'bot/rooms' && params.endpoint !== 'bot/room-history' && params.endpoint !== 'bot/room-details' && params.endpoint !== 'bot/settings' && params.endpoint !== 'bot/memory' && params.endpoint !== 'bot/room-memory' && params.endpoint !== 'bot/schedules' && params.endpoint !== 'bot/schedule-history' && params.endpoint !== 'bot/about' && params.endpoint !== 'bot/usage' && params.endpoint !== 'bot/general' && params.endpoint !== 'bot/providers' && params.endpoint !== 'bot/connectors' && params.endpoint !== 'bot/secrets' && params.endpoint !== 'bot/capability-library' && params.endpoint !== 'bot/feedback' && params.endpoint !== 'bot/feedback-log' && params.endpoint !== 'bot/folders' && params.endpoint !== 'bot/avatar' && params.endpoint !== 'bot/attachment-preview' && params.endpoint !== 'bot/attachment-download-open' && params.endpoint !== 'bot/attachment-download-read' && params.endpoint !== 'boot/injections' && params.endpoint !== 'asset/read' && params.endpoint !== 'asset/read-gzip-chunk' && params.endpoint !== 'asset/describe'
+    if (params.endpoint !== 'bot/chat' && params.endpoint !== 'bot/rooms' && params.endpoint !== 'bot/room-history' && params.endpoint !== 'bot/room-reply-targets' && params.endpoint !== 'bot/room-reply-receipt' && params.endpoint !== 'bot/room-details' && params.endpoint !== 'bot/settings' && params.endpoint !== 'bot/memory' && params.endpoint !== 'bot/room-memory' && params.endpoint !== 'bot/schedules' && params.endpoint !== 'bot/schedule-history' && params.endpoint !== 'bot/about' && params.endpoint !== 'bot/usage' && params.endpoint !== 'bot/general' && params.endpoint !== 'bot/providers' && params.endpoint !== 'bot/connectors' && params.endpoint !== 'bot/secrets' && params.endpoint !== 'bot/capability-library' && params.endpoint !== 'bot/feedback' && params.endpoint !== 'bot/feedback-log' && params.endpoint !== 'bot/folders' && params.endpoint !== 'bot/avatar' && params.endpoint !== 'bot/attachment-preview' && params.endpoint !== 'bot/attachment-download-open' && params.endpoint !== 'bot/attachment-download-read' && params.endpoint !== 'boot/injections' && params.endpoint !== 'asset/read' && params.endpoint !== 'asset/read-gzip-chunk' && params.endpoint !== 'asset/describe'
       && params.endpoint !== 'session/list' && params.endpoint !== 'session/page'
       && params.endpoint !== 'session/modelCatalog' && params.endpoint !== 'session/collaborationSources'
       && params.endpoint !== 'session/collaborationMembership'
@@ -2224,6 +2235,8 @@ function decodeProfileRequest(frame: Record<string, unknown>):
     if (params.endpoint === 'bot/chat') parseHostBotChatRequest(args)
     if (params.endpoint === 'bot/rooms') parseHostBotRoomListRequest(args)
     if (params.endpoint === 'bot/room-history') parseHostBotRoomHistoryRequest(args)
+    if (params.endpoint === 'bot/room-reply-targets') parseHostBotRoomReplyTargetsRequest(args)
+    if (params.endpoint === 'bot/room-reply-receipt') parseHostBotRoomReplyReceiptRequest(args)
     if (params.endpoint === 'bot/room-details') parseHostBotRoomDetailsRequest(args)
     if (params.endpoint === 'bot/settings') parseHostBotSettingsRequest(args)
     if (params.endpoint === 'bot/memory') parseHostBotMemoryRequest(args)
@@ -3515,6 +3528,13 @@ function decodeProfileResult(frame: Record<string, unknown>):
   }
   if (frame.method === 'profile.native_room_operation') {
     const reply = parseHostNativeRoomReply(result.reply)
+    if (reply.state === 'mirror_membership') {
+      exactKeys(result, ['reply', 'membership_assertion'])
+      const assertion = parseHostMirrorMembershipAssertion(result.membership_assertion)
+      if (JSON.stringify(assertion.roster) !== JSON.stringify(reply)) throw Error('mirror_membership_invalid')
+      return { version: 1, type: 'result', request_id, method: frame.method,
+        result: { reply, membership_assertion: assertion } } satisfies ProfileNativeRoomOperationResult
+    }
     if (reply.state === 'turns') {
       exactKeys(result, ['reply', 'turn_assertion'])
       const turnAssertion = parseHostNativeRoomTurnAssertion(result.turn_assertion)

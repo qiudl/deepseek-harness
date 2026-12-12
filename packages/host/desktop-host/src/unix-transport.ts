@@ -35,6 +35,8 @@ import { parseHostNativeRoomPreparationTarget, parseHostNativeRoomPreparationOut
 import { matchHostRootAnalysisDiagnostic } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotChatReceipt, parseHostBotChat, parseHostBotChatRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotAttachmentReceipt } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostBotRoomReplyReceipt, parseHostBotRoomReplyReceiptRequest,
+  parseHostBotRoomReplyTargets, parseHostBotRoomReplyTargetsRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotRoomReceipt } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotRoomUpdateReceipt } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotChannelMirrorMutationReceipt } from '@deepseek-ai/dsh-host-control-protocol'
@@ -77,6 +79,8 @@ import { parseHostNativeRoomTarget, parseHostNativeRoomAssertion,
 import { parseHostNativeRoomCommand, parseHostNativeRoomReply,
   matchesHostNativeRoomReply } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostNativeAgentResultInput, type ProfileNativeAgentResultRequest } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostMirrorMembershipAssertion, encodeHostMirrorMembershipAssertion,
+  type HostMirrorMembershipAssertion } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostNativeRoomTurnAssertion,
   encodeHostNativeRoomTurnAssertionPayload } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostBotIdentity, HostBotIdentityV2, HostBotRosterPage,
@@ -548,6 +552,7 @@ export interface UnixHostServerOptions {
   readonly remoteBotAttachmentSupported?: boolean
   /** Advertise fixed owner room submission only for a worker with that plugin service. */
   readonly remoteBotRoomSupported?: boolean
+  readonly remoteBotRoomReplySupported?: boolean
   readonly remoteBotRoomAttachmentSupported?: boolean
   /** Advertise fixed owner group setting edits only for a worker with that plugin service. */
   readonly remoteBotRoomUpdateSupported?: boolean
@@ -573,6 +578,7 @@ export interface UnixHostServerOptions {
   readonly remoteUiBotRoomsSupported?: boolean
   /** Advertise retained owner room messages only for a worker with the fixed plugin reader. */
   readonly remoteUiBotRoomHistorySupported?: boolean
+  readonly remoteUiBotRoomReplySupported?: boolean
   readonly remoteUiBotRoomDetailsSupported?: boolean
   readonly remoteUiBotSettingsSupported?: boolean
   readonly remoteUiBotMemorySupported?: boolean
@@ -758,7 +764,7 @@ export type HostControlAuthorityOptions = Pick<
     | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
     | 'createTwinBindingReceiptStore' | 'createProjectOperationMemoryRecipientImports' | 'createProjectOperationMemorySourceExports' | 'createProjectOperationMemoryNativeSource' | 'createProjectOperationMemoryMetadata' | 'projectOperationMemoryEnvironments' | 'taskCoordinationEnvironments' | 'taskCoordinationReceiver'
-    | 'remoteUiStream' | 'remoteBotChatSupported' | 'remoteBotAttachmentSupported' | 'remoteBotRoomSupported' | 'remoteBotRoomAttachmentSupported' | 'remoteBotRoomUpdateSupported' | 'remoteBotChannelMirrorMutationSupported' | 'remoteBotSettingsUpdateSupported' | 'remoteBotGeneralSettingsUpdateSupported' | 'remoteBotProvidersMutationSupported' | 'remoteBotConnectorsMutationSupported' | 'remoteBotFeedbackClearSupported' | 'remoteBotSecretsMutationSupported' | 'remoteBotCapabilityLibraryMutationSupported' | 'remoteBotDeleteSupported' | 'remoteBotDuplicateSupported' | 'remoteBotCreateSupported' | 'remoteBotScheduleMutationSupported' | 'remoteBotMemoryMutationSupported' | 'remoteBotUpdateMutationSupported' | 'remoteBotRoomLifecycleSupported' | 'remoteUiBotChatSupported' | 'remoteUiBotRoomsSupported' | 'remoteUiBotRoomHistorySupported' | 'remoteUiBotRoomDetailsSupported' | 'remoteUiBotSettingsSupported' | 'remoteUiBotMemorySupported' | 'remoteUiBotRoomMemorySupported' | 'remoteUiBotSchedulesSupported' | 'remoteUiBotScheduleHistorySupported' | 'remoteUiBotAboutSupported' | 'remoteUiBotUsageSupported' | 'remoteUiBotGeneralSettingsSupported' | 'remoteUiBotProvidersSupported' | 'remoteUiBotConnectorsSupported' | 'remoteUiBotFeedbackSupported' | 'remoteUiBotSecretsSupported' | 'remoteUiBotCapabilityLibrarySupported' | 'remoteUiBotFoldersSupported' | 'remoteUiBotAvatarSupported' | 'remoteUiBotAttachmentPreviewSupported' | 'remoteUiBotAttachmentDownloadSupported' | 'remoteUiAssetGzipSupported' | 'remoteUiItemChunksSupported'
+    | 'remoteUiStream' | 'remoteBotChatSupported' | 'remoteBotAttachmentSupported' | 'remoteBotRoomSupported' | 'remoteBotRoomReplySupported' | 'remoteBotRoomAttachmentSupported' | 'remoteBotRoomUpdateSupported' | 'remoteBotChannelMirrorMutationSupported' | 'remoteBotSettingsUpdateSupported' | 'remoteBotGeneralSettingsUpdateSupported' | 'remoteBotProvidersMutationSupported' | 'remoteBotConnectorsMutationSupported' | 'remoteBotFeedbackClearSupported' | 'remoteBotSecretsMutationSupported' | 'remoteBotCapabilityLibraryMutationSupported' | 'remoteBotDeleteSupported' | 'remoteBotDuplicateSupported' | 'remoteBotCreateSupported' | 'remoteBotScheduleMutationSupported' | 'remoteBotMemoryMutationSupported' | 'remoteBotUpdateMutationSupported' | 'remoteBotRoomLifecycleSupported' | 'remoteUiBotChatSupported' | 'remoteUiBotRoomsSupported' | 'remoteUiBotRoomHistorySupported' | 'remoteUiBotRoomReplySupported' | 'remoteUiBotRoomDetailsSupported' | 'remoteUiBotSettingsSupported' | 'remoteUiBotMemorySupported' | 'remoteUiBotRoomMemorySupported' | 'remoteUiBotSchedulesSupported' | 'remoteUiBotScheduleHistorySupported' | 'remoteUiBotAboutSupported' | 'remoteUiBotUsageSupported' | 'remoteUiBotGeneralSettingsSupported' | 'remoteUiBotProvidersSupported' | 'remoteUiBotConnectorsSupported' | 'remoteUiBotFeedbackSupported' | 'remoteUiBotSecretsSupported' | 'remoteUiBotCapabilityLibrarySupported' | 'remoteUiBotFoldersSupported' | 'remoteUiBotAvatarSupported' | 'remoteUiBotAttachmentPreviewSupported' | 'remoteUiBotAttachmentDownloadSupported' | 'remoteUiAssetGzipSupported' | 'remoteUiItemChunksSupported'
 >
 
 /** Client trust roots and native Host process attestation. */
@@ -2139,6 +2145,7 @@ export class HostControlAuthority {
             const botChat = command.operation === 'bot.chat.send' || command.operation === 'bot.chat.receipt'
             const botAttachment = command.operation === 'bot.attachment.send' || command.operation === 'bot.attachment.receipt'
             const botRoom = command.operation === 'bot.room.send' || command.operation === 'bot.room.receipt'
+            const botRoomReply = command.operation === 'bot.room.reply.send'
             const botRoomFiles = botRoom && 'request' in command && 'files' in command.request
             const botRoomUpdate = command.operation === 'bot.room.update'
             const botChannelMirrorMutation = command.operation === 'bot.channel-mirror.mutate'
@@ -2159,6 +2166,7 @@ export class HostControlAuthority {
             if (!execute || (botChat && !this.options.remoteBotChatSupported) ||
               (botAttachment && !this.options.remoteBotAttachmentSupported) ||
               (botRoom && !this.options.remoteBotRoomSupported) ||
+              (botRoomReply && !this.options.remoteBotRoomReplySupported) ||
               (botRoomFiles && !this.options.remoteBotRoomAttachmentSupported) ||
               (botRoomUpdate && !this.options.remoteBotRoomUpdateSupported) ||
               (botChannelMirrorMutation && !this.options.remoteBotChannelMirrorMutationSupported) ||
@@ -2181,6 +2189,7 @@ export class HostControlAuthority {
               parseHostBotChatReceipt(value, command.request)
             if (botAttachment) parseHostBotAttachmentReceipt(value, command.request)
             if (botRoom) parseHostBotRoomReceipt(value, command.request)
+            if (botRoomReply) parseHostBotRoomReplyReceipt(value, command.request)
             if (botRoomUpdate) parseHostBotRoomUpdateReceipt(value, command.request)
             if (botChannelMirrorMutation) parseHostBotChannelMirrorMutationReceipt(value, command.request)
             if (botSettingsUpdate) parseHostBotSettingsUpdateReceipt(value, command.request)
@@ -2205,6 +2214,8 @@ export class HostControlAuthority {
             if (!execute || (frame.params.endpoint === 'bot/chat' && !this.options.remoteUiBotChatSupported)
               || (frame.params.endpoint === 'bot/rooms' && !this.options.remoteUiBotRoomsSupported)
               || (frame.params.endpoint === 'bot/room-history' && !this.options.remoteUiBotRoomHistorySupported)
+              || ((frame.params.endpoint === 'bot/room-reply-targets' || frame.params.endpoint === 'bot/room-reply-receipt')
+                && !this.options.remoteUiBotRoomReplySupported)
               || (frame.params.endpoint === 'bot/room-details' && !this.options.remoteUiBotRoomDetailsSupported)
               || (frame.params.endpoint === 'bot/settings' && !this.options.remoteUiBotSettingsSupported)
               || (frame.params.endpoint === 'bot/memory' && !this.options.remoteUiBotMemorySupported)
@@ -2232,6 +2243,10 @@ export class HostControlAuthority {
               parseHostBotChat(value, parseHostBotChatRequest(frame.params.payload.args))
             if (frame.params.endpoint === 'bot/rooms')
               parseHostBotRoomList(value, parseHostBotRoomListRequest(frame.params.payload.args))
+            if (frame.params.endpoint === 'bot/room-reply-targets')
+              parseHostBotRoomReplyTargets(value, parseHostBotRoomReplyTargetsRequest(frame.params.payload.args))
+            if (frame.params.endpoint === 'bot/room-reply-receipt')
+              parseHostBotRoomReplyReceipt(value, parseHostBotRoomReplyReceiptRequest(frame.params.payload.args))
             if (frame.params.endpoint === 'bot/room-history')
               parseHostBotRoomHistory(value, parseHostBotRoomHistoryRequest(frame.params.payload.args))
             if (frame.params.endpoint === 'bot/room-details')
@@ -3094,10 +3109,39 @@ export class HostControlAuthority {
             throw new HostAuthorityError('unauthorized')
           const operate = this.options.operateNativeRoom
           if (!operate) throw new HostAuthorityError('upgrade_required')
+          const command = frame.params.command
           const account = commandReadAccount(frame.params, ownerId)
-          const reply = await operateAccountNativeRoom(this.options.host,
-            { operateNativeRoom: operate }, account, frame.params.command, context.signal)
+          if (command.operation === 'mirror-membership' &&
+            (command.expires_at <= clock() || command.expires_at - clock() > 60_000))
+            throw new HostAuthorityError('stale')
+          if (command.operation === 'mirror-membership-submit') {
+            const assertion = command.assertion
+            if (assertion.target.expires_at <= clock() || assertion.issued_at > clock())
+              throw new HostAuthorityError('stale')
+            const fields = nativeRoomAccountAssertionFields(frame.params, this.options.identity, assertion.issued_at)
+            if (Object.entries(fields).some(([key, value]) => Reflect.get(assertion, key) !== value) ||
+              !verify(null, encodeHostMirrorMembershipAssertion(assertion),
+                publicKeyObject(this.options.identity.installationPublicKey),
+                Buffer.from(assertion.signature, 'base64url'))) throw new HostAuthorityError('unauthorized')
+          }
+          const run = (signal: AbortSignal) => operateAccountNativeRoom(this.options.host,
+            { operateNativeRoom: operate }, account, command, signal)
+          const reply = command.operation === 'mirror-membership-submit'
+            ? await this.options.host.withCollaborationAccountRequest(account, context.signal, (_profileId, signal) => run(signal))
+            : await run(context.signal)
           const identity = this.options.identity
+          if (command.operation === 'mirror-membership' && reply.state === 'mirror_membership') {
+            const issuedAt = clock()
+            if (issuedAt >= command.expires_at) throw new HostAuthorityError('stale')
+            const unsigned = parseHostMirrorMembershipAssertion({ schema_version: 1,
+              purpose: 'channel_mirror_membership', target: command, roster: reply,
+              ...nativeRoomAccountAssertionFields(frame.params, identity, issuedAt), signature: 'A'.repeat(86) })
+            const membership_assertion = parseHostMirrorMembershipAssertion({ ...unsigned,
+              signature: signAuthorityPayload(identity, encodeHostMirrorMembershipAssertion(unsigned)) })
+            channel.send({ version: 1, type: 'result', request_id: frame.request_id,
+              method: frame.method, result: { reply, membership_assertion } })
+            return
+          }
           const unsigned: HostNativeRoomTurnAssertion | null = reply.state === 'turns' &&
             frame.params.command.operation === 'turns' ? {
               schema_version: 1, after_seq: frame.params.command.after_seq, selection: reply,
@@ -3334,7 +3378,7 @@ export class HostControlAuthority {
           ...(this.options.retireNativeRoom ? ['profile.native_room_retirement'] : []),
           ...(this.options.prepareNativeRoom ? ['profile.native_room'] : []),
           ...(this.options.nativeRoomPreparationReceiver ? ['profile.native_room_preparation'] : []),
-          ...(this.options.operateNativeRoom ? ['profile.native_room_operation'] : []),
+          ...(this.options.operateNativeRoom ? ['profile.native_room_operation', 'profile.native_turn_relay_v1'] : []),
           ...(this.options.operateNativeRoom && this.options.trustedBotGroupKeyrings?.length
             ? ['profile.native_agent_result'] : []),
           ...(this.options.operateBotGroup && this.options.trustedBotGroupKeyrings?.length
@@ -3374,6 +3418,7 @@ export class HostControlAuthority {
           ...(this.options.transitionCollaborationArchive ? ['profile.collaboration_archive_transition'] : []),
           ...(this.options.remoteSession && this.options.remoteBotChatSupported ? ['profile.remote_session.bot_chat'] : []),
           ...(this.options.remoteSession && this.options.remoteBotAttachmentSupported ? ['profile.remote_session.bot_attachment'] : []),
+          ...(this.options.remoteSession && this.options.remoteBotRoomReplySupported ? ['profile.remote_session.bot_room_reply'] : []),
           ...(this.options.remoteSession && this.options.remoteBotRoomSupported ? ['profile.remote_session.bot_room'] : []),
           ...(this.options.remoteSession && this.options.remoteBotRoomAttachmentSupported ? ['profile.remote_session.bot_room_attachment'] : []),
           ...(this.options.remoteSession && this.options.remoteBotRoomUpdateSupported ? ['profile.remote_session.bot_room_update'] : []),
@@ -3399,6 +3444,7 @@ export class HostControlAuthority {
           ...(this.options.remoteUiRead ? ['profile.remote_ui_read'] : []),
           ...(this.options.remoteUiRead && this.options.remoteUiBotChatSupported ? ['profile.remote_ui_read.bot_chat'] : []),
           ...(this.options.remoteUiRead && this.options.remoteUiBotRoomsSupported ? ['profile.remote_ui_read.bot_rooms'] : []),
+          ...(this.options.remoteUiRead && this.options.remoteUiBotRoomReplySupported ? ['profile.remote_ui_read.bot_room_reply'] : []),
           ...(this.options.remoteUiRead && this.options.remoteUiBotRoomHistorySupported ? ['profile.remote_ui_read.bot_room_history'] : []),
           ...(this.options.remoteUiRead && this.options.remoteUiBotRoomDetailsSupported ? ['profile.remote_ui_read.bot_room_details'] : []),
           ...(this.options.remoteUiRead && this.options.remoteUiBotSettingsSupported ? ['profile.remote_ui_read.bot_settings'] : []),
@@ -5834,14 +5880,21 @@ export class UnixHostClient {
     readonly subject: string
     readonly command: HostNativeRoomCommand
     readonly signal?: AbortSignal
-  }): Promise<Exclude<HostNativeRoomReply, { state: 'turns' }> |
+  }): Promise<Exclude<HostNativeRoomReply, { state: 'turns' | 'mirror_membership' }> |
     (Extract<HostNativeRoomReply, { state: 'turns' }> &
-      { readonly assertion: HostNativeRoomTurnAssertion })> {
+      { readonly assertion: HostNativeRoomTurnAssertion }) |
+    (Extract<HostNativeRoomReply, { state: 'mirror_membership' }> &
+      { readonly assertion: HostMirrorMembershipAssertion })> {
     input.signal?.throwIfAborted()
     if (!this.inspection.capabilities.includes('profile.native_room_operation' as HostControlCapability))
       throw new HostAuthorityError('upgrade_required')
     const command = parseHostNativeRoomCommand(input.command)
     if (command.operation === 'agent-result-chunk') throw new HostAuthorityError('unauthorized')
+    const usesRelay = command.operation === 'mirror-membership' || command.operation === 'mirror-membership-submit' ||
+      (command.operation === 'turns' && command.relay_version === 1) ||
+      (command.operation === 'turn-ack' && command.stop_reason !== undefined)
+    if (usesRelay && !this.inspection.capabilities.includes('profile.native_turn_relay_v1' as HostControlCapability))
+      throw new HostAuthorityError('upgrade_required')
     const request: ProfileNativeRoomOperationRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.native_room_operation',
       params: { ...this.collaborationAccountRequestParams(input), command },
@@ -5852,6 +5905,17 @@ export class UnixHostClient {
       throw new HostAuthorityError('unavailable')
     const reply = parseHostNativeRoomReply(frame.result.reply)
     if (!matchesHostNativeRoomReply(reply, command)) throw new HostAuthorityError('profile_mismatch')
+    if (reply.state === 'mirror_membership') {
+      const assertion = parseHostMirrorMembershipAssertion(Reflect.get(frame.result, 'membership_assertion'))
+      if (command.operation !== 'mirror-membership' ||
+        JSON.stringify(assertion.target) !== JSON.stringify(command) ||
+        JSON.stringify(assertion.roster) !== JSON.stringify(reply) ||
+        !this.matchesNativeRoomAssertionAuthority(assertion, input) ||
+        !verify(null, encodeHostMirrorMembershipAssertion(assertion),
+          publicKeyObject(this.inspection.installation_public_key),
+          Buffer.from(assertion.signature, 'base64url'))) throw new HostAuthorityError('profile_mismatch')
+      return { ...reply, assertion }
+    }
     if (reply.state === 'turns') {
       const assertion = parseHostNativeRoomTurnAssertion(
         Reflect.get(frame.result, 'turn_assertion'))
@@ -6202,6 +6266,9 @@ export class UnixHostClient {
     if ((input.command.operation === 'bot.room.create' || input.command.operation === 'bot.room.delete')
       && !this.inspection.capabilities.includes('profile.remote_session.bot_room_lifecycle' as HostControlCapability))
       throw new HostAuthorityError('upgrade_required')
+    if (input.command.operation === 'bot.room.reply.send'
+      && !this.inspection.capabilities.includes('profile.remote_session.bot_room_reply' as HostControlCapability))
+      throw new HostAuthorityError('upgrade_required')
     if ((input.command.operation === 'bot.room.send' || input.command.operation === 'bot.room.receipt')
       && !this.inspection.capabilities.includes('profile.remote_session.bot_room' as HostControlCapability))
       throw new HostAuthorityError('upgrade_required')
@@ -6230,6 +6297,8 @@ export class UnixHostClient {
       parseHostBotAttachmentReceipt(value, input.command.request)
     if (input.command.operation === 'bot.room.send' || input.command.operation === 'bot.room.receipt')
       parseHostBotRoomReceipt(value, input.command.request)
+    if (input.command.operation === 'bot.room.reply.send')
+      parseHostBotRoomReplyReceipt(value, input.command.request)
     if (input.command.operation === 'bot.room.update')
       parseHostBotRoomUpdateReceipt(value, input.command.request)
     if (input.command.operation === 'bot.channel-mirror.mutate')
@@ -6293,6 +6362,8 @@ export class UnixHostClient {
         && !this.inspection.capabilities.includes('profile.remote_ui_read.bot_chat' as HostControlCapability))
       || (input.endpoint === 'bot/rooms'
         && !this.inspection.capabilities.includes('profile.remote_ui_read.bot_rooms' as HostControlCapability))
+      || ((input.endpoint === 'bot/room-reply-targets' || input.endpoint === 'bot/room-reply-receipt')
+        && !this.inspection.capabilities.includes('profile.remote_ui_read.bot_room_reply' as HostControlCapability))
       || (input.endpoint === 'bot/room-history'
         && !this.inspection.capabilities.includes('profile.remote_ui_read.bot_room_history' as HostControlCapability))
       || (input.endpoint === 'bot/room-details'
@@ -6341,7 +6412,12 @@ export class UnixHostClient {
         runtime_generation: input.runtimeGeneration, endpoint: input.endpoint, payload: input.payload,
       },
     }
-    return this.remoteProfileValue(request, input.signal)
+    const value = await this.remoteProfileValue(request, input.signal)
+    if (input.endpoint === 'bot/room-reply-targets')
+      parseHostBotRoomReplyTargets(value, parseHostBotRoomReplyTargetsRequest(input.payload.args))
+    if (input.endpoint === 'bot/room-reply-receipt')
+      parseHostBotRoomReplyReceipt(value, parseHostBotRoomReplyReceiptRequest(input.payload.args))
+    return value
   }
 
   /**

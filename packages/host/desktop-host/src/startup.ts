@@ -798,7 +798,8 @@ export async function startDesktopHostApplication(
         return join(root, 'profiles', profileId)
       },
       ...(bundledCatalog === undefined ? {} : {
-        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true) => {
+        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string,
+          originalDependency: string, repairLegacySource?: true) => {
           const requested = parseBundledPluginSpec(spec)
           const policy = botPolicies?.target(spec)
           if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
@@ -1048,6 +1049,7 @@ export async function startDesktopHostApplication(
       remoteBotChatSupported: dependencies.profileWorkerFactory === undefined,
       remoteBotAttachmentSupported: dependencies.profileWorkerFactory === undefined,
       remoteBotRoomSupported: dependencies.profileWorkerFactory === undefined,
+      remoteBotRoomReplySupported: dependencies.profileWorkerFactory === undefined,
       remoteBotRoomAttachmentSupported: dependencies.profileWorkerFactory === undefined,
       remoteBotRoomUpdateSupported: dependencies.profileWorkerFactory === undefined,
       remoteBotChannelMirrorMutationSupported: dependencies.profileWorkerFactory === undefined,
@@ -1068,6 +1070,7 @@ export async function startDesktopHostApplication(
       remoteUiBotChatSupported: dependencies.profileWorkerFactory === undefined,
       remoteUiBotRoomsSupported: dependencies.profileWorkerFactory === undefined,
       remoteUiBotRoomHistorySupported: dependencies.profileWorkerFactory === undefined,
+      remoteUiBotRoomReplySupported: dependencies.profileWorkerFactory === undefined,
       remoteUiBotRoomDetailsSupported: dependencies.profileWorkerFactory === undefined,
       remoteUiBotSettingsSupported: dependencies.profileWorkerFactory === undefined,
       remoteUiBotMemorySupported: dependencies.profileWorkerFactory === undefined,

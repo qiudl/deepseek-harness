@@ -79,13 +79,13 @@ it.runIf(process.platform !== 'win32')('loads the exact catalog schema and rejec
 })
 
 it('accepts the desktop catalog with one pilot addon while keeping a bounded limit', () => {
-  const entries = Array.from({ length: 34 }, (_, i) => ({ ...row,
+  const entries = Array.from({ length: 36 }, (_, i) => ({ ...row,
     version: `0.3.${i}`, file: `dsh-duet-0.3.${i}.tgz`, sha256: i.toString(16).padStart(64, '0') }))
   const pilot = { ...row, name: 'slark-dsh-private-twin', version: '0.1.0',
     file: 'slark-dsh-private-twin-0.1.0.tgz', sha256: 'f'.repeat(64) }
   const catalog = BundledPluginCatalog.load(embedding({ schemaVersion: 1, plugins: [...entries, pilot] }), uid)
   expect(catalog.get('slark-dsh-private-twin', '0.1.0')).toBeDefined()
-  const tooMany = [...entries, pilot, { ...row, version: '0.3.34', file: 'dsh-duet-0.3.34.tgz' }]
+  const tooMany = [...entries, pilot, { ...row, version: '0.3.36', file: 'dsh-duet-0.3.36.tgz', sha256: 'e'.repeat(64) }]
   expect(() => BundledPluginCatalog.load(embedding({ schemaVersion: 1, plugins: tooMany }), uid)).toThrow('invalid_bundled_plugins')
 })
 

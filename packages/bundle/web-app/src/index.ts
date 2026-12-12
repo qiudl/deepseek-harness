@@ -58,7 +58,7 @@ import { handleDesktopBotSessionIdentityRequest, type DesktopBotSessionIdentityP
 import { handleDesktopBotRosterRequest } from './desktop-bot-roster.ts'
 import { handleDesktopNativeRoomRequest } from './desktop-native-room.ts'
 import { handleDesktopNativeRoomPreparationRequest, readDesktopNativeRoomPreparation } from './desktop-native-room-preparation.ts'
-import { handleDesktopNativeRoomOperationRequest } from './desktop-native-room-operations.ts'
+import { createDesktopNativeRoomOperations } from './desktop-native-room-operations.ts'
 import { handleDesktopBotGroupRequest } from './desktop-bot-group.ts'
 import { handleDesktopCollaborationArchiveIntentRequest } from './desktop-collaboration-archive-intent.ts'
 import type {} from '@deepseek-ai/dsh-workspace'
@@ -67,6 +67,7 @@ import { DesktopRemoteSessionExecutor, handleDesktopRemoteSessionRequest } from 
 import { DesktopSessionControl } from './desktop-session-control.ts'
 import { DesktopRemoteUiExecutor, handleDesktopRemoteUiRequest } from './desktop-remote-ui.ts'
 import type { HostBotRoomListRequest, HostBotRoomHistoryRequest, HostBotRoomDetailsRequest,
+  HostBotRoomReplyRequest, HostBotRoomReplyReceiptRequest, HostBotRoomReplyTargetsRequest,
   HostBotSettingsRequest, HostBotMemoryRequest, HostBotRoomMemoryRequest, HostBotSchedulesRequest,
   HostBotScheduleHistoryRequest, HostBotAboutRequest, HostBotUsageRequest, HostBotGeneralSettingsRequest,
   HostBotGeneralSettingsUpdateRequest, HostBotProvidersRequest, HostBotProvidersMutationRequest,
@@ -381,44 +382,81 @@ export function apply(ctx: Context, config: Config): void {
           return result
         }),
     }))
-    ctx.effect(() => ctx.webServer.register({
-      kind: 'exact', path: '/internal/desktop-native-room-operations',
-      handler: (req, res) => handleDesktopNativeRoomOperationRequest(req, res, sourceToken,
-        async (command, signal) => {
-          signal.throwIfAborted()
-          const service = ctx.get('dsBotSlarkNativeRoom') as undefined | {
-            joinAgent(input: Record<string, unknown>): Promise<unknown>
-            roomMessages(input: Record<string, unknown>): Promise<unknown>
-            roomTurns(input: Record<string, unknown>): Promise<unknown>
-            acknowledgeTurns(input: Record<string, unknown>): Promise<unknown>
-            acknowledgeMessages(input: Record<string, unknown>): Promise<unknown>
-            appendAgentResultChunk(input: Record<string, unknown>): Promise<unknown>
-            leaveAgent(input: Record<string, unknown>): Promise<unknown>
-          }
-          if (!service) throw Error('native_room_unavailable')
-          const base = { roomId: command.room_id, memberId: command.member_id,
-            cycle: command.cycle }
-          const result = command.operation === 'join'
-            ? await service.joinAgent({ ...base, groupId: command.group_id,
-              projectId: command.project_id, agentId: command.agent_id, name: command.name })
-            : command.operation === 'messages'
-              ? await service.roomMessages({ ...base, afterSeq: command.after_seq,
-                limit: command.limit })
-              : command.operation === 'turns'
-                ? await service.roomTurns({ ...base, afterSeq: command.after_seq,
+    ctx.effect(() => {
+      const operations = createDesktopNativeRoomOperations((nonce) => {
+        if (process.connected && process.send)
+          process.send({ type: 'dsh-native-room-settled', nonce }, () => {})
+      })
+      const dispose = ctx.webServer.register({
+        kind: 'exact', path: '/internal/desktop-native-room-operations',
+        handler: (req, res) => operations.handle(req, res, sourceToken,
+          async (command, signal) => {
+            signal.throwIfAborted()
+            const service = ctx.get('dsBotSlarkNativeRoom') as undefined | {
+              joinAgent(input: Record<string, unknown>): Promise<unknown>
+              roomMessages(input: Record<string, unknown>): Promise<unknown>
+              roomTurns(input: Record<string, unknown>): Promise<unknown>
+              acknowledgeTurns(input: Record<string, unknown>): Promise<unknown>
+              mirrorMembership?(input: {
+                roomId: string
+                bindingId: string
+                slarkAudience: string
+                includeGroupTail?: true
+                groupAfterSeq?: number
+              }): Promise<unknown>
+              submitMirrorMembership?(input: {
+                actorId: string
+                computerId: string
+                assertion: unknown
+                signal: AbortSignal
+              }): Promise<unknown>
+              acknowledgeMessages(input: Record<string, unknown>): Promise<unknown>
+              appendAgentResultChunk(input: Record<string, unknown>): Promise<unknown>
+              leaveAgent(input: Record<string, unknown>): Promise<unknown>
+            }
+            if (!service) throw Error('native_room_unavailable')
+            if (command.operation === 'mirror-membership') {
+              if (!service.mirrorMembership) return { state: 'unavailable' }
+              const roster = await service.mirrorMembership({ roomId: command.room_id,
+                bindingId: command.binding_id, slarkAudience: command.slark_audience,
+                ...(command.include_group_tail ? { includeGroupTail: true } : {}),
+                ...(command.group_after_seq === undefined ? {} : { groupAfterSeq: command.group_after_seq }) })
+              signal.throwIfAborted()
+              return roster
+            }
+            if (command.operation === 'mirror-membership-submit') {
+              if (!service.submitMirrorMembership) return { state: 'unavailable' }
+              const result = await service.submitMirrorMembership({ actorId: command.actor_id,
+                computerId: command.computer_id, assertion: command.assertion, signal })
+              signal.throwIfAborted()
+              return result
+            }
+            const base = { roomId: command.room_id, memberId: command.member_id,
+              cycle: command.cycle }
+            const result = command.operation === 'join'
+              ? await service.joinAgent({ ...base, groupId: command.group_id,
+                projectId: command.project_id, agentId: command.agent_id, name: command.name })
+              : command.operation === 'messages'
+                ? await service.roomMessages({ ...base, afterSeq: command.after_seq,
                   limit: command.limit })
-                : command.operation === 'turn-ack'
-                  ? await service.acknowledgeTurns({ ...base, turnIds: command.turn_ids })
-                  : command.operation === 'agent-result-chunk'
-                    ? await service.appendAgentResultChunk({ ...base,
-                      ...nativeAgentResultChunkFields(command) })
-                    : command.operation === 'ack'
-                      ? await service.acknowledgeMessages({ ...base, throughSeq: command.through_seq })
-                      : await service.leaveAgent(base)
-          signal.throwIfAborted()
-          return result
-        }),
-    }))
+                : command.operation === 'turns'
+                  ? await service.roomTurns({ ...base, afterSeq: command.after_seq,
+                    limit: command.limit, ...(command.relay_version === undefined ? {} : { relayVersion: command.relay_version }) })
+                  : command.operation === 'turn-ack'
+                    ? await service.acknowledgeTurns({ ...base, turnIds: command.turn_ids,
+                      ...(command.stop_reason === undefined ? {} : { stopReason: command.stop_reason }) })
+                    : command.operation === 'agent-result-chunk'
+                      ? await service.appendAgentResultChunk({ ...base,
+                        ...nativeAgentResultChunkFields(command) })
+                      : command.operation === 'ack'
+                        ? await service.acknowledgeMessages({ ...base, throughSeq: command.through_seq })
+                        : await service.leaveAgent(base)
+            signal.throwIfAborted()
+            return result
+          }),
+      })
+      return async () => { await operations.dispose(); dispose() }
+    })
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: '/internal/desktop-bot-group',
       handler: (req, res) => handleDesktopBotGroupRequest(req, res, sourceToken, async (command, signal) => {
@@ -979,6 +1017,11 @@ export function apply(ctx: Context, config: Config): void {
             ? service?.sendLocalBotAttachment : service?.readLocalBotAttachmentReceipt
           if (!method) return null
           return method.call(service, request, signal)
+        }, async (request: HostBotRoomReplyRequest, signal) => {
+          const service = remoteCtx.get('dsBotSlarkExternalGroup') as undefined | {
+            sendLocalBotRoomReply?: (input: HostBotRoomReplyRequest, signal: AbortSignal) => Promise<unknown>
+          }
+          return service?.sendLocalBotRoomReply?.(request, signal) ?? null
         })
       remoteCtx.effect(() => remoteCtx.webServer.register({
         kind: 'exact', path: '/internal/desktop-remote-session',
@@ -1199,6 +1242,16 @@ export function apply(ctx: Context, config: Config): void {
           const value = await service.readLocalBotAttachmentDownload(request, signal)
           signal.throwIfAborted()
           return value
+        }, async (request: HostBotRoomReplyTargetsRequest, signal) => {
+          const service = remoteCtx.get('dsBotSlarkExternalGroup') as undefined | {
+            readLocalBotRoomReplyTargets?: (input: HostBotRoomReplyTargetsRequest, signal: AbortSignal) => Promise<unknown>
+          }
+          return service?.readLocalBotRoomReplyTargets?.(request, signal) ?? null
+        }, async (request: HostBotRoomReplyReceiptRequest, signal) => {
+          const service = remoteCtx.get('dsBotSlarkExternalGroup') as undefined | {
+            readLocalBotRoomReplyReceipt?: (input: HostBotRoomReplyReceiptRequest, signal: AbortSignal) => Promise<unknown>
+          }
+          return service?.readLocalBotRoomReplyReceipt?.(request, signal) ?? null
         })
       const streamExecutor = new DesktopRemoteUiStreamExecutor(
         bindDesktopRemoteGateway(remoteCtx.typertGateway, desktopPeer), remoteApprovalEvents,

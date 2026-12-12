@@ -284,7 +284,8 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
   }
 
   /** Inspect source facts under quiescence without publishing a journal or data mutation. */
-  private async inspectSource(profileId: string, spec: string, operationId: string, context: ExtensionExecutionContext, repairLegacySource?: true) {
+  private async inspectSource(profileId: string, spec: string, operationId: string,
+    context: ExtensionExecutionContext, repairLegacySource?: true) {
     this.validate(profileId, 'update', spec, repairLegacySource)
     const profile = this.options.profile(profileId), root = this.options.profileRoot(profileId)
     const { policy, policies, catalog } = this.target(spec), dependency = this.dependency(profileId)

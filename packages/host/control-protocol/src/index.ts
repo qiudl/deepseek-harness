@@ -153,6 +153,10 @@ export type { HostBotRoomCreateRequest, HostBotRoomDeleteRequest,
 export { parseHostBotRoomUpdateRequest, parseHostBotRoomUpdateReceipt } from './bot-room-update.ts'
 export type { HostBotRoomUpdateRequest, HostBotRoomUpdateReceipt, HostBotRoomUpdateChange } from './bot-room-update.ts'
 export { parseHostBotRoomSubmission, parseHostBotRoomReceipt } from './bot-room-submission.ts'
+export { parseHostBotRoomReplyRequest, parseHostBotRoomReplyReceiptRequest, parseHostBotRoomReplyTargetsRequest,
+  parseHostBotRoomReplyReceipt, parseHostBotRoomReplyTargets } from './bot-room-reply.ts'
+export type { HostBotRoomReplyRequest, HostBotRoomReplyReceiptRequest, HostBotRoomReplyTargetsRequest,
+  HostBotRoomReplyReceipt, HostBotRoomReplyTargets } from './bot-room-reply.ts'
 export type { HostBotRoomSubmission, HostBotRoomAttachment, HostBotRoomReceipt, HostBotRoomSubmissionId } from './bot-room-submission.ts'
 export type { HostBotChatRequest, HostBotChat, HostBotChatId, HostBotChatSessionId } from './bot-chat.ts'
 export { parseHostBotChatSubmission, parseHostBotChatReceipt } from './bot-chat-submission.ts'
@@ -465,6 +469,12 @@ export { parseHostBotDuplicateRequest, parseHostBotDuplicateReceipt } from './bo
 export type { HostBotDuplicateRequest, HostBotDuplicateReceipt } from './bot-duplicate.ts'
 export { parseHostBotCreateRequest, parseHostBotCreateReceipt } from './bot-create.ts'
 export type { HostBotCreateRequest, HostBotCreateReceipt } from './bot-create.ts'
+
+export { parseHostMirrorMembershipCommand, parseHostMirrorMembershipRoster, parseHostMirrorMembershipAssertion,
+  encodeHostMirrorMembershipAssertion } from './native-room-mirror-membership.js'
+export type { HostMirrorMembershipCommand, HostMirrorMembershipRoster,
+  HostMirrorMembershipAssertion } from './native-room-mirror-membership.js'
+
 export { parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole, parseHostPrivateTwinResult,
   PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES, PRIVATE_TWIN_WORKBENCH_PRESET,
   PRIVATE_TWIN_CONTROL_CHUNK_BYTES,

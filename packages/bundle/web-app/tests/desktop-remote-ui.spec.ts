@@ -67,6 +67,39 @@ describe('Desktop remote UI read-only bridge', () => {
     await expect(executor.execute('bot/room-history', { args: { roomId: 'room-1', afterSeq: 0, limit: 1 } }, signal))
       .rejects.toThrow('invalid_bot_room_history_result')
   })
+  it('reads verified quote targets and receipts only from the current room and request', async () => {
+    const invoke = vi.fn()
+    const roomId = 'room-1', requestId = '11111111-1111-4111-8111-111111111111'
+    const room = { roomId }, request = { roomId, requestId }
+    const targets = { roomId, targets: [{ messageId: 'original', who: 'Owner', text: 'Original message' }] }
+    const receipt = { ...request, state: 'recorded', messageId: 'reply-1' }
+    const readTargets = vi.fn(async (): Promise<unknown> => targets)
+    const readReceipt = vi.fn(async (): Promise<unknown> => receipt)
+    const gateway = gatewayFixture({ invoke })
+    const executor = new DesktopRemoteUiExecutor(gateway, () => [],
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, readTargets, readReceipt)
+    const missing = new DesktopRemoteUiExecutor(gateway, () => [])
+    const signal = new AbortController().signal
+    await expect(executor.execute('bot/room-reply-targets', { args: room }, signal)).resolves.toEqual(targets)
+    await expect(executor.execute('bot/room-reply-receipt', { args: request }, signal)).resolves.toEqual(receipt)
+    expect(readTargets).toHaveBeenCalledExactlyOnceWith(room, signal)
+    expect(readReceipt).toHaveBeenCalledExactlyOnceWith(request, signal)
+
+    await expect(missing.execute('bot/room-reply-targets', { args: room }, signal)).resolves.toBeNull()
+    await expect(missing.execute('bot/room-reply-receipt', { args: request }, signal)).resolves.toBeNull()
+    readTargets.mockResolvedValueOnce({ ...targets, roomId: 'some-other-room' })
+    await expect(executor.execute('bot/room-reply-targets', { args: room }, signal)).rejects.toThrow()
+    readReceipt.mockResolvedValueOnce({ ...receipt, requestId: '22222222-2222-4222-8222-222222222222' })
+    await expect(executor.execute('bot/room-reply-receipt', { args: request }, signal)).rejects.toThrow()
+
+    const superseded = new AbortController()
+    readReceipt.mockImplementationOnce(async () => { superseded.abort(); return receipt })
+    await expect(executor.execute('bot/room-reply-receipt', { args: request }, superseded.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
   it('reads exact owner room settings and rejects injected plugin state', async () => {
     const invoke = vi.fn()
     const details = { roomId: 'room-1', revision: 7, displayName: 'Planning', notice: 'Review',

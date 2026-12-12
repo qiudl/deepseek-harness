@@ -45,6 +45,38 @@ describe('native room private operations', () => {
     ]) expect(() => parseHostNativeRoomReply(reply)).toThrow('native_room_operation_invalid')
   })
 
+  it('requires native turn relay negotiation for a page containing a parent turn', () => {
+    const relayPage = { ...turns, relay_version: 1 } as const
+    expect(parseHostNativeRoomCommand(relayPage)).toEqual(relayPage)
+    expect(() => parseHostNativeRoomCommand({ ...turns, relay_version: 2 }))
+      .toThrow('native_room_operation_invalid')
+    expect(() => parseHostNativeRoomCommand({ ...messages, relay_version: 1 }))
+      .toThrow('native_room_operation_invalid')
+    const relay = { turn_id: chunk.turn_id, trigger_room_seq: 6, turn_order: 2 }
+    const page = { state: 'turns', room_id: turns.room_id, group_id: group,
+      member_id: member, cycle: 1, next_seq: 6 } as const
+    const primary = parseHostNativeRoomReply({ ...page, turns: [relay] })
+    const forwarded = parseHostNativeRoomReply({ ...page, turns: [
+      { ...relay, parent_turn_id: '44444444-4444-4444-8444-444444444444' },
+    ] })
+    expect(matchesHostNativeRoomReply(primary, turns)).toBe(true)
+    expect(matchesHostNativeRoomReply(primary, relayPage)).toBe(true)
+    expect(matchesHostNativeRoomReply(forwarded, turns)).toBe(false)
+    expect(matchesHostNativeRoomReply(forwarded, relayPage)).toBe(true)
+  })
+
+  it('allows a bounded stop reason for exactly one original turn', () => {
+    expect(parseHostNativeRoomCommand({ ...turnAck, stop_reason: 'budget_limit' }))
+      .toEqual({ ...turnAck, stop_reason: 'budget_limit' })
+    expect(() => parseHostNativeRoomCommand({ ...turnAck, stop_reason: '@everyone' }))
+      .toThrow('native_room_operation_invalid')
+    expect(() => parseHostNativeRoomCommand({ ...turnAck, stop_reason: ['budget_limit'] }))
+      .toThrow('native_room_operation_invalid')
+    expect(() => parseHostNativeRoomCommand({ ...turnAck,
+      turn_ids: [turnAck.turn_ids[0], member], stop_reason: 'budget_limit' }))
+      .toThrow('native_room_operation_invalid')
+  })
+
   it('matches control replies to the exact operation', () => {
     expect(matchesHostNativeRoomReply(parseHostNativeRoomReply({ state: 'invalid' }), join)).toBe(true)
     expect(matchesHostNativeRoomReply(parseHostNativeRoomReply({ state: 'unverifiable_message',
