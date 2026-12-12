@@ -394,6 +394,31 @@ it('signs a native Agent turn page for the current Account and rejects tampering
         signature: 'A'.repeat(86) },
     } } : frame)
   await expect(f.client.operateNativeRoom(input)).rejects.toMatchObject({ code: 'profile_mismatch' })
+  f.alter(undefined)
+
+  const parentTurnId = randomUUID()
+  const forwarded = { ...page.assertion.selection, turns: page.turns.map(turn => ({
+    ...turn, parent_turn_id: parentTurnId,
+  })) }
+  f.operateNativeRoom.mockResolvedValue(forwarded)
+  await expect(f.client.operateNativeRoom(input)).rejects.toMatchObject({ code: 'profile_mismatch' })
+
+  expect(f.client.inspection.capabilities).toContain('profile.native_turn_relay_v1')
+  const relayInput = { ...input, command: { ...command, relay_version: 1 as const } }
+  const relayPage = await f.client.operateNativeRoom(relayInput)
+  if (relayPage.state !== 'turns') throw Error('relay turn page missing')
+  expect(relayPage.assertion.selection).toEqual(forwarded)
+  expect(verify(null, encodeHostNativeRoomTurnAssertionPayload(relayPage.assertion),
+    f.keys.publicKey, Buffer.from(relayPage.assertion.signature, 'base64url'))).toBe(true)
+  expect(f.operateNativeRoom).toHaveBeenLastCalledWith(f.profile.profileId,
+    relayInput.command, expect.any(AbortSignal))
+
+  const legacyCapabilities = f.client.inspection.capabilities.filter(
+    capability => capability !== 'profile.native_turn_relay_v1')
+  expect(Reflect.set(f.client.inspection, 'capabilities', legacyCapabilities)).toBe(true)
+  const calls = f.operateNativeRoom.mock.calls.length
+  await expect(f.client.operateNativeRoom(relayInput)).rejects.toMatchObject({ code: 'upgrade_required' })
+  expect(f.operateNativeRoom).toHaveBeenCalledTimes(calls)
 })
 
 it('resolves an exact Bot only in the currently verified Account Profile', async () => {

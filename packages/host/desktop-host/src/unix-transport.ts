@@ -3375,7 +3375,7 @@ export class HostControlAuthority {
           ...(this.options.retireNativeRoom ? ['profile.native_room_retirement'] : []),
           ...(this.options.prepareNativeRoom ? ['profile.native_room'] : []),
           ...(this.options.nativeRoomPreparationReceiver ? ['profile.native_room_preparation'] : []),
-          ...(this.options.operateNativeRoom ? ['profile.native_room_operation'] : []),
+          ...(this.options.operateNativeRoom ? ['profile.native_room_operation', 'profile.native_turn_relay_v1'] : []),
           ...(this.options.operateNativeRoom && this.options.trustedBotGroupKeyrings?.length
             ? ['profile.native_agent_result'] : []),
           ...(this.options.operateBotGroup && this.options.trustedBotGroupKeyrings?.length
@@ -5887,6 +5887,9 @@ export class UnixHostClient {
       throw new HostAuthorityError('upgrade_required')
     const command = parseHostNativeRoomCommand(input.command)
     if (command.operation === 'agent-result-chunk') throw new HostAuthorityError('unauthorized')
+    if (command.operation === 'turns' && command.relay_version === 1 &&
+      !this.inspection.capabilities.includes('profile.native_turn_relay_v1' as HostControlCapability))
+      throw new HostAuthorityError('upgrade_required')
     const request: ProfileNativeRoomOperationRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.native_room_operation',
       params: { ...this.collaborationAccountRequestParams(input), command },

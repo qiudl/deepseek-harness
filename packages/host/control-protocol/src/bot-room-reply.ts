@@ -31,7 +31,7 @@ function requestIdValid(value: unknown): value is string {
 
 function messageIdValid(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && Buffer.byteLength(value, 'utf8') <= 256 &&
-    ![...value].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+    !/[\x00-\x1f\x7f]/u.test(value)
 }
 
 /** Decode a target list request bound to a room. */

@@ -31,12 +31,20 @@ export type HostNativeRoomCommand = Readonly<{
   agent_id: string
   name: string
 } | {
-  operation: 'messages' | 'turns'
+  operation: 'messages'
   room_id: string
   member_id: string
   cycle: number
   after_seq: number
   limit: number
+} | {
+  operation: 'turns'
+  room_id: string
+  member_id: string
+  cycle: number
+  after_seq: number
+  limit: number
+  relay_version?: 1
 } | {
   operation: 'ack'
   room_id: string
@@ -184,7 +192,8 @@ export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomComman
   const keys = value.operation === 'join'
     ? ['operation', 'room_id', 'group_id', 'member_id', 'cycle', 'project_id', 'agent_id', 'name']
     : value.operation === 'messages' || value.operation === 'turns'
-      ? ['operation', 'room_id', 'member_id', 'cycle', 'after_seq', 'limit']
+      ? ['operation', 'room_id', 'member_id', 'cycle', 'after_seq', 'limit',
+        ...(value.operation === 'turns' && Object.hasOwn(value, 'relay_version') ? ['relay_version'] : [])]
       : value.operation === 'agent-result-chunk'
         ? ['operation', 'room_id', 'group_id', 'member_id', 'cycle', 'turn_id',
           'turn_order', 'trigger_room_seq', 'project_id', 'agent_id',
@@ -207,6 +216,8 @@ export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomComman
   if ((row.operation === 'messages' || row.operation === 'turns') &&
     (!seq(row.after_seq) || !Number.isSafeInteger(row.limit) ||
       Number(row.limit) < 1 || Number(row.limit) > 3))
+    throw Error('native_room_operation_invalid')
+  if (row.operation === 'turns' && Object.hasOwn(row, 'relay_version') && row.relay_version !== 1)
     throw Error('native_room_operation_invalid')
   if (row.operation === 'ack' && !seq(row.through_seq))
     throw Error('native_room_operation_invalid')
@@ -331,7 +342,8 @@ export function matchesHostNativeRoomReply(reply: HostNativeRoomReply,
     reply.room_id === command.room_id && reply.member_id === command.member_id &&
     reply.cycle === command.cycle && reply.next_seq >= command.after_seq &&
     reply.turns.length <= command.limit &&
-    reply.turns.every(turn => turn.trigger_room_seq > command.after_seq)
+    reply.turns.every(turn => turn.trigger_room_seq > command.after_seq &&
+      (turn.parent_turn_id === undefined || command.relay_version === 1))
   if (command.operation === 'agent-result-chunk') return (
     (reply.state === 'chunk_pending' || reply.state === 'recorded') &&
     reply.turn_id === command.turn_id && reply.chunk_index === command.chunk_index
