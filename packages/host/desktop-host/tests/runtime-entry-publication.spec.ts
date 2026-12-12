@@ -38,10 +38,13 @@ async function harness(grantDuration = 60000, actualDriver = false) {
   const source = await import(/* @vite-ignore */ pathToFileURL(join(dsbotRoot, 'src/host/project-operation-journal.js')).href) as {
     openProjectOperationJournal(path: string): Promise<SourceJournal>
   }
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'entry-publication-main-'))), pluginHome = join(directory, 'bot')
+  const temporary = mkdtempSync(join(tmpdir(), 'entry-publication-main-'))
+  onTestFinished(() => { rmSync(temporary, { recursive: true, force: true }) })
+  const directory = realpathSync(temporary), pluginHome = join(directory, 'bot')
   const journalPath = join(directory, 'entry.sqlite'), journal = new RuntimeEntryJournal(journalPath)
+  onTestFinished(() => { journal.close() })
   const sourceJournal = await source.openProjectOperationJournal(join(pluginHome, 'project-operations.sqlite'))
-  onTestFinished(() => { sourceJournal.close(); journal.close(); rmSync(directory, { recursive: true, force: true }) })
+  onTestFinished(() => { sourceJournal.close() })
   const now = Date.now(), parsed = parseRuntimeEntryBinding(fixture.values.binding)
   const binding = parseRuntimeEntryBinding({ ...parsed, grantIssuedAt: now - 1000, grantExpiresAt: now + grantDuration })
   const write = { binding, implementationDigest: digest, compositionDigest: digest,
@@ -332,6 +335,28 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('actual_worker_replaced')
     expect(h.journal.count()).toBe(1)
   })
+  it('rejects a stale original metadata reader during Cloud registration', async () => {
+    const h = await harness(), before = directoryState(h.pluginHome)
+    const original = h.journal.read(h.candidate.entryId)
+    let authorized = true
+    const main = new AccountRuntimeEntryOrigin({ ...h.options,
+      readOriginalMetadata: async (command, signal) => {
+        const metadata = await h.options.readOriginalMetadata(command, signal)
+        return metadata && { ...metadata, isCurrent: () => authorized && metadata.isCurrent() }
+      },
+      registerObservation: async (observation, signal) => {
+        const pair = await h.options.registerObservation(observation, signal)
+        authorized = false
+        return pair
+      },
+    })
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(h.cloudCalls()).toBe(1)
+    expect(() => h.options.captureCurrentLease().assertCurrent()).not.toThrow()
+    expect(directoryState(h.pluginHome)).toEqual(before)
+    expect(h.journal.read(h.candidate.entryId)).toEqual(original)
+  })
   it('rejects an altered schema and writes no Cloud claim', async () => {
     const h = await harness(), path = join(h.pluginHome, 'project-operations.sqlite')
     const db = new DatabaseSync(path)
@@ -452,6 +477,43 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     } })
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
   })
+  it('requires the current installation signer before registering an observation', async () => {
+    const h = await harness(), other = generateKeyPairSync('ed25519')
+    const signWithOtherKey = vi.fn((bytes: Uint8Array) => sign(null, bytes, other.privateKey).toString('base64url'))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, sign: signWithOtherKey })
+    const before = directoryState(h.pluginHome)
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(signWithOtherKey).toHaveBeenCalledOnce()
+    expect(h.cloudCalls()).toBe(0)
+    expect(directoryState(h.pluginHome)).toEqual(before)
+  })
+  it('rejects an artifact generation change even when the replacement bytes match', async () => {
+    const h = await harness(), [native, ...pins] = h.options.artifactPins
+    if (!native) throw Error('missing native artifact pin')
+    const active = join(h.directory, 'project-operation-native-entry.js')
+    const replacement = join(h.directory, 'replacement.js')
+    copyFileSync(native.path, active)
+    copyFileSync(native.path, replacement)
+    const originalInode = lstatSync(active).ino
+    const read = fs.readFileSync.bind(fs)
+    const reader = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+      const result = read(...args)
+      if (args[0] === active) renameSync(replacement, active)
+      return result
+    })
+    syncBuiltinESMExports()
+    try {
+      expect(() => new AccountRuntimeEntryOrigin({ ...h.options, artifactPins: [{ ...native, path: active }, ...pins] }))
+        .toThrow('unavailable')
+    } finally {
+      reader.mockRestore()
+      syncBuiltinESMExports()
+    }
+    expect(lstatSync(active).ino).not.toBe(originalInode)
+    expect(readFileSync(active)).toEqual(readFileSync(native.path))
+    expect(h.cloudCalls()).toBe(0)
+  })
   it('rejects actual artifact replacement before any private reads', async () => {
     const h = await harness(), alien = join(h.directory, 'project-operation-native-entry.js')
     writeFileSync(alien, 'changed implementation', { mode: 0o600 })
@@ -469,6 +531,8 @@ describe.skipIf(!dsbotRoot)('unary original candidate reconciliation (controlled
     const original = h.journal.read(h.candidate.entryId)
     await expect(main.observe(unknownEntry, h.signal)).rejects.toThrow('unavailable')
     await expect(main.observeCandidate(unknownEntry, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.bindPair(unknownEntry, null, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.bindPair(h.candidate.entryId, null, h.signal)).rejects.toThrow('unavailable')
     await expect(main.observePublished(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
     await expect(main.bind({ ...h.request, sourceRevision: '2' }, h.signal)).rejects.toThrow('unavailable')
     const missingMetadata = new AccountRuntimeEntryOrigin({
