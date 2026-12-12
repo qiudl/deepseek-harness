@@ -1,7 +1,7 @@
 /** Real SQLite writer and DSBot mixed allocator; the generated Cloud key is a component fixture, never a production claim. */
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -335,6 +335,29 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
     expect(h.cloudCalls()).toBe(0)
   })
+  it.each(['empty', 'hard-linked', 'symlinked'] as const)(
+    'rejects a copied WAL sidecar marked %s without changing the database files',
+    async (shape) => {
+      const h = await harness(), pluginHome = copySource(h)
+      const wal = join(pluginHome, 'project-operations.sqlite-wal')
+      const alias = join(h.directory, 'wal-alias')
+      if (shape === 'empty') truncateSync(wal, 0)
+      else if (shape === 'hard-linked') linkSync(wal, alias)
+      else {
+        renameSync(wal, alias)
+        symlinkSync(alias, wal)
+      }
+      const files = directoryState(pluginHome)
+      const sign = vi.fn(h.options.sign)
+      const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome, sign })
+      const snapshots = trackSnapshots()
+      await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+      expect(snapshots).toEqual([])
+      expect(directoryState(pluginHome)).toEqual(files)
+      expect(sign).not.toHaveBeenCalled()
+      expect(h.cloudCalls()).toBe(0)
+    },
+  )
   it('rejects an Account from another environment before signing or calling Cloud', async () => {
     const h = await harness(), capture = h.options.captureCurrentLease.bind(h.options)
     const main = new AccountRuntimeEntryOrigin({ ...h.options, captureCurrentLease: () => {
