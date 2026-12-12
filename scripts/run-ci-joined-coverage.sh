@@ -22,8 +22,13 @@ if [[ "$("$pg_bin/postgres" --version)" != 'postgres (PostgreSQL) 16.'* ]]; then
 fi
 
 work="$(mktemp -d /tmp/dsh-joined-coverage.XXXXXXXX)"
+forwarder_pid=
 cleanup() {
   local result=$?
+  if [[ -n "$forwarder_pid" ]]; then
+    kill "$forwarder_pid" 2>/dev/null || true
+    wait "$forwarder_pid" 2>/dev/null || true
+  fi
   if [[ -f "$work/pg/postmaster.pid" ]]; then
     "$pg_bin/pg_ctl" -D "$work/pg" -m fast -w stop || exit 1
   fi
@@ -89,20 +94,58 @@ umask 077
 printf '%s\n' "$admin_password" > "$work/pg-password"
 mkdir "$work/socket"
 run_logged pg-init "$pg_bin/initdb" -D "$work/pg" --username=postgres \
-  --auth-local=trust --auth-host=scram-sha-256 --pwfile="$work/pg-password"
-port="$(node -e 'const s=require("node:net").createServer();
-  s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
+  --auth-local=scram-sha-256 --auth-host=scram-sha-256 --pwfile="$work/pg-password"
+socket_port=5432
 run_logged pg-start "$pg_bin/pg_ctl" -D "$work/pg" -l "$work/pg.log" \
-  -o "-h 127.0.0.1 -k $work/socket -p $port -c max_locks_per_transaction=1024" -w start
-pg=(-h "$work/socket" -p "$port" -U postgres)
-psql=("$pg_bin/psql" -X "${pg[@]}" -v ON_ERROR_STOP=1)
+  -o "-h '' -k $work/socket -p $socket_port -c unix_socket_permissions=0700 -c max_locks_per_transaction=1024" -w start
+
+# Pinned Slark fixtures require loopback URLs. Keep the selected listener open for the entire run.
+node --input-type=module - "$work/socket/.s.PGSQL.$socket_port" "$work/tcp-port" \
+  > "$work/pg-forwarder.log" 2>&1 <<'NODE' &
+import { writeFileSync } from 'node:fs'
+import { createConnection, createServer } from 'node:net'
+
+const [socket, portFile] = process.argv.slice(2)
+const server = createServer((frontend) => {
+  const backend = createConnection(socket)
+  frontend.on('error', () => backend.destroy())
+  backend.on('error', () => frontend.destroy())
+  frontend.on('close', () => backend.destroy())
+  backend.on('close', () => frontend.destroy())
+  frontend.pipe(backend).pipe(frontend)
+})
+server.listen(0, '127.0.0.1', () => {
+  writeFileSync(portFile, String(server.address().port) + '\n', { flag: 'wx', mode: 0o600 })
+})
+NODE
+forwarder_pid=$!
+for ((attempt = 0; attempt < 100; attempt++)); do
+  [[ ! -s "$work/tcp-port" ]] || break
+  kill -0 "$forwarder_pid" 2>/dev/null || break
+  sleep 0.05
+done
+if [[ ! -s "$work/tcp-port" ]]; then
+  echo 'Joined coverage could not start its PostgreSQL forwarder' >&2
+  tail -20 "$work/pg-forwarder.log" >&2
+  exit 1
+fi
+read -r port < "$work/tcp-port"
+[[ "$port" =~ ^[0-9]+$ ]]
+
+pg=(-h "$work/socket" -p "$socket_port" -U postgres)
+pg_admin() {
+  local tool="$1"
+  shift
+  PGPASSWORD="$admin_password" "$pg_bin/$tool" "${pg[@]}" "$@"
+}
+psql=(pg_admin psql -X -v ON_ERROR_STOP=1)
 cloud_sql="$work/slark/packages/server/src/db/pg"
 run_logged pg-roles "${psql[@]}" -d postgres -f "$work/slark/scripts/internal-ci/lazycat/pg-init.sql"
 run_logged pg-role-credentials "${psql[@]}" -d postgres \
   -c 'CREATE ROLE slark_resolver NOLOGIN NOSUPERUSER BYPASSRLS' \
   -c "ALTER ROLE \"slark-ci-owner\" PASSWORD '$migration_password'" \
   -c "ALTER ROLE slark_app PASSWORD '$app_password'"
-"$pg_bin/createdb" "${pg[@]}" -O slark-ci-owner "$legacy_db"
+pg_admin createdb -O slark-ci-owner "$legacy_db"
 run_logged migrations env DATABASE_URL="postgresql://slark-ci-owner:$migration_password@127.0.0.1:$port/$legacy_db" \
   pnpm --dir "$work/slark" --filter @slark/server migrate up
 run_logged pg-grants "${psql[@]}" -d "$legacy_db" \
@@ -112,7 +155,7 @@ for bootstrap in directory-owner-authority-v2 resolve-project-fn reconcile-colla
 done
 run_logged pg-commit-credential "${psql[@]}" -d postgres \
   -c "ALTER ROLE slark_operation_native_commit PASSWORD '$commit_password'"
-"$pg_bin/createdb" "${pg[@]}" -O slark-ci-owner -T "$legacy_db" "$native_db"
+pg_admin createdb -O slark-ci-owner -T "$legacy_db" "$native_db"
 
 DSH_JOINED_ADMIN_PASSWORD="$admin_password" DSH_JOINED_APP_PASSWORD="$app_password" \
 DSH_JOINED_COMMIT_PASSWORD="$commit_password" \
