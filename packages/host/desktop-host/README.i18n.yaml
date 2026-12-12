@@ -21,8 +21,8 @@
   en: eac4542c81bcd4a4
   zh: 499c517e900e2be4
 /dsh-desktop-host/runtime-invariants:
-  en: 996db0e759e79b43
-  zh: 2f10988b776725de
+  en: da88b0f6326496ea
+  zh: 52bb74c26dc2e166
 /dsh-desktop-host/runtime-invariants/remote-workspace-directories:
   en: 6a7f3c24a3456956
   zh: 40172e97325bfeaf
@@ -36,5 +36,5 @@
   en: 79fc86c99c4aba67
   zh: 05bbe1fac8f7765e
 /dsh-desktop-host/known-limitations-and-deferred-work/dev-note:
-  en: 00a552eb03380edc
-  zh: 5d67ce207ea15d12
+  en: 81643940787dd3ea
+  zh: bfdaec767d4eafec

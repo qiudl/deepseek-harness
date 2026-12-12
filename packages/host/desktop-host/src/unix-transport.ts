@@ -17,6 +17,9 @@ import type { HostProjectMemoryEnvironment } from '@deepseek-ai/dsh-host-control
 import { parseHostOperationOriginCommand, parseHostOperationOriginObservation, encodeHostOperationOriginObservation } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotSessionTarget, parseHostAccountBotSessionIdentity, type HostAccountBotSessionIdentity, type ProfileBotSessionIdentityRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { resolveAccountBotSessionIdentity } from './account-bot-session-identity.ts'
+import { PrivateTwinTransfer, type PrivateTwinWorkerReceiver } from './private-twin-transfer.ts'
+import { createPrivateTwinControlChannel, type PrivateTwinControlChannel } from './private-twin-client.ts'
+import type { ProfilePrivateTwinRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostNativeRoomRetirementTarget, parseHostNativeRoomRetirementProof, encodeHostNativeRoomRetirementProofPayload, type HostNativeRoomRetirementCommand, type HostNativeRoomRetirementReply, type HostNativeRoomRetirementTarget, type HostNativeRoomRetirementProof, type ProfileNativeRoomRetirementRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBoundBotRoomsTarget, parseHostBoundBotRoomsResult, parseHostBoundBotRoomsProof,
   encodeHostBoundBotRoomsProofPayload, parseHostNativeRoomProjectionTarget, parseHostNativeRoomProjectionProof,
@@ -395,6 +398,7 @@ export interface UnixHostServerOptions {
     hostKeyId: string) => ReturnType<typeof createSkillHubPackageInstallationStore>
   /** Retain the Account Profile worker through final coordinate publication. */
   readonly botSessionIdentityReceiver?: (profileId: string) => import('./types.ts').BotSessionIdentityReceiver
+  readonly privateTwinWorkerReceiver?: (profileId: string) => PrivateTwinWorkerReceiver
   /** Read public Bot identity only in the selected Account Profile's exclusive writer. */
   readonly resolveBotIdentity?: (profileId: string, botId: string, signal: AbortSignal) => Promise<HostBotIdentity | null>
   /** Page public Bot identities from the current Account Profile. */
@@ -621,7 +625,7 @@ export interface UnixHostServerOptions {
     readonly skillInvocation?: boolean
     readonly mcpRemove?: boolean
     readonly mcpUpdate?: boolean
-    inventory(profileId: string, kind: HostExtensionKind, signal?: AbortSignal):
+    inventory(profileId: string, kind: HostExtensionKind, signal?: AbortSignal, versions?: boolean):
     Promise<readonly { id: string; name: string; transport: string }[]>
   }
   readonly createMigrationExport?: (
@@ -757,7 +761,7 @@ export type HostControlAuthorityOptions = Pick<
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
-    | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot'
+    | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
     | 'createTwinBindingReceiptStore' | 'createProjectOperationMemoryRecipientImports' | 'createProjectOperationMemorySourceExports' | 'createProjectOperationMemoryNativeSource' | 'createProjectOperationMemoryMetadata' | 'projectOperationMemoryEnvironments' | 'taskCoordinationEnvironments' | 'taskCoordinationReceiver'
     | 'remoteUiStream' | 'remoteBotChatSupported' | 'remoteBotAttachmentSupported' | 'remoteBotRoomSupported' | 'remoteBotRoomReplySupported' | 'remoteBotRoomAttachmentSupported' | 'remoteBotRoomUpdateSupported' | 'remoteBotChannelMirrorMutationSupported' | 'remoteBotSettingsUpdateSupported' | 'remoteBotGeneralSettingsUpdateSupported' | 'remoteBotProvidersMutationSupported' | 'remoteBotConnectorsMutationSupported' | 'remoteBotFeedbackClearSupported' | 'remoteBotSecretsMutationSupported' | 'remoteBotCapabilityLibraryMutationSupported' | 'remoteBotDeleteSupported' | 'remoteBotDuplicateSupported' | 'remoteBotCreateSupported' | 'remoteBotScheduleMutationSupported' | 'remoteBotMemoryMutationSupported' | 'remoteBotUpdateMutationSupported' | 'remoteBotRoomLifecycleSupported' | 'remoteUiBotChatSupported' | 'remoteUiBotRoomsSupported' | 'remoteUiBotRoomHistorySupported' | 'remoteUiBotRoomReplySupported' | 'remoteUiBotRoomDetailsSupported' | 'remoteUiBotSettingsSupported' | 'remoteUiBotMemorySupported' | 'remoteUiBotRoomMemorySupported' | 'remoteUiBotSchedulesSupported' | 'remoteUiBotScheduleHistorySupported' | 'remoteUiBotAboutSupported' | 'remoteUiBotUsageSupported' | 'remoteUiBotGeneralSettingsSupported' | 'remoteUiBotProvidersSupported' | 'remoteUiBotConnectorsSupported' | 'remoteUiBotFeedbackSupported' | 'remoteUiBotSecretsSupported' | 'remoteUiBotCapabilityLibrarySupported' | 'remoteUiBotFoldersSupported' | 'remoteUiBotAvatarSupported' | 'remoteUiBotAttachmentPreviewSupported' | 'remoteUiBotAttachmentDownloadSupported' | 'remoteUiAssetGzipSupported' | 'remoteUiItemChunksSupported'
@@ -1264,6 +1268,7 @@ export class HostControlAuthority {
   /** Open one connection-owned control session after the carrier has authenticated its peer. */
   openSession(ownerId: string, signal: AbortSignal): HostControlServerSession {
     const clock = this.options.now ?? Date.now
+    const privateTwin = new PrivateTwinTransfer(signal)
     const packageTransferSnapshot = new SkillHubPackageTransferSnapshot<SkillHubPackageSnapshot>()
     const migrationExports = new Map<string, MigrationExportService>()
     const legacyAuthorities = new Map<string, {
@@ -1290,6 +1295,7 @@ export class HostControlAuthority {
       readonly runtimeGeneration: number
     }>()
     signal.addEventListener('abort', () => {
+      privateTwin.clear()
       packageTransferSnapshot.clear()
       for (const entry of remoteUiStreams.values()) void entry.cursor.close()
       remoteUiStreams.clear()
@@ -2011,9 +2017,9 @@ export class HostControlAuthority {
           let result: HostExtensionResponse
           try {
             if (command.action === 'inventory') {
-              const entries = await extension.inventory(profileId, command.kind, signal)
+              const entries = await extension.inventory(profileId, command.kind, signal, command.plugin_versions === 1)
               authority()
-              result = { state: 'inventory', kind: command.kind, entries, ...(command.kind === 'plugin' && extension.pluginRemove ? { plugin_remove: true } : {}), ...(command.kind === 'plugin' && extension.pluginUpdate ? { plugin_update: true } : {}), ...(command.kind === 'plugin' && extension.pluginToggle ? { plugin_toggle: true } : {}), ...(command.kind === 'skill' && extension.skillArchives ? { skill_archives: true } : {}), ...(command.kind === 'skill' && extension.skillRemove ? { skill_remove: true } : {}), ...(command.kind === 'skill' && extension.skillReplace ? { skill_replace: true } : {}), ...(command.kind === 'skill' && extension.skillFiles ? { skill_files: true } : {}), ...(command.kind === 'skill' && extension.skillInvocation ? { skill_invocation: true } : {}), ...(command.kind === 'mcp' && extension.mcpRemove ? { mcp_remove: true } : {}), ...(command.kind === 'mcp' && extension.mcpUpdate ? { mcp_update: true } : {}) }
+              result = { state: 'inventory', kind: command.kind, entries, ...(command.kind === 'plugin' && extension.pluginRemove ? { plugin_remove: true } : {}), ...(command.kind === 'plugin' && extension.pluginUpdate ? { plugin_update: true } : {}), ...(command.plugin_versions === 1 ? { plugin_versions: 1 as const } : {}), ...(command.kind === 'plugin' && extension.pluginToggle ? { plugin_toggle: true } : {}), ...(command.kind === 'skill' && extension.skillArchives ? { skill_archives: true } : {}), ...(command.kind === 'skill' && extension.skillRemove ? { skill_remove: true } : {}), ...(command.kind === 'skill' && extension.skillReplace ? { skill_replace: true } : {}), ...(command.kind === 'skill' && extension.skillFiles ? { skill_files: true } : {}), ...(command.kind === 'skill' && extension.skillInvocation ? { skill_invocation: true } : {}), ...(command.kind === 'mcp' && extension.mcpRemove ? { mcp_remove: true } : {}), ...(command.kind === 'mcp' && extension.mcpUpdate ? { mcp_update: true } : {}) }
             } else if (command.action === 'prepare') {
               const plan = await extension.operations.prepare(authority, command.kind, command.payload)
               result = { state: 'prepared', plan_id: plan.planId as never, kind: plan.kind,
@@ -2917,6 +2923,33 @@ export class HostControlAuthority {
           observed.assertCurrent()
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
             result: { identity: observed.identity } })
+        } else if (frame.method === 'profile.private_twin') {
+          const capture = this.options.privateTwinWorkerReceiver
+          if (!capture) throw new HostAuthorityError('upgrade_required')
+          const account = commandReadAccount(frame.params, ownerId)
+          const authorize = collaborationReadAuthorizer(this.options.host, account, frame.params.expires_at, context.signal, clock)
+          // REQ-20261208-0002: worker capture is healthy on Windows, so separate an authorization
+          // failure from a transfer failure in the Host log instead of reporting only unavailable.
+          const originalProfile = (() => {
+            try { return authorize() } catch (error) {
+              console.warn(`[dsh-host] private twin authorize failed: ${error instanceof Error ? error.message : 'unknown'}`)
+              throw error
+            }
+          })()
+          if (frame.params.expected_profile_id !== undefined && frame.params.expected_profile_id !== originalProfile)
+            throw new HostAuthorityError('stale')
+          const result = await (async () => {
+            try {
+              return await privateTwin.execute(frame.params.command, {
+                key: JSON.stringify(account), signal: context.signal, authorize, capture,
+              })
+            } catch (error) {
+              console.warn(`[dsh-host] private twin execute failed: ${error instanceof Error ? error.message : 'unknown'}`)
+              throw error
+            }
+          })()
+          if (authorize() !== originalProfile) throw new HostAuthorityError('stale')
+          channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
         } else if (frame.method === 'profile.twin_binding') {
           const resolve = this.options.resolveBotIdentity, store = this.options.createTwinBindingReceiptStore
           const trustedKeyrings = this.options.trustedBotGroupKeyrings
@@ -3333,6 +3366,7 @@ export class HostControlAuthority {
           'profile.collaboration_registration',
           ...(this.options.resolveBotIdentity ? ['profile.bot_identity', 'profile.bot_identity_v2'] : []),
           ...(this.options.botSessionIdentityReceiver ? ['profile.bot_session_identity'] : []),
+          ...(this.options.privateTwinWorkerReceiver ? ['profile.private_twin', 'profile.private_twin_receipt_recovery'] : []),
           ...(this.options.resolveBotIdentity && this.options.createTwinBindingReceiptStore
             && this.options.trustedBotGroupKeyrings?.length ? ['profile.twin_binding'] : []),
           ...(this.options.listBotRoster ? ['profile.bot_roster'] : []),
@@ -5357,6 +5391,32 @@ export class UnixHostClient {
   }
 
   /**
+   * Capture one authenticated peer for Main's private-twin claim and transfers.
+   * @param input - Current Account authority, local Profile and optional cancellation.
+   * @returns A control channel pinned to the current peer.
+   */
+  openPrivateTwinChannel(input: Omit<Parameters<UnixHostClient['resolveBotIdentity']>[0], 'botId'> & {
+    readonly profileId: string
+  }): PrivateTwinControlChannel {
+    input.signal?.throwIfAborted()
+    if (!this.inspection.capabilities.includes('profile.private_twin' as HostControlCapability))
+      throw new HostAuthorityError('upgrade_required')
+    const account = { ...input }
+    const peer = this.currentPeerFingerprint()
+    return createPrivateTwinControlChannel({ profileId: account.profileId,
+      receiptRecovery: this.inspection.capabilities.includes('profile.private_twin_receipt_recovery' as HostControlCapability),
+      assertCurrent: () => { account.signal?.throwIfAborted(); this.requireCurrentPeer(peer) },
+      call: async (command, signal) => {
+        const request: ProfilePrivateTwinRequest = { version: 1, type: 'request', request_id: requestId(),
+          method: 'profile.private_twin', params: { ...this.collaborationAccountRequestParams(account), command,
+            ...(command.operation.startsWith('execution-') ? { expected_profile_id: account.profileId } : {}) } }
+        const active = account.signal ? AbortSignal.any([account.signal, signal]) : signal
+        return (await this.callCurrentPeer(request, active, peer)).result
+      },
+    })
+  }
+
+  /**
    * Submit a signed owner consent or recover its original durable acknowledgement.
    * @param input - Current Account plus a complete purpose-bound Cloud command.
    * @returns An acknowledgement or explicit receipt absence, never an active grant.
@@ -6970,7 +7030,7 @@ export class UnixHostClient {
 
   private async callCurrentPeer<T extends ProfileRootJournalRequest | ProfileCollaborationAnalysisRequest
     | ProfileBoundBotRoomsRequest | ProfileNativeRoomProjectionRequest | ProfileNativeRoomRetirementRequest
-    | ProfileNativeRoomPreparationRequest | ProfileBotSessionIdentityRequest>(
+    | ProfileNativeRoomPreparationRequest | ProfileBotSessionIdentityRequest | ProfilePrivateTwinRequest>(
     request: T,
     signal?: AbortSignal,
     peer = this.currentPeerFingerprint(),
@@ -7092,6 +7152,7 @@ export class UnixHostClient {
       | ProfileOpenOfflineAccountRequest | ProfileRecoveryStatusRequest
       | ProfileViewActivateRequest | ProfileWorkspaceModelSelectionRequest
       | ProfileCollaborationRegistrationRequest | ProfileBotIdentityRequest | ProfileBotIdentityV2Request | ProfileBotSessionIdentityRequest
+      | ProfilePrivateTwinRequest
       | ProfileTwinBindingRequest | ProfileBotRosterRequest
       | ProfileBoundBotRoomsRequest | ProfileNativeRoomProjectionRequest | ProfileNativeRoomRetirementRequest
       | ProfileNativeRoomRequest | ProfileNativeRoomPreparationRequest | ProfileNativeRoomOperationRequest | ProfileNativeAgentResultRequest

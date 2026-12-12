@@ -177,6 +177,10 @@ MCP 配置解析和运行确认由 POSIX 与 Windows 存储适配器共用一个
 <a id="model-experience"></a>
 ## 运行时不变量
 
+受管启动器可以为已通过监听器核验的 Account Profile Worker 启用 Slark 本人分身适配。Native 父进程为每个 Worker 单独生成凭证，仅用于该 Worker 的私有回环路由。经签名的控制连接（Unix socket 或 Windows 命名管道）根据当前账户授权正在执行的工具调用的领取、检查和回传。分片传输绑定当前账户、Profile 和 Worker 代次。Profile 变化、Worker 被替换或连接关闭都会使票据失效。Windows 启动通过 `enablePrivateTwin` 接入同一适配：该开关传给共享 Worker 工厂，只有 Account Profile Worker 以 `allowPrivateTwin` 准入，Host 提供 `privateTwinWorkerReceiver`——正是它决定是否广告 `profile.private_twin` 能力。未打开开关时，Windows Host 既不广告也不应答该方法。
+
+Slark 连接器由 Main 客户端使用当前 Account Profile 调用 `claimSlarkRead`。Native 父进程在连接 Worker 时通过请求头声明支持查询。升级插件包期间，旧 Worker 可以继续处理原有领取请求。Profile Worker 校验当前主分身的私聊会话，四项查询均受 Slark 的资源访问权限控制。
+
 私有 task coordination 通过 `taskCoordinationEnvironmentsJson` 使用独立固定的 `urn:slark:task-coordination:v1` 环境策略（macOS launcher 为 `DSH_HOST_TASK_COORDINATION_ENVIRONMENTS`；仅子进程使用 `DSH_PROFILE_TASK_COORDINATION_ENVIRONMENTS`）。Windows 接受相同原始策略或 typed array，两者不能同时传入。策略仅含公钥；缺失时不广告支持。每次当前 control 都验证已认证 Account 和进程 peer。Main 为原 worker cut 签名，并要求同一捕获 worker 持久化 Ack 后才返回 `closed`。receipt 恢复保留原 peer、时间及签名字节。Account、Profile、registry generation 或 worker 失效会取消原 consumer 请求，覆盖其 awaited 执行。[Session Controller](../../api/session-controller/README.zh.md#collaboration-analysis-journal) 拥有持久下限及库存语义。
 
 `profile.collaboration_delivery` 在首个分块捕获当前授权 Account worker，并在每个分块及持久写入后重新核验 worker 和 Account。Host 跨连接最多保留四个上传和 4 MiB，30 秒后使上传过期，并在取消中的写入结束前保留资源额度。它仅签署与原 Profile 持久提交匹配的描述符；重连后的重试恢复 Profile 的首次提交。客户端核验签名、Account、进程、完整不可变正文摘要和分块偏移。Unix 与 Windows 启动仅在安装私有接收器后发布此 capability；云端确认仍是独立操作。
@@ -258,7 +262,7 @@ REQ-20260911-0004 的原生存储证据仅来自 Windows 11 x64 管理员环境�
 
 插件清单通过可选 `plugin_state` 返回 `enabled`、`disabled`、`mixed` 或 `unsupported`，描述组合后的配置，不代表当前 fiber 健康。启用与停用两个方向都必须可以独立规划，才开放条目操作；旧版和不支持的条目保持按钮禁用。真实 CLI/worker/Slark 夹具安装一次并停用、再启用，通过三次新 worker 代际验证回执查询及清单状态变化。Electron 夹具另以注入 provider 验证 renderer/preload/dispatcher 行为。
 
-经确认的插件更新使用 `{ action: "update", packageName, spec }` 和现有精确来源 add 命令。仅允许由依赖管理、可独立且全部启用的插件包更新，避免停用、混合或不支持的组合意外增加启用功能。Main 通过 Hub 预检锁定所选来源，并要求包名匹配已有条目。CLI 必须发布请求版本，新 worker 确认贡献后才成功；依赖部分变更保留未知回执，不假装已经回滚。
+经确认的插件更新使用 `{ action: "update", packageName, spec }` 和现有精确来源 add 命令。仅允许由依赖管理、可独立且全部启用的插件包更新，避免停用、混合或不支持的组合意外增加启用功能。Main 通过 Hub 预检锁定所选来源，并要求包名匹配已有条目。CLI 必须发布请求版本，新 worker 确认贡献后才成功；依赖部分变更保留未知回执，不假装已经回滚。完全相同的非升级重复安装发生中断后，按从新到旧的顺序完成；每个原操作保留各自的完成回执，不同意图继续保持阻断。恢复失败只把固定的 `profile.extensions` 原因写入有容量上限的 Host 诊断日志，不保存上游错误或秘密。未识别失败改用其错误消息 SHA-256 摘要的前 16 个十六进制字符作为不透明来源指纹。
 
 插件安装预检从不可变的 npm 精确版本清单或 GitHub 精确提交清单读取信息，不写入所选 Profile。它只返回已识别的生命周期脚本名称及精确命令，并用 SHA-256 摘要绑定来源和精确包版本。脚本清单为空、Desktop 未提交摘要或摘要改变时，生命周期脚本继续禁用。匹配的二次确认只把已审阅的 `package@version` 持久加入 `allowBuilds`，再以固定 add 命令执行且不附加 `--ignore-scripts`；其他构建包仍默认拒绝。清单身份漂移、重定向、元数据超限或策略冲突均在包管理器产生副作用前关闭失败。
 
@@ -279,7 +283,11 @@ MCP 操作先以排他创建方式持久保存私有备份，再记录检查点�
 
 插件包操作在调用命令执行器前持久保存不可变的安装、更新或卸载意图。证据包含精确请求来源、原依赖引用摘要、无关清单/策略/覆盖配置状态摘要、原移除条目 ID 和单调推进的阶段。操作类型和阶段字段必须为字符串；数组和对象不会被强制转换，而是直接拒绝。回执不保存原依赖引用或配置正文。私有回执读写均限制为 64 KiB，以容纳有界的组合包移除 ID。带证据的原未知回执可声明 `plugin_complete`，通过独立确认的 `{ action: "complete-package", operationId }` 计划继续执行。计划绑定包含锁文件的当前修订及原意图摘要，不接受客户端替换来源。
 
-POSIX Host 对内置 ds-bot 0.2.16 的更新会保留共享 Web 配置，并在修改文件前为已安装的插件文件创建快照。回执将历史包身份和归档摘要绑定到原依赖，并记录私有插件快照及迁移前后配置备份的摘要。更新失败时尝试恢复归档、插件快照和原配置，然后确认运行时；恢复未完成或中断时状态保持未知，需要单独确认后继续。配置或备份内容发生变化时拒绝恢复。
+POSIX Host 使用验证目录旁、由嵌入应用提供的 `profile-upgrades.v1.json` 管理现有 `ds-bot` 更新。闭合的 `ds-bot-v1` 声明将支持的历史版本及归档摘要绑定到一个目录目标；其他来源或未声明的历史版本会被拒绝。设置页规划器只允许指定共享设置条目在模块和配置不变时停用。自定义组合、已停用或已移除的插件不会被自动替换。
+
+[Bot 升级 owner](src/slark-bot-profile-upgrades.ts) 阻止新 worker 进入并等待启动写入结束；已开始的迁移或凭据认领会阻止升级。它保留不可变的包、配置和 Bot 快照，将实际 JSONL 历史与当前 owner 文档复制到新代际，再仅在未发布的 Bot Home 中运行精确目标 store。此适配器只允许添加式规范化；历史溢出、Session 改名、字段移除、附件字节变化、不安全文件及不支持的 schema 状态都会阻止切换。原有已提交代际持续保留。
+
+journal 在第一个目标 worker 启动前记录 `activating`。此前失败会恢复验证过的包、配置及原数据选择；此后失败保留目标数据并记录未知结果，不执行降级。相同 owner 通过 Account 或 Local 重新解锁时，在普通 worker 启动前恢复原操作：核验选定包并确认精确运行版本，不重新安装或重新导出数据。所有权、备份、配置或代码与数据不匹配时阻止启动。受管数据拒绝仅降级代码；明确移除插件会保留数据，并允许其他插件启动。参见[升级指南](../../../docs/upgrade-guide/v0.2.2-alpha.2/slark-bot-profile-upgrades/guide.zh.md)。
 
 继续执行保留无关依赖声明、组合包顺序、策略文件及覆盖配置，仅接受目标缺失、目标匹配原依赖摘要或目标匹配精确请求引用。无关变更使准备失败，命令结束后还会再次核验。命令中断可能合法改变依赖解析，因此部分锁文件变更不纳入无关状态摘要；确认和提交仍绑定完整当前锁文件修订。安装和更新使用原固定来源重新执行 add，并禁用生命周期脚本。卸载时若依赖仍存在则重新执行 remove；依赖已缺失时，用固定 CLI 命令 `plugin --profile web install --no-frozen-lockfile --ignore-scripts` 按当前清单修复依赖树，随后 Host 仅清理原目标的残留组合包登记和独立启停覆盖。必须通过运行时确认和最终修订稳定性核验。再次中断仍保持未知，需要再次显式确认。
 

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { Parser } from 'tar'
+import { parseDocument } from 'yaml'
 import type { BundledPlugin, BundledPluginCatalog } from './bundled-plugins.ts'
 import { bundledDependencySpec, parseBundledPluginSpec } from './bundled-plugins.ts'
 import { HostAuthorityError } from './types.ts'
@@ -15,14 +16,17 @@ function digest(bytes: Buffer): string { return createHash('sha256').update(byte
 
 /** Read bounded owner-verified plugin bytes through a stable, non-following file handle.
  * @param path Exact package file. @param uid Required inode owner. @param maximum Maximum bytes.
+ * @param executable Required executable state when checking a legacy package file.
  * @returns Bytes whose inode, permissions, length and modification evidence remained stable.
  */
-export async function checkedBytes(path: string, uid: number, maximum: number): Promise<Buffer> {
+export async function checkedBytes(path: string, uid: number, maximum: number, executable?: boolean): Promise<Buffer> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const before = await handle.stat()
     if (!before.isFile() || before.uid !== uid || before.nlink !== 1 || (before.mode & 0o022) !== 0
-      || before.size > maximum) throw new HostAuthorityError('runtime_incompatible')
+      || before.size > maximum || executable !== undefined && ((before.mode & 0o111) !== 0) !== executable) {
+      throw new HostAuthorityError('runtime_incompatible')
+    }
     const bytes = Buffer.alloc(before.size)
     let offset = 0
     while (offset < bytes.length) {
@@ -34,14 +38,16 @@ export async function checkedBytes(path: string, uid: number, maximum: number): 
     const current = await lstat(path)
     if (bytes.length !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs
       || after.ctimeMs !== before.ctimeMs || current.isSymbolicLink() || current.dev !== after.dev
-      || current.ino !== after.ino || current.mode !== after.mode) throw new HostAuthorityError('recovery_preflight_stale')
+      || current.ino !== after.ino || before.mode !== after.mode || current.mode !== after.mode) throw new HostAuthorityError('recovery_preflight_stale')
     return bytes
   } finally { await handle.close() }
 }
 
+type ArchiveFile = { size: number; digest: string; executable: boolean }
+
 async function archiveInventory(bytes: Buffer, captureMetadata = false):
-Promise<{ files: Map<string, { size: number; digest: string }>; metadata: Map<string, Buffer> }> {
-  const files = new Map<string, { size: number; digest: string }>()
+Promise<{ files: Map<string, ArchiveFile>; metadata: Map<string, Buffer> }> {
+  const files = new Map<string, ArchiveFile>()
   const metadata = new Map<string, Buffer>()
   const paths = new Set<string>()
   let expanded = 0
@@ -70,7 +76,7 @@ Promise<{ files: Map<string, { size: number; digest: string }>; metadata: Map<st
         entry.on('data', (chunk: Buffer) => { received += chunk.length; hash.update(chunk); if (capture) chunks.push(chunk) })
         entry.on('end', () => {
           if (received !== entry.size) { parser.abort(new HostAuthorityError('runtime_incompatible')); return }
-          if (entry.type === 'File') files.set(name, { size: received, digest: hash.digest('hex') })
+          if (entry.type === 'File') files.set(name, { size: received, digest: hash.digest('hex'), executable: ((entry.mode ?? 0) & 0o111) !== 0 })
           if (capture) metadata.set(name, Buffer.concat(chunks, received))
         })
         entry.on('error', reject)
@@ -147,7 +153,7 @@ export async function verifyProfileRollbackArchive(webRoot: string, dependency: 
   }
 }
 
-async function verifyInstalledFiles(root: string, uid: number, expected: Map<string, { size: number; digest: string }>): Promise<void> {
+async function verifyInstalledFiles(root: string, uid: number, expected: Map<string, ArchiveFile>, verifyExecutable = false): Promise<void> {
   const directories = new Set<string>()
   for (const path of expected.keys()) {
     const parts = path.split('/')
@@ -168,7 +174,7 @@ async function verifyInstalledFiles(root: string, uid: number, expected: Map<str
       const name = relative(root, absolute).split(sep).join('/')
       const file = expected.get(name)
       if (!entry.isFile() || !file) throw new HostAuthorityError('runtime_incompatible')
-      const content = await checkedBytes(absolute, uid, file.size)
+      const content = await checkedBytes(absolute, uid, file.size, verifyExecutable ? file.executable : undefined)
       bytes += content.length
       if (bytes > MAX_BYTES || content.length !== file.size || digest(content) !== file.digest) throw new HostAuthorityError('runtime_incompatible')
       seen.add(name)
@@ -176,6 +182,40 @@ async function verifyInstalledFiles(root: string, uid: number, expected: Map<str
   }
   await visit(root)
   if (seen.size !== expected.size) throw new HostAuthorityError('runtime_incompatible')
+}
+
+/** Prove an explicitly selected legacy source against the lockfile, embedding, and installed tree.
+ * @param catalog Active embedding catalog and historical package pins.
+ * @param webRoot Authorized Profile web root.
+ * @param dependency Original manifest dependency.
+ * @param uid Profile owner.
+ * @returns Exact bundled identity and the archive authorized for a content-addressed rollback copy.
+ */
+export async function verifyLegacyBundledBotSource(catalog: BundledPluginCatalog, webRoot: string, dependency: string, uid: number):
+Promise<{ spec: string; digest: string; plugin: BundledPlugin }> {
+  try {
+    const source = catalog.legacyBotArchive(dependency, webRoot)
+    if (!source) throw new HostAuthorityError('runtime_incompatible')
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    const lock = parseDocument(decoder.decode(await checkedBytes(join(webRoot, 'pnpm-lock.yaml'), uid, 16_777_216)))
+    if (lock.errors.length || lock.warnings.length || !['9', '9.0'].includes(String(lock.get('lockfileVersion')))
+      || lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'specifier']) !== dependency) {
+      throw new HostAuthorityError('runtime_incompatible')
+    }
+    const version = lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'version'])
+    if (typeof version !== 'string' || !version.startsWith('file:')
+      || resolve(webRoot, version.slice(5)) !== resolve(webRoot, dependency.slice(5))) throw new HostAuthorityError('runtime_incompatible')
+    const { files, metadata } = await archiveInventory(source.bytes, true)
+    const manifest = metadata.get('package.json')!
+    const identity = JSON.parse(decoder.decode(manifest)) as Record<string, unknown>
+    const { plugin } = source
+    if (identity?.name !== plugin.name || identity.version !== plugin.version) throw new HostAuthorityError('runtime_incompatible')
+    await verifyInstalledFiles(join(webRoot, 'node_modules/ds-bot'), uid, files, true)
+    return { spec: `bundled:${plugin.name}@${plugin.version}`, digest: plugin.sha256, plugin }
+  } catch (error) {
+    if (error instanceof HostAuthorityError) throw error
+    throw new HostAuthorityError('runtime_incompatible')
+  }
 }
 
 /**

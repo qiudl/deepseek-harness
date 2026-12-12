@@ -164,6 +164,7 @@ export type { HostBotChatSubmission, HostBotChatReceipt, HostBotChatSubmissionId
 export type { ProfileBotIdentityRequest, ProfileBotIdentityResult,
   ProfileBotIdentityV2Request, ProfileBotIdentityV2Result,
   ProfileBotSessionIdentityRequest, ProfileBotSessionIdentityResult,
+  ProfilePrivateTwinRequest, ProfilePrivateTwinResult,
   ProfileTwinBindingRequest, ProfileTwinBindingResult,
   ProfileBotRosterRequest, ProfileBotRosterResult,
   ProfileNativeRoomRequest, ProfileNativeRoomResult,
@@ -473,3 +474,9 @@ export { parseHostMirrorMembershipCommand, parseHostMirrorMembershipRoster, pars
   encodeHostMirrorMembershipAssertion } from './native-room-mirror-membership.js'
 export type { HostMirrorMembershipCommand, HostMirrorMembershipRoster,
   HostMirrorMembershipAssertion } from './native-room-mirror-membership.js'
+
+export { parseHostPrivateTwinCommand, parseHostPrivateTwinMainBot, parseHostPrivateTwinProjectRole, parseHostPrivateTwinResult,
+  PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES, PRIVATE_TWIN_WORKBENCH_PRESET,
+  PRIVATE_TWIN_CONTROL_CHUNK_BYTES,
+  PRIVATE_TWIN_CONTROL_REQUEST_BYTES, PRIVATE_TWIN_CONTROL_RESULT_BYTES, PRIVATE_TWIN_EXECUTION_RESULT_BYTES } from './private-twin.ts'
+export type { HostPrivateTwinCommand, HostPrivateTwinMainBot, HostPrivateTwinProjectRole, HostPrivateTwinResult } from './private-twin.ts'
