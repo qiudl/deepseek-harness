@@ -269,6 +269,25 @@ it('reads the first durable native execution header only under the current Sessi
     .toThrow('invalid_runtime_entry_carrier')
   await expect(consume(executionRead)).rejects.toThrow('runtime_entry_consumer_operation_invalid')
 
+  const now = Date.now()
+  const expired = { ...rt.start.grant, issued_at: new Date(now - 2_000).toISOString(),
+    expires_at: new Date(now - 1_000).toISOString() }
+  const preflight = vi.fn()
+  const offPreflight = ctx.on('task-coordination/consumer-prepare', ({ commandId }) => { preflight(commandId) })
+  try {
+    await expect(consume({ ...rt.start, grant: expired })).rejects.toThrow('collaboration_consumption_grant_expired')
+    await expect(consume({ ...prepare, expected_event_count: prepare.expected_event_count + 1 }))
+      .rejects.toThrow('collaboration_feedback_session_changed')
+    const otherLogDigest = prepare.expected_log_digest.replace(/^./, first => first === '0' ? '1' : '0')
+    await expect(consume({ ...prepare, expected_log_digest: otherLogDigest }))
+      .rejects.toThrow('collaboration_feedback_session_changed')
+    expect(preflight).not.toHaveBeenCalled()
+    await expect(consume(prepare)).resolves.toMatchObject({ kind: 'consumer', record })
+    expect(preflight).toHaveBeenCalledExactlyOnceWith(execution.execution_command_id)
+  } finally { offPreflight() }
+  expect(await snapshot()).toEqual(before)
+  expect(rt.adapter.requests).toHaveLength(0)
+
   for (const query of [{ ...coordinates, delivery_id: randomUUID() },
     { ...coordinates, target: { ...coordinates.target, source_revision: '2' } }]) {
     expect(await read(query)).toEqual(unsupported)

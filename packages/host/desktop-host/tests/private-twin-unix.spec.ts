@@ -53,6 +53,7 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
     if (command.operation === 'execution-release') return { released: true }
     if (command.operation === 'main-bot') return mainBot
     if (command.operation === 'project-role') return projectRole
+    if (command.operation === 'reserve') return { reserved: true }
     if (command.operation === 'claim') {
       if (!first) return { request: { ...source, operation: 'read', receipt } }
       first = false
@@ -114,6 +115,9 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   await expect(channel.promptExecutionSession(workbenchReceipt, 'still unbound', signal))
     .rejects.toMatchObject({ code: 'stale' })
   await expect(channel.bindExecution(bind, signal)).resolves.toBeUndefined()
+  await expect(channel.promptExecutionSession(workbenchReceipt, '\ud800', signal))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.some(([command]) => command.operation === 'execution-session-prompt')).toBe(false)
   const prompt = '"'.repeat(32_000)
   await expect(channel.promptExecutionSession(workbenchReceipt, prompt, signal)).resolves.toEqual({ accepted: true })
   expect(operate).toHaveBeenCalledWith({ operation: 'execution-session-prompt', receipt: workbenchReceipt, content: prompt },
@@ -133,6 +137,21 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   await expect(channel.claim(signal)).resolves.toEqual({ request: { ...source, operation: 'read', receipt } })
   await expect(channel.finish(ticket, { state: 'replied', answer }, signal)).resolves.toEqual({ completed: true })
   expect(operate).toHaveBeenCalledWith({ operation: 'finish', ticket, result: { state: 'replied', answer } }, expect.any(AbortSignal))
+
+  if (!channel.claimReceiptRecovery || !channel.reserve) throw Error('missing negotiated private twin receipt recovery')
+  await expect(channel.reserve(ticket, receipt, signal)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.some(([command]) => command.operation === 'reserve')).toBe(false)
+  const recoverableRequest = { ...source, operation: 'send', content: 'recover this send', receiptRecovery: true } as const
+  operate.mockResolvedValueOnce({ request: recoverableRequest })
+  await expect(channel.claimReceiptRecovery(signal, false)).resolves.toEqual({ request: recoverableRequest })
+  expect(operate).toHaveBeenCalledWith({ operation: 'claim', receiptRecovery: true }, expect.any(AbortSignal))
+  await expect(channel.reserve(ticket, receipt, signal)).resolves.toBeUndefined()
+  expect(operate).toHaveBeenCalledWith({ operation: 'reserve', ticket, receipt }, expect.any(AbortSignal))
+  await expect(channel.finish(ticket, { state: 'accepted', receipt }, signal)).resolves.toEqual({ completed: true })
+  operate.mockResolvedValueOnce({ request: null })
+  await expect(channel.claimReceiptRecovery(signal, true)).resolves.toEqual({ request: null })
+  expect(operate).toHaveBeenCalledWith({ operation: 'claim', receiptRecovery: true, slarkRead: true }, expect.any(AbortSignal))
+
   // Change the observed Profile after the Worker reply and just before the result would be published.
   const otherProfile = await host.bootstrapLocalProfile({
     keyHandle: 'keychain:other', unlockMaterial: account.unlockMaterial, ownerId: 'other-owner',
@@ -154,7 +173,7 @@ it.skipIf(process.platform === 'win32')('chunks both directions through the sign
   await expect(channel.finishExecution(orphan, tool.ticket, toolResult, signal)).rejects.toMatchObject({ code: 'stale' })
   expect(operate.mock.calls.filter(([command]) => command.operation === 'execution-finish')).toHaveLength(1)
   await expect(channel.finish(ticket, { state: 'replied', answer }, signal)).rejects.toMatchObject({ code: 'stale' })
-  expect(operate.mock.calls.filter(([command]) => command.operation === 'finish')).toHaveLength(2)
+  expect(operate.mock.calls.filter(([command]) => command.operation === 'finish')).toHaveLength(3)
   expect(() => capturePrivateTwin(profileId)).toThrow(expect.objectContaining({ code: 'unavailable' }))
 
   const existingChannel = client.openPrivateTwinChannel({ ...account, profileId })
