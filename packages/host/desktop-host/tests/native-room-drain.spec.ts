@@ -1,5 +1,6 @@
 import { createServer, type RequestListener } from 'node:http'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join as joinPath } from 'node:path'
@@ -356,6 +357,37 @@ it.each([{ status: 429, error: 'busy' }, { status: 204, error: 'upgrade_required
   },
 )
 
+it('joins an abandoned preparation when its original Worker exits before the deadline', async () => {
+  const requests: Array<{ prepare: unknown; submit: unknown }> = []
+  const origin = await listener((req, res) => {
+    requests.push({ prepare: req.headers['x-dsh-native-prepare'], submit: req.headers['x-dsh-native-drain'] })
+    res.writeHead(429).end()
+  })
+  const exited = new AbortController()
+  const subscriptions = new Set<string>()
+  const drain = new NativeRoomDrain()
+  const attempt = drain.run({
+    origin, token, exited: exited.signal, signal: new AbortController().signal, stopped: () => false,
+    cancelUnsettledRequest: true, subscribeSettlement: (nonce) => {
+      subscriptions.add(nonce)
+      return () => { subscriptions.delete(nonce) }
+    },
+  }, post => post('/reserve', {})).catch((error: unknown) => error)
+  try {
+    // The slot release and the deadline timer both observe the original Worker's exit.
+    await vi.waitFor(() => { expect(getEventListeners(exited.signal, 'abort')).toHaveLength(2) })
+    expect(requests).toEqual([{ prepare: expect.any(String), submit: undefined }])
+    expect(subscriptions.size).toBe(1)
+    exited.abort()
+    expect(await attempt).toMatchObject({ code: 'busy' })
+    expect(subscriptions.size).toBe(0)
+    expect(getEventListeners(exited.signal, 'abort')).toEqual([])
+  } finally {
+    exited.abort()
+    await attempt
+  }
+})
+
 it('recovers capacity only after the captured worker returns the original settlement nonce', async () => {
   let settled = false
   const submitted = new Set<string>(), witnessed = new Set<string>()
@@ -389,6 +421,49 @@ it('recovers capacity only after the captured worker returns the original settle
   settled = true
   await vi.waitFor(() => { expect(witnessed).toEqual(submitted) }, { timeout: 5_000 })
   await vi.waitFor(async () => { await expect(peer()).resolves.toEqual({}) }, { timeout: 5_000 })
+})
+
+it('ends slow settlement polling when the original Worker reports its receipt', async () => {
+  const subscriptions = new Map<string, () => void>()
+  const polls: string[] = []
+  let elapsed = 0
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+  try {
+    const origin = await listener((req, res) => {
+      const prepare = req.headers['x-dsh-native-prepare']
+      const receipt = req.headers['x-dsh-native-settlement']
+      if (typeof prepare === 'string') {
+        res.writeHead(204, { 'x-dsh-native-prepared': prepare }).end()
+      } else if (typeof receipt === 'string') {
+        polls.push(receipt)
+        elapsed = 36_000
+        res.writeHead(409).end()
+      } else {
+        res.destroy()
+      }
+    })
+    const exited = new AbortController(), drain = new NativeRoomDrain()
+    try {
+      await expect(drain.run({
+        origin, token, exited: exited.signal, signal: new AbortController().signal, stopped: () => false,
+        cancelUnsettledRequest: true, subscribeSettlement: (nonce, settled) => {
+          subscriptions.set(nonce, settled)
+          return () => { subscriptions.delete(nonce) }
+        },
+      }, post => post('/lost', {}))).rejects.toMatchObject({ code: 'unavailable' })
+      await vi.waitFor(() => {
+        expect(polls).toHaveLength(1)
+        expect(getEventListeners(exited.signal, 'abort')).toHaveLength(2)
+      })
+      const receipt = subscriptions.get(polls[0]!)
+      expect(receipt).toBeTypeOf('function')
+      receipt!()
+      expect(subscriptions.size).toBe(0)
+      await vi.waitFor(() => { expect(getEventListeners(exited.signal, 'abort')).toEqual([]) }, { timeout: 3_000 })
+      expect(polls).toHaveLength(1)
+      expect(exited.signal.aborted).toBe(false)
+    } finally { exited.abort() }
+  } finally { clock.mockRestore() }
 })
 
 it('retains missing, wrong and disconnected receipts until the original worker exits', async () => {
