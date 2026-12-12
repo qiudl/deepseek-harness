@@ -19,10 +19,308 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import * as WebApp from '../src/index.ts'
 import { createSessionTestController } from '../../../api/session-controller/tests/test-remote.ts'
 import { handleDesktopWorkspaceModelSelectionRequest } from '../src/desktop-workspace-model-selection.ts'
+import { expectDesktopBotWrites } from './test-desktop-bot-writes.ts'
 
 const token = 'A'.repeat(43)
 const target = { workspace_id: '123e4567-e89b-42d3-a456-426614174000' as never, session_id: 'session' as never }
 const selection = { ...target, provider: 'p', model: 'm' }
+
+type PrivateBotReadCase = {
+  endpoint: string
+  reader: string
+  args: object
+  value: object
+  forwardsSignal?: boolean
+}
+
+type PostBotRead = (endpoint: string, args: object, authorization?: string, signal?: AbortSignal) => Promise<Response>
+
+const privateBotSettingsReads = [
+  {
+    endpoint: 'bot/about', reader: 'readLocalBotAbout', args: { fresh: true },
+    value: { bot: { name: 'ds-bot', current: '0.2.24', latest: null, source: 'git',
+      notesUrl: null, repoUrl: null, enabled: true, checkedAt: 0, phase: 'idle',
+      installed: null, error: null, available: false }, dsh: null },
+  },
+  {
+    endpoint: 'bot/usage', reader: 'readLocalBotUsage',
+    args: { rangeDays: 7, timeZone: 'UTC', cursor: null, limit: 20 },
+    value: { rangeDays: 7, timeZone: 'UTC', now: '2026-11-12 10', scanning: false,
+      totals: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }, rows: [], nextCursor: null },
+  },
+  {
+    endpoint: 'bot/general', reader: 'readLocalBotGeneralSettings', args: {},
+    value: { revision: 4, theme: 'paper', accent: null, motion: 'quiet', width: 92, teamWorkspace: '/team' },
+  },
+  {
+    endpoint: 'bot/providers', reader: 'readLocalBotProviders', args: {},
+    value: { available: true, providers: [{ id: 'openai', name: 'OpenAI',
+      models: [{ ref: 'openai/gpt', name: 'GPT' }], key: { configured: true, writable: true },
+      removable: false, custom: false, hasError: false }], addable: [], protocols: ['openai-responses'] },
+  },
+  {
+    endpoint: 'bot/connectors', reader: 'readLocalBotConnectors', args: {},
+    value: { connectors: [{ id: 'github', name: 'GitHub', state: 'ready', account: 'fixture', hasError: false }] },
+  },
+  {
+    endpoint: 'bot/feedback', reader: 'readLocalBotFeedback', args: {},
+    value: { total: 0, entries: [], markdown: 'No errors', markdownTruncated: false,
+      issuesUrl: 'https://github.com/Fei2411/DeepSeek-Bot/issues/new' },
+  },
+  {
+    endpoint: 'bot/secrets', reader: 'readLocalBotSecrets', args: { after: '', limit: 50 },
+    value: { entries: [{ name: 'FIXTURE_KEY', purpose: 'build', scope: 'all', requestedBy: null,
+      createdAt: 1, updatedAt: 2, lastUsedAt: null }], nextCursor: null },
+  },
+  {
+    endpoint: 'bot/capability-library', reader: 'readLocalBotCapabilities', args: { after: '', limit: 20 },
+    value: { revision: 4, entries: [], nextCursor: null },
+  },
+] satisfies PrivateBotReadCase[]
+
+const roomId = 'room-1'
+const botId = 'main'
+const scheduleHistory = { sessionId: 'bot-session', id: 'task-1' }
+const logDigest = 'a'.repeat(64)
+const attachment = { botId, sessionId: 'own-main', eventSeq: 7, attachmentId: `sha256:${'a'.repeat(64)}` }
+const transferId = '11111111-1111-4111-8111-111111111111'
+const avatarChunk = 'data:image/png;base64,AA=='
+
+const privateBotContentReads = [
+  {
+    endpoint: 'bot/rooms', reader: 'listLocalBotRooms', args: { afterRoomId: '', limit: 1 },
+    value: { revision: 4, rooms: [{ roomId, displayName: 'Planning', botCount: 1,
+      pinned: false, hidden: false }], nextCursor: null },
+  },
+  {
+    endpoint: 'bot/room-history', reader: 'readLocalBotRoomHistory', args: { roomId, afterSeq: 0, limit: 1 },
+    value: { roomId, revision: 7, oldestSeq: 1, latestSeq: 1, truncatedBefore: false,
+      messages: [{ seq: 1, authorKind: 'bot', authorName: 'Main', authorRef: botId,
+        kind: null, text: 'Plan', time: null, attachments: [] }], nextCursor: null },
+  },
+  {
+    endpoint: 'bot/room-details', reader: 'readLocalBotRoomDetails', args: { roomId },
+    value: { roomId, revision: 7, displayName: 'Planning', notice: 'Review',
+      replyMode: 'admin', relayLimit: 5, permissionPreset: null, permissionChoices: null,
+      adminBotId: botId, members: [{ botId, displayName: 'Main' }] },
+  },
+  {
+    endpoint: 'bot/settings', reader: 'readLocalBotSettings', args: { botId },
+    value: { botId, revision: 7, name: 'Main', role: 'Coordinator', instructions: 'Coordinate',
+      color: 'deepseek', avatarShape: 'whale', hasAvatarImage: false, model: 'provider/model',
+      appliedModel: null, effort: null, workDir: '/team', isMain: true, isPrimary: true,
+      pinned: true, hidden: false, capabilityChoices: [] },
+  },
+  {
+    endpoint: 'bot/folders', reader: 'readLocalBotFolders', args: { botId, path: null },
+    value: { botId, kind: 'places', team: '/team', canBrowse: true,
+      folders: [{ path: '/project', title: 'Project' }], truncated: false },
+    forwardsSignal: true,
+  },
+  {
+    endpoint: 'bot/avatar', reader: 'readLocalBotAvatar', args: { botId, offset: 0 },
+    value: { botId, totalBytes: avatarChunk.length, offset: 0,
+      sha256: 'a'.repeat(64), chunk: avatarChunk, hasMore: false },
+    forwardsSignal: true,
+  },
+  {
+    endpoint: 'bot/memory', reader: 'readLocalBotMemory', args: { botId, cursor: null, limit: 20, summarize: true },
+    value: { botId, available: true, total: 1, nextCursor: null,
+      entries: [{ scope: 'own', topic: null, text: 'Remember this', added: null, by: null, source: null }],
+      sizes: { own: 20, team: 0 }, limits: { main: 4000 },
+      summary: null, fresh: false, summarizing: true, error: null },
+  },
+  {
+    endpoint: 'bot/room-memory', reader: 'readLocalBotRoomMemory', args: { roomId, cursor: null, limit: 12, summarize: true },
+    value: { roomId, available: false },
+  },
+  {
+    endpoint: 'bot/schedules', reader: 'readLocalBotSchedules', args: { cursor: null, limit: 20 },
+    value: { available: false, total: 0, tasks: [], nextCursor: null },
+  },
+  {
+    endpoint: 'bot/schedule-history', reader: 'readLocalBotScheduleHistory',
+    args: { ...scheduleHistory, limit: 20, before: null },
+    value: { ...scheduleHistory, available: false, code: null, records: [], nextBefore: null,
+      earlierRecordsUnavailable: false, earlierRecordsPruned: false, retention: null },
+  },
+  {
+    endpoint: 'bot/feedback-log', reader: 'readLocalBotFeedbackLog', args: { offset: 48_000, digest: logDigest },
+    value: { digest: logDigest, total: 48_004, chunk: Buffer.from('tail').toString('base64'), nextOffset: null },
+  },
+  {
+    endpoint: 'bot/attachment-preview', reader: 'readLocalBotAttachmentPreview', args: { ...attachment, offset: 0 },
+    value: { ...attachment, offset: 0, name: 'report.txt', total: 6, sha256: 'b'.repeat(64),
+      chunk: 'report', hasMore: false, whole: true },
+    forwardsSignal: true,
+  },
+  {
+    endpoint: 'bot/attachment-download-open', reader: 'openLocalBotAttachmentDownload', args: attachment,
+    value: { transferId, attachmentId: attachment.attachmentId, name: 'source.bin', bytes: 3 },
+    forwardsSignal: true,
+  },
+  {
+    endpoint: 'bot/attachment-download-read', reader: 'readLocalBotAttachmentDownload', args: { transferId, offset: 0 },
+    value: { transferId, offset: 0, bytes: 3, chunk: Buffer.from('abc').toString('base64'), hasMore: false },
+    forwardsSignal: true,
+  },
+] satisfies PrivateBotReadCase[]
+
+async function expectPrivateBotReads(
+  post: PostBotRead,
+  service: object,
+  cases: readonly PrivateBotReadCase[],
+): Promise<void> {
+  for (const { endpoint, reader, args, value, forwardsSignal } of cases) {
+    const absent = await post(endpoint, args)
+    expect(absent.status, endpoint).toBe(200)
+    expect(await absent.json(), endpoint).toEqual({ value: null })
+
+    const read = vi.fn(async (): Promise<unknown> => value)
+    Object.assign(service, { [reader]: read })
+    try {
+      expect((await post(endpoint, args, '')).status, endpoint).toBe(403)
+      expect((await post(endpoint, { ...args, profileId: 'other' })).status, endpoint).toBe(422)
+      expect(read, endpoint).not.toHaveBeenCalled()
+
+      const response = await post(endpoint, args)
+      expect(response.status, endpoint).toBe(200)
+      expect(response.headers.get('cache-control'), endpoint).toBe('no-store')
+      expect(await response.json(), endpoint).toEqual({ value })
+      if (forwardsSignal) {
+        expect(read, endpoint).toHaveBeenCalledExactlyOnceWith(args, expect.any(AbortSignal))
+      } else {
+        expect(read, endpoint).toHaveBeenCalledExactlyOnceWith(args)
+      }
+
+      read.mockResolvedValueOnce({ ...value, token: 'unexpected-fixture-token' })
+      const rejected = await post(endpoint, args)
+      expect(rejected.status, endpoint).toBe(422)
+      expect(await rejected.text(), endpoint).toBe('')
+    } finally { Reflect.deleteProperty(service, reader) }
+  }
+}
+
+async function expectPrivateBotAttachmentDisconnect(post: PostBotRead, service: object): Promise<void> {
+  const caller = new AbortController()
+  const dispatched = Promise.withResolvers<AbortSignal>()
+  const release = Promise.withResolvers<undefined>()
+  const readLocalBotAttachmentPreview = async (_input: object, signal: AbortSignal) => {
+    dispatched.resolve(signal)
+    await release.promise
+    return null
+  }
+  Object.assign(service, { readLocalBotAttachmentPreview })
+  const pending = post('bot/attachment-preview', { ...attachment, offset: 0 }, undefined, caller.signal)
+  try {
+    const owned = await Promise.race([dispatched.promise, pending.then(() => {
+      throw Error('preview completed before the Bot service received it')
+    })])
+    const cancelled = Promise.withResolvers<undefined>()
+    owned.addEventListener('abort', () => { cancelled.resolve(undefined) }, { once: true })
+    caller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await cancelled.promise
+    expect(owned.aborted).toBe(true)
+  } finally {
+    caller.abort()
+    release.resolve(undefined)
+    Reflect.deleteProperty(service, 'readLocalBotAttachmentPreview')
+  }
+}
+
+async function expectPrivateProviderMutations(
+  post: (command: object, authorization?: string, signal?: AbortSignal) => Promise<Response>,
+  service: object,
+  control: { controller_id: string; generation: string; epoch: number },
+): Promise<void> {
+  const botId = 'bot_1'
+  const sessionId = target.session_id
+  const provider = 'custom-fixture'
+  const value = { name: 'Fixture', baseURL: 'https://models.example.test/v1',
+    api: 'openai-completions', key: null, models: [] }
+  const request = { botId, sessionId, provider, kind: 'discover', value }
+  const command = () => ({ operation: 'bot.providers.mutate', command_id: randomUUID(),
+    session_id: sessionId, control, request })
+  const model = { id: 'fixture-model', name: 'Fixture model' }
+  const discovery = { models: [model] }
+  const directory = { available: true, providers: [], addable: [], protocols: [] }
+  expect(await (await post(command())).json()).toEqual({ value: null })
+
+  const resolveLocalBotSession = vi.fn(async (input: { botId: string; sessionId: string }) => input)
+  const mutateLocalBotProviders = vi.fn(async (_input: unknown, _signal: AbortSignal): Promise<unknown> => discovery)
+  Object.assign(service, { resolveLocalBotSession, mutateLocalBotProviders })
+  try {
+    expect((await post(command(), '')).status).toBe(403)
+    expect((await post({ ...command(), control: { ...control, epoch: control.epoch + 1 } })).status).toBe(409)
+    expect((await post({ ...command(), request: { ...request, sessionId: 'another-session' } })).status).toBe(422)
+    expect(resolveLocalBotSession).not.toHaveBeenCalled()
+    resolveLocalBotSession.mockResolvedValueOnce({ botId: 'another-bot', sessionId })
+    expect(await (await post(command())).json()).toEqual({ value: null })
+    expect(mutateLocalBotProviders).not.toHaveBeenCalled()
+
+    const discovered = await post(command())
+    expect(mutateLocalBotProviders).toHaveBeenCalledExactlyOnceWith({ kind: 'discover', provider, value },
+      expect.any(AbortSignal))
+    expect(discovered.status).toBe(200)
+    expect(discovered.headers.get('cache-control')).toBe('no-store')
+    expect(await discovered.json()).toEqual({ value: discovery })
+    for (const result of [{ models: [] }, null]) {
+      mutateLocalBotProviders.mockResolvedValueOnce(result)
+      expect(await (await post(command())).json()).toEqual({ value: result })
+    }
+    for (const invalid of [directory, { models: [model, model] },
+      { models: [{ ...model, key: 'unexpected-fixture-key' }] },
+      { models: Array.from({ length: 101 }, (_, i) => ({ id: `model-${i}`, name: model.name })) }]) {
+      mutateLocalBotProviders.mockResolvedValueOnce(invalid)
+      const rejected = await post(command())
+      expect(rejected.status).toBe(422)
+      expect(await rejected.text()).toBe('')
+    }
+
+    for (const [kind, update] of [
+      ['key-set', 'fixture-credential'], ['key-clear', null], ['add-known', null],
+      ['add-custom', { ...value, models: [model.id] }], ['remove', null],
+    ] as const) {
+      mutateLocalBotProviders.mockResolvedValueOnce(directory)
+      const changed = await post({ ...command(), request: { ...request, kind, value: update } })
+      expect(changed.status, kind).toBe(200)
+      expect(await changed.json(), kind).toEqual({ value: directory })
+      const mismatched = await post({ ...command(), request: { ...request, kind, value: update } })
+      expect(mismatched.status, kind).toBe(422)
+    }
+
+    const caller = new AbortController()
+    const dispatched = Promise.withResolvers<AbortSignal>()
+    const release = Promise.withResolvers<undefined>()
+    mutateLocalBotProviders.mockImplementationOnce(async (_input, owned) => {
+      dispatched.resolve(owned)
+      await release.promise
+      return discovery
+    })
+    const pending = post(command(), undefined, caller.signal)
+    const refused = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    try {
+      const owned = await Promise.race([dispatched.promise, pending.then(() => {
+        throw Error('discovery completed before the Bot service received it')
+      })])
+      const cancelled = new Promise<void>((resolve) => {
+        owned.addEventListener('abort', () => { resolve() }, { once: true })
+      })
+      caller.abort()
+      await refused
+      await cancelled
+      expect(owned.aborted).toBe(true)
+    } finally {
+      caller.abort()
+      release.resolve(undefined)
+    }
+    expect(await (await post(command())).json()).toEqual({ value: discovery })
+  } finally {
+    Reflect.deleteProperty(service, 'resolveLocalBotSession')
+    Reflect.deleteProperty(service, 'mutateLocalBotProviders')
+  }
+}
 
 async function fixture(inspect = vi.fn(async (_target: unknown, _signal: AbortSignal) => selection)) {
   const server = createServer((req, res) => { void handleDesktopWorkspaceModelSelectionRequest(req, res, token, inspect) })
@@ -197,10 +495,11 @@ it('loads the Web plugin from cordis.yml and reads an actual Session without act
   expect(ctx.agents.get(target.session_id)).toBeUndefined()
   expect(resume).not.toHaveBeenCalled()
   const chatUrl = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/internal/desktop-remote-ui`
-  const postChat = (args: object, authorization = `Bearer ${token}`) => fetch(chatUrl, {
+  const postBotRead = (endpoint: string, args: object, authorization = `Bearer ${token}`, signal: AbortSignal | null = null) => fetch(chatUrl, {
     method: 'POST', headers: { authorization, 'content-type': 'application/json' },
-    body: JSON.stringify({ endpoint: 'bot/chat', payload: { args } }),
+    body: JSON.stringify({ endpoint, payload: { args } }), signal,
   })
+  const postChat = (args: object, authorization?: string) => postBotRead('bot/chat', args, authorization)
   const chatResponse = await postChat({ botId: null })
   expect(chatResponse.status).toBe(200)
   expect(await chatResponse.json()).toEqual({ value: chat })
@@ -214,9 +513,13 @@ it('loads the Web plugin from cordis.yml and reads an actual Session without act
   expect(await (await postChat({ botId: null })).json()).toEqual({ value: null })
   Object.assign(botService, { readLocalBotChat })
   expect(await (await postChat({ botId: 'bot_1' })).json()).toEqual({ value: chat })
+  await expectPrivateBotReads(postBotRead, botService, [...privateBotSettingsReads, ...privateBotContentReads])
+  await expectPrivateBotAttachmentDisconnect(postBotRead, botService)
+  expect(session.seq).toBe(seq)
+  expect(resume).not.toHaveBeenCalled()
   const remoteUrl = chatUrl.replace('desktop-remote-ui', 'desktop-remote-session')
-  const postRemote = (command: object, auth = `Bearer ${token}`) => fetch(remoteUrl, { method: 'POST',
-    headers: { authorization: auth }, body: JSON.stringify(command) })
+  const postRemote = (command: object, auth = `Bearer ${token}`, signal: AbortSignal | null = null) => fetch(remoteUrl, { method: 'POST',
+    headers: { authorization: auth }, body: JSON.stringify(command), signal })
   const request = { botId: 'bot_1', sessionId: target.session_id, submissionId: randomUUID(), text: 'Hello' }
   const controllerId = randomUUID()
   const receiptCommand = { operation: 'bot.chat.receipt', command_id: randomUUID(), request }
@@ -229,6 +532,9 @@ it('loads the Web plugin from cordis.yml and reads an actual Session without act
     value: { claim: { generation: string; epoch: number } }
   }
   const control = { controller_id: controllerId, generation: acquired.value.claim.generation, epoch: acquired.value.claim.epoch }
+  await expectPrivateProviderMutations(postRemote, botService, control)
+  await expectDesktopBotWrites(postRemote, botService, { botId: request.botId, sessionId: request.sessionId }, control)
+
   const sendCommand = { operation: 'bot.chat.send', command_id: randomUUID(), session_id: target.session_id, control, request }
   expect((await postRemote({ ...sendCommand, control: { ...control, epoch: control.epoch + 1 } })).status).toBe(409)
   expect(botService.sendLocalBotChat).not.toHaveBeenCalled()
