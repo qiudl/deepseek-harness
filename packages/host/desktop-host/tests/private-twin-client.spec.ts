@@ -14,13 +14,13 @@ const digest = createHash('sha256').update(encoded).digest('hex')
 const claimed = { state: 'claimed', profile_id: profileId, ticket, total_bytes: encoded.length, digest }
 const chunk = { state: 'chunk', ticket, offset: 0, bytes: encoded.toString('base64url') }
 
-function fixture(patch: Partial<Record<HostPrivateTwinCommand['operation'], unknown>> = {}) {
+function fixture(patch: Partial<Record<HostPrivateTwinCommand['operation'], unknown>> = {}, receiptRecovery = false) {
   const signal = new AbortController().signal
   const assertCurrent = vi.fn()
   const replies = { 'main-bot': undefined, claim: claimed, read: chunk, check: { state: 'current', ticket },
     finish: { state: 'completed', ticket }, ...patch }
   const call = vi.fn(async (command: HostPrivateTwinCommand) => replies[command.operation])
-  const channel = createPrivateTwinControlChannel({ profileId, assertCurrent, call })
+  const channel = createPrivateTwinControlChannel({ profileId, assertCurrent, call, receiptRecovery })
   return { channel, assertCurrent, signal, call }
 }
 
@@ -86,6 +86,29 @@ it('reads the committed role only from the current Profile', async () => {
   await expect(swapped.channel.readMainBot(swapped.signal)).rejects.toMatchObject({ code: 'stale' })
   const legacy = fixture({ 'main-bot': { state: 'idle' } })
   await expect(legacy.channel.readMainBot(legacy.signal)).rejects.toMatchObject({ code: 'stale' })
+})
+
+it('reports unavailable main Bot attestation only for the selected Profile', async () => {
+  const unavailable = { state: 'main-bot-unavailable', profile_id: profileId }
+  const current = fixture({ 'main-bot': unavailable })
+  await expect(current.channel.readMainBot(current.signal)).rejects.toThrow('main_bot_attestation_unavailable')
+  const swapped = fixture({ 'main-bot': { ...unavailable, profile_id: otherProfile } })
+  await expect(swapped.channel.readMainBot(swapped.signal)).rejects.toMatchObject({ code: 'stale' })
+})
+
+it('rejects a receipt reservation acknowledged for a different ticket', async () => {
+  const receipt = Buffer.alloc(32, 95).toString('base64url')
+  const recoveryRequest = { ...request, receiptRecovery: true }
+  const bytes = Buffer.from(JSON.stringify(recoveryRequest))
+  const { channel, signal, call } = fixture({
+    claim: { ...claimed, total_bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex') },
+    read: { ...chunk, bytes: bytes.toString('base64url') },
+    reserve: { state: 'reserved', ticket: otherTicket },
+  }, true)
+  if (!channel.claimReceiptRecovery || !channel.reserve) throw Error('missing receipt recovery channel')
+  await expect(channel.claimReceiptRecovery(signal, false)).resolves.toEqual({ request: recoveryRequest })
+  await expect(channel.reserve(ticket, receipt, signal)).rejects.toMatchObject({ code: 'stale' })
+  expect(call).toHaveBeenCalledWith({ operation: 'reserve', ticket, receipt }, signal)
 })
 
 it('requires the project role to match both the requested Bot and the Profile', async () => {
