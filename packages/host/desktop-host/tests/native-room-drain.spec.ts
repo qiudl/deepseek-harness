@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join as joinPath } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { NativeRoomDrain } from '../src/native-room-drain.ts'
 import { HostAuthorityError } from '../src/types.ts'
@@ -80,6 +81,72 @@ it.each(['caller cancellation', 'worker stop'])('clears preparation after %s wit
   await rejection
   expect(submitted).toBe(false)
 })
+
+it('retains unacknowledged preparation slots until the Worker deadline expires', async () => {
+  const prepared = Promise.withResolvers<undefined>()
+  const deadlines = new Map<string, bigint>()
+  let requests: Promise<void>[] = []
+  let submitted = 0, preparationBodyBytes = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/active-peer') {
+      res.setHeader('x-dsh-native-settled', String(req.headers['x-dsh-native-drain']))
+      res.end('{"state":"verified"}')
+      return
+    }
+    const deadline = req.headers['x-dsh-native-prepare-until']
+    const route = req.url
+    if (route && typeof deadline === 'string' && typeof req.headers['x-dsh-native-prepare'] === 'string') {
+      req.on('data', (chunk: Buffer) => { preparationBodyBytes += chunk.length })
+      req.once('end', () => {
+        deadlines.set(route, BigInt(deadline))
+        res.writeHead(429).end()
+        if (deadlines.size === 8) prepared.resolve(undefined)
+      })
+      return
+    }
+    submitted++
+    res.writeHead(500).end()
+  })
+  const exited = new AbortController()
+  onTestFinished(async () => {
+    prepared.resolve(undefined)
+    exited.abort()
+    server.closeAllConnections()
+    await Promise.allSettled(requests)
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('missing owned listener')
+  const worker = { origin: `http://127.0.0.1:${address.port}`, token, exited: exited.signal,
+    stopped: () => false, signal: new AbortController().signal }
+  const drain = new NativeRoomDrain()
+  requests = Array.from({ length: 8 }, async (_, index) => {
+    const route = `/unacknowledged-prepare/${index}`
+    await expect(drain.run({ ...worker, cancelUnsettledRequest: true }, post => post(route, {})))
+      .rejects.toMatchObject({ code: 'busy' })
+    const deadline = deadlines.get(route)
+    if (deadline === undefined) throw Error('missing Worker preparation deadline')
+    expect(process.hrtime.bigint()).toBeGreaterThanOrEqual(deadline)
+  })
+  const results = Promise.allSettled(requests)
+  await Promise.race([prepared.promise, results])
+  expect(deadlines.size).toBe(8)
+  const peer = () => drain.run(worker, async post => readJson(await post('/active-peer', {})))
+  const firstDeadline = [...deadlines.values()].reduce((first, deadline) => deadline < first ? deadline : first)
+  let capacityChecks = 0
+  while (process.hrtime.bigint() < firstDeadline - 50_000_000n) {
+    await expect(peer()).rejects.toMatchObject({ code: 'busy' })
+    capacityChecks++
+    await wait(100)
+  }
+  expect(capacityChecks).toBeGreaterThan(1)
+  expect(await results).toEqual(Array.from({ length: 8 }, () => ({ status: 'fulfilled', value: undefined })))
+  expect(exited.signal.aborted).toBe(false)
+  expect(submitted).toBe(0)
+  expect(preparationBodyBytes).toBe(0)
+  await expect(peer()).resolves.toEqual({ state: 'verified' })
+}, 20_000)
 
 it('reuses capacity after the original worker reports settlement while its listener is gone', async () => {
   const subscriptions = new Map<string, () => void>()
