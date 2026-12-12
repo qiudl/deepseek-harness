@@ -23,7 +23,7 @@ const fixture = JSON.parse(readFileSync(new URL('../../../host/control-protocol/
 const fields = ['namespaceId', 'consumerCommandId', 'commandDigest', 'consumerAttemptId', 'consumerStepGrantId',
   'rootTaskId', 'rootTraceId', 'executionCommandId', 'terminalDeliveryId', 'terminalResultDigest', 'messageId', 'sessionId',
   'expectedEventCount', 'expectedLogDigest', 'hostEpoch', 'grantIssuedAt', 'grantExpiresAt'] as const
-async function harness({ isolateArtifacts = false } = {}) {
+async function harness({ isolateArtifacts = false, differentBot = false } = {}) {
   if (!dsBotRoot) throw Error('explicit reviewed DSBot source required')
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'native-worker-bootstrap-'))), ctx = new Context()
   vi.stubEnv('DSH_HOME', root); vi.stubEnv('DSH_PROFILE_ID', fixture.value.metadata.binding.hostProfileId)
@@ -55,8 +55,9 @@ async function harness({ isolateArtifacts = false } = {}) {
   await owner.await()
   const home = join(root, 'bot'); mkdirSync(home, { mode: 0o700 })
   const statePath = join(home, 'state.json')
-  writeFileSync(statePath, JSON.stringify({ version: 1, revision: 1, mainBotIds: [b.botId], bots: {
-    [b.botId]: { id: b.botId, sessionId: agent.id, name: 'Native fixture Bot', role: '', instructions: '', createdAt: 1 } },
+  const localBotId = differentBot ? randomUUID() : b.botId
+  writeFileSync(statePath, JSON.stringify({ version: 1, revision: 1, mainBotIds: [localBotId], bots: {
+    [localBotId]: { id: localBotId, sessionId: agent.id, name: 'Native fixture Bot', role: '', instructions: '', createdAt: 1 } },
   rooms: {}, exchanges: [], exchangeTurns: {}, questions: {}, whaleStored: true }), { flag: 'wx', mode: 0o600 })
   const [store, external, operations] = await Promise.all(['store', 'external-group', 'project-operations'].map(name =>
     import(/* @vite-ignore */ pathToFileURL(join(dsBotRoot, 'src/host', name + '.js')).href) as Promise<{ install(rt: Runtime): void }>))
@@ -95,7 +96,7 @@ async function harness({ isolateArtifacts = false } = {}) {
   const account = { authorityEnvironmentId: proof.authorityEnvironmentId, accountIssuer: proof.accountIssuer,
       accountSubject: proof.accountSubject, accountBindingId: proof.accountBindingId, accountBindingVersion: proof.accountBindingVersion,
       hostProfileId: b.hostProfileId }, peer = proof.peer, signal = new AbortController().signal
-  return { root, ctx, agent, host, proof, grant, account, peer, signal, lifetime, rt, pins,
+  return { root, ctx, agent, host, proof, grant, account, peer, signal, lifetime, rt, pins, localBotId,
     disposeProducer: () => child.dispose(),
     signMetadata: (value: RuntimeEntryMetadataAuthorization) => parseRuntimeEntryMetadataAuthorization({ ...value,
       signature: sign(null, Buffer.from(encodeRuntimeEntryMetadataAuthorization(value)), keys.privateKey).toString('base64url') }) }
@@ -168,11 +169,25 @@ it.skipIf(!dsBotRoot)('cancels an actual queued original request at the signed p
   expect(bodies).toBe(0)
   expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
 })
-it.skipIf(!dsBotRoot)('loses the actual producer lease after its original metadata read and never enters another body', async () => {
+it.skipIf(!dsBotRoot).each(['before', 'after'] as const)('requires the actual producer when it unmounts %s the first metadata read', async (when) => {
   const h = await harness(), before = h.agent.session.seq
   await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
-    await h.host.service.readOriginal(h.grant.command_id, active)
+    if (when === 'after') await h.host.service.readOriginal(h.grant.command_id, active)
     await h.disposeProducer()
+    await expect(h.host.service.readOriginal(h.grant.command_id, active)).rejects.toThrow('unavailable')
+    await expect(h.host.service.prepareEntry(h.agent, h.grant.command_id, active)).rejects.toThrow('unavailable')
+  })
+  expect(h.agent.session.seq).toBe(before)
+  expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
+})
+
+it.skipIf(!dsBotRoot)('rejects original metadata when a different local Bot owns the Session', async () => {
+  const h = await harness({ differentBot: true }), before = h.agent.session.seq
+  const producer = h.ctx.get('dsBotSlarkExternalGroup') as { describeLocalBotSession(input: { sessionId: string }): unknown }
+  expect(await producer.describeLocalBotSession({ sessionId: h.agent.id })).toMatchObject({
+    botId: h.localBotId, sessionId: h.agent.id,
+  })
+  await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
     await expect(h.host.service.readOriginal(h.grant.command_id, active)).rejects.toThrow('unavailable')
     await expect(h.host.service.prepareEntry(h.agent, h.grant.command_id, active)).rejects.toThrow('unavailable')
   })
