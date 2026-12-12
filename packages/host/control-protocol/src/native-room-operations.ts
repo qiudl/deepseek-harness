@@ -226,7 +226,8 @@ export function parseHostNativeRoomCommand(value: unknown): HostNativeRoomComman
       row.turn_ids.some((id: unknown) => typeof id !== 'string' || !UUID.test(id)) ||
       new Set(row.turn_ids).size !== row.turn_ids.length ||
       (Object.hasOwn(row, 'stop_reason') && (row.turn_ids.length !== 1 ||
-        !['budget_limit', 'parent_unverified', 'already_admitted', 'mirror_authority_denied'].includes(String(row.stop_reason))))))
+        typeof row.stop_reason !== 'string' ||
+        !['budget_limit', 'parent_unverified', 'already_admitted', 'mirror_authority_denied'].includes(row.stop_reason)))))
     throw Error('native_room_operation_invalid')
   if (row.operation === 'agent-result-chunk' &&
     (typeof row.group_id !== 'string' || !UUID.test(row.group_id) ||

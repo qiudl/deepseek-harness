@@ -480,4 +480,19 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   f.operate.mockResolvedValue(roster)
   f.time.value = command.expires_at
   await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
+  f.time.value = 1000
+  let workerSignal: AbortSignal | undefined
+  f.operate.mockImplementationOnce(async (_profile, _command, signal) => {
+    workerSignal = signal
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  })
+  const pending = f.client.operateNativeRoom({ ...f.input, command: submit })
+  const rejected = expect(pending).rejects.toMatchObject({ code: 'stale' })
+  await vi.waitFor(() => expect(workerSignal).toBeInstanceOf(AbortSignal))
+  expect(workerSignal?.aborted).toBe(false)
+  f.host.revokeProfile(f.profile.profileId)
+  expect(workerSignal?.aborted).toBe(true)
+  await rejected
 })

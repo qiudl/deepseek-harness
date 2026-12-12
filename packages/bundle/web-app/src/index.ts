@@ -438,7 +438,8 @@ export function apply(ctx: Context, config: Config): void {
                 ? await service.roomTurns({ ...base, afterSeq: command.after_seq,
                   limit: command.limit, ...(command.relay_version === undefined ? {} : { relayVersion: command.relay_version }) })
                 : command.operation === 'turn-ack'
-                  ? await service.acknowledgeTurns({ ...base, turnIds: command.turn_ids, stopReason: command.stop_reason })
+                  ? await service.acknowledgeTurns({ ...base, turnIds: command.turn_ids,
+                    ...(command.stop_reason === undefined ? {} : { stopReason: command.stop_reason }) })
                   : command.operation === 'agent-result-chunk'
                     ? await service.appendAgentResultChunk({ ...base,
                       ...nativeAgentResultChunkFields(command) })

@@ -70,6 +70,8 @@ describe('native room private operations', () => {
       .toEqual({ ...turnAck, stop_reason: 'budget_limit' })
     expect(() => parseHostNativeRoomCommand({ ...turnAck, stop_reason: '@everyone' }))
       .toThrow('native_room_operation_invalid')
+    expect(() => parseHostNativeRoomCommand({ ...turnAck, stop_reason: ['budget_limit'] }))
+      .toThrow('native_room_operation_invalid')
     expect(() => parseHostNativeRoomCommand({ ...turnAck,
       turn_ids: [turnAck.turn_ids[0], member], stop_reason: 'budget_limit' }))
       .toThrow('native_room_operation_invalid')

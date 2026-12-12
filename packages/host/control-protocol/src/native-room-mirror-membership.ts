@@ -37,6 +37,7 @@ function parseBacklog(value: unknown): readonly GroupBacklogItem[] {
   })
 }
 
+/** Short-lived challenge for the selected room and binding revision. */
 export type HostMirrorMembershipCommand = Readonly<{
   operation: 'mirror-membership'
   room_id: string
@@ -48,6 +49,7 @@ export type HostMirrorMembershipCommand = Readonly<{
   include_group_tail?: true
   group_after_seq?: number
 }>
+/** Current room roster with a digest and optional bounded group tail. */
 export type HostMirrorMembershipRoster = Readonly<{
   state: 'mirror_membership'
   room_id: string
@@ -58,6 +60,7 @@ export type HostMirrorMembershipRoster = Readonly<{
   group_tail_seq?: number
   group_backlog?: readonly GroupBacklogItem[]
 }>
+/** Installation-signed roster scoped to the verified Account and challenge. */
 export type HostMirrorMembershipAssertion =
   Omit<HostNativeRoomAssertion, 'binding'> & Readonly<{
     purpose: 'channel_mirror_membership'
@@ -65,6 +68,10 @@ export type HostMirrorMembershipAssertion =
     roster: HostMirrorMembershipRoster
   }>
 
+/** Validate the exact read challenge and its optional group cursor.
+ * @param value - Untrusted mirror membership request.
+ * @returns The normalized review challenge.
+ */
 export function parseHostMirrorMembershipCommand(value: unknown): HostMirrorMembershipCommand {
   const keys = ['operation', 'room_id', 'binding_id', 'review_revision', 'challenge_id', 'slark_audience', 'expires_at']
   const wantsTail = value !== null && typeof value === 'object' && Object.hasOwn(value, 'include_group_tail')
@@ -86,6 +93,10 @@ export function parseHostMirrorMembershipCommand(value: unknown): HostMirrorMemb
     ...(isSeq(after) ? { group_after_seq: after } : {}) }
 }
 
+/** Validate the room roster, its digest and any group backlog.
+ * @param value - Untrusted worker roster response.
+ * @returns The validated roster in signing order.
+ */
 export function parseHostMirrorMembershipRoster(value: unknown): HostMirrorMembershipRoster {
   const keys = ['state', 'room_id', 'binding_id', 'workspace_id', 'members', 'members_digest']
   const hasTail = value !== null && typeof value === 'object' && Object.hasOwn(value, 'group_tail_seq')
@@ -114,6 +125,10 @@ export function parseHostMirrorMembershipRoster(value: unknown): HostMirrorMembe
     ...(backlog ? { group_backlog: backlog } : {}) }
 }
 
+/** Validate the roster, matching challenge and Account authority fields.
+ * @param value - Untrusted signed roster envelope.
+ * @returns The parsed envelope for separate signature verification.
+ */
 export function parseHostMirrorMembershipAssertion(value: unknown): HostMirrorMembershipAssertion {
   const r = exact(value, ['schema_version', 'purpose', 'target', 'roster',
     'authority_environment_id', 'account_binding_handle', 'authority_binding_version',
@@ -135,6 +150,10 @@ export function parseHostMirrorMembershipAssertion(value: unknown): HostMirrorMe
   return { ...authority, purpose, target, roster }
 }
 
+/** Encode the mirror membership proof in its own signing domain.
+ * @param value - The mirror assertion to normalize and encode.
+ * @returns The signing bytes, excluding the signature itself.
+ */
 export function encodeHostMirrorMembershipAssertion(value: HostMirrorMembershipAssertion): Buffer {
   const { signature: _signature, ...proof } = parseHostMirrorMembershipAssertion(value)
   return Buffer.from(`dsh-channel-mirror-membership/v1\0${JSON.stringify(proof)}`, 'utf8')

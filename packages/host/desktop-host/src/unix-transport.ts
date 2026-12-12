@@ -3124,8 +3124,11 @@ export class HostControlAuthority {
                 publicKeyObject(this.options.identity.installationPublicKey),
                 Buffer.from(assertion.signature, 'base64url'))) throw new HostAuthorityError('unauthorized')
           }
-          const reply = await operateAccountNativeRoom(this.options.host,
-            { operateNativeRoom: operate }, account, command, context.signal)
+          const run = (signal: AbortSignal) => operateAccountNativeRoom(this.options.host,
+            { operateNativeRoom: operate }, account, command, signal)
+          const reply = command.operation === 'mirror-membership-submit'
+            ? await this.options.host.withCollaborationAccountRequest(account, context.signal, (_profileId, signal) => run(signal))
+            : await run(context.signal)
           const identity = this.options.identity
           if (command.operation === 'mirror-membership' && reply.state === 'mirror_membership') {
             const issuedAt = clock()
