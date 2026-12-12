@@ -396,6 +396,40 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
     expect(f.database.get('cut', f.cutRecordKey)).toBeNull()
   })
 
+  it('signs activation coordinates only for a canonical captured source ownership list', async () => {
+    const f = await fixture(), before = f.database.usage(), signCut = vi.fn(f.signer)
+    const { anchor } = f
+    const frontier = f.frontier()
+    const capture = (value: unknown) => f.source.captureActivation(
+      f.input, f.intent.confirmation, value, frontier, signCut, () => {},
+    )
+    const sparseSessions = new Array<string>(2)
+    sparseSessions[1] = 'owned-session'
+    for (const sessionIds of [
+      ['owned-session', ''],
+      ['owned-session', 'owned-session'],
+      ['second-owned-session', 'owned-session'],
+      sparseSessions,
+    ]) {
+      expect(() => capture({ ...anchor, ownership: { ...anchor.ownership, sessionIds } }))
+        .toThrow('unavailable')
+    }
+    expect(() => capture({ ...anchor, syncStartSequence: '1' })).toThrow('unavailable')
+    expect(signCut).not.toHaveBeenCalled()
+    expect(f.database.get('cut', f.cutRecordKey)).toBeNull()
+    expect(f.database.usage()).toEqual(before)
+
+    const accepted = capture({
+      ...anchor, ownership: { ...anchor.ownership, sessionIds: ['owned-session', 'second-owned-session'] },
+    })
+    expect(signCut).toHaveBeenCalledTimes(1)
+    expect(accepted).toMatchObject({
+      anchorId: anchor.anchorId, sourceJournalEpoch: anchor.journalEpoch,
+      activationSequence: anchor.activationSequence, effectHead: frontier.effectHead,
+    })
+    expect(f.database.get('cut', f.cutRecordKey)).toMatchObject({ botId: anchor.ownership.botId, cut: accepted })
+  })
+
   it('discards an incorrectly signed cut or a cut whose current guard is withdrawn during signing', async () => {
     const f = await fixture(), before = f.database.usage()
     const key = generateKeyPairSync('ed25519').privateKey

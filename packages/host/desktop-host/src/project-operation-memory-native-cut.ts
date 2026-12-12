@@ -267,17 +267,18 @@ export class ProjectOperationMemoryNativeCuts {
     if (input.command.operation !== 'confirm') return fail()
     const d = input.directive,
       scope = input.command.offer.directions[0].scope,
+      botId = scope.sourceRef.botRootId,
       anchor = capturedAnchor(anchorValue)
     if (
       scope.sourceRef.side !== 'dsh' ||
       scope.sourceRef.hostProfileId !== this.options.profileId ||
-      !scope.sourceRef.botRootId ||
+      !botId ||
       anchor.anchorId !== confirmation.anchorId ||
       anchor.confirmationDigest !== confirmation.confirmationDigest ||
       confirmation.requestId !== d.requestId ||
       confirmation.offerDigest !== hostTwinBindingOfferDigest(input.command.offer) ||
       confirmation.payloadDigest !== d.payloadDigest ||
-      anchor.ownership.botId !== scope.sourceRef.botRootId ||
+      anchor.ownership.botId !== botId ||
       anchor.ownership.hostProfileId !== this.options.profileId ||
       anchor.ownership.actorRef !== scope.sourceRef.actorRef ||
       d.peer.installationId !== this.options.installationId ||
@@ -302,7 +303,7 @@ export class ProjectOperationMemoryNativeCuts {
         ownerUserId: d.ownerUserId,
         authorityEnvironmentId: d.authorityEnvironmentId,
         hostProfileId: this.options.profileId,
-        botId: scope.sourceRef.botRootId ?? fail(),
+        botId,
         installationId: this.options.installationId,
         publicKeyDigest: hash(this.options.publicKey),
         requestId: d.requestId,
