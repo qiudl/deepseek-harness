@@ -245,6 +245,25 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
       expect(h.cloudCalls()).toBe(0)
       expect(snapshots.every(path => !existsSync(path))).toBe(true)
     })
+  it('rejects an oversized combined source before creating a private snapshot', async () => {
+    const h = await harness(), pluginHome = copySource(h)
+    const paths = ['', '-wal', '-shm'].map(suffix => join(pluginHome, 'project-operations.sqlite' + suffix))
+    for (const path of paths) truncateSync(path, 43 * 1024 * 1024)
+    const fileState = (path: string) => {
+      const { ino, size, mtimeMs, ctimeMs } = lstatSync(path)
+      return { ino, size, mtimeMs, ctimeMs }
+    }
+    const files = paths.map(fileState)
+    const snapshots = trackSnapshots()
+    const sign = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome, sign })
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(snapshots).toEqual([])
+    expect(paths.map(fileState)).toEqual(files)
+    expect(sign).not.toHaveBeenCalled()
+    expect(h.cloudCalls()).toBe(0)
+  })
   it('rejects a malformed WAL even when checkpointed main already contains the candidate', async () => {
     const h = await harness(), writer = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
     writer.exec('PRAGMA wal_checkpoint(FULL)'); writer.close()
