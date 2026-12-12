@@ -2,7 +2,7 @@ import { parseHostRuntimeEntryOriginsConfiguration, type HostRuntimeEntryOrigins
 import { parseHostTaskCoordinationEnvironment, type HostTaskCoordinationEnvironment } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostProjectMemoryJson, parseHostProjectMemoryEnvironment, type HostProjectMemoryEnvironment } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotGroupPublicKeyring, type HostBotGroupPublicKeyring } from '@deepseek-ai/dsh-host-control-protocol'
-import { NativeRoomDrain } from './native-room-drain.ts'
+import { NativeRoomDrain, type NativeRoomSettlementSubscription } from './native-room-drain.ts'
 import { parseHostNativeRoomPreparationTarget, parseHostNativeRoomPreparationWorkerRead,
   matchHostNativeRoomPreparationWorkerRead, HOST_NATIVE_ROOM_PREPARATION_MAX_FRAME_BYTES,
   type HostNativeRoomPreparationTarget, type HostNativeRoomPreparationWorkerRead } from '@deepseek-ai/dsh-host-control-protocol'
@@ -246,7 +246,7 @@ export class DshWebProfileWorkerFactory {
           ? {} : { DSH_PROFILE_PNPM_ENTRYPOINT: this.options.pnpmEntrypointPath }),
         DSH_SLARK_EMBEDDED: '1',
       },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'ignore', 'ipc'],
     })
     const activated = await this.waitForOrigin(child)
     this.generation += 1
@@ -327,6 +327,20 @@ export class DshWebProfileWorkerFactory {
     let settled = false
     const actualExit = new AbortController()
     const exited = Promise.withResolvers<void>()
+    const nativeReceipts = new Map<string, () => void>()
+    const subscribeSettlement: NativeRoomSettlementSubscription = (nonce, receipt) => {
+      nativeReceipts.set(nonce, receipt)
+      return () => { nativeReceipts.delete(nonce) }
+    }
+    child.on('message', (message: unknown) => {
+      if (message === null || typeof message !== 'object' ||
+        Reflect.get(message, 'type') !== 'dsh-native-room-settled') return
+      const nonce: unknown = Reflect.get(message, 'nonce')
+      if (typeof nonce !== 'string') return
+      const receipt = nativeReceipts.get(nonce)
+      nativeReceipts.delete(nonce)
+      receipt?.()
+    })
     child.once('exit', () => { actualExit.abort(); exited.resolve() })
     const assetCache: RemoteUiAssetCache = {}
     let resolveDone!: () => void
@@ -364,7 +378,7 @@ export class DshWebProfileWorkerFactory {
       prepareNativeRoomPhase: (target, signal) => this.prepareNativeRoomPhase(
         viewOrigin, sourceToken, target, signal, () => requestedStop || settled, actualExit.signal),
       operateNativeRoom: (command, signal) => this.operateNativeRoom(
-        viewOrigin, sourceToken, command, signal, () => requestedStop || settled, actualExit.signal),
+        viewOrigin, sourceToken, command, signal, () => requestedStop || settled, actualExit.signal, subscribeSettlement),
       operateBotGroup: (command, signal) => this.operateBotGroup(
         viewOrigin, sourceToken, command, signal, () => requestedStop || settled),
       generateText: async (text, signal) => {
@@ -577,10 +591,12 @@ export class DshWebProfileWorkerFactory {
     timeoutMs: number, maxBytes: number, signal: AbortSignal, stopped: () => boolean, exited: AbortSignal,
     parse: (bytes: Buffer) => T,
     cancelUnsettledRequest = false,
+    subscribeSettlement?: NativeRoomSettlementSubscription,
   ): Promise<T> {
     const active = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     try {
-      return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited, cancelUnsettledRequest }, async (post) => {
+      return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited,
+        cancelUnsettledRequest, subscribeSettlement }, async (post) => {
         const response = await post(route, target)
         return this.readPrivateResponse(response, active, signal, stopped, maxBytes, parse, 'await')
       })
@@ -706,6 +722,7 @@ export class DshWebProfileWorkerFactory {
   private async operateNativeRoom(
     viewOrigin: string, token: string, command: HostNativeRoomCommand,
     signal: AbortSignal, stopped: () => boolean, exited: AbortSignal,
+    subscribeSettlement: NativeRoomSettlementSubscription,
   ): Promise<HostNativeRoomReply> {
     const target = parseHostNativeRoomCommand(command)
     return this.postNativeProfileResource(viewOrigin, token, '/internal/desktop-native-room-operations',
@@ -714,7 +731,7 @@ export class DshWebProfileWorkerFactory {
         const reply = parseHostNativeRoomReply(JSON.parse(bytes.toString('utf8')))
         if (!matchesHostNativeRoomReply(reply, target)) throw new HostAuthorityError('profile_mismatch')
         return reply
-      }, target.operation === 'mirror-membership-submit')
+      }, target.operation === 'mirror-membership-submit', subscribeSettlement)
   }
 
   private async inspectCollaborationArchiveIntent(

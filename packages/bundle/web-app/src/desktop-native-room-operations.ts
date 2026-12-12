@@ -9,30 +9,25 @@ interface DesktopNativeRoomOperations {
   handle(req: IncomingMessage, res: ServerResponse, token: string, run: NativeRoomOperation): Promise<void>
   dispose(): Promise<void>
 }
-interface PreparedSubmission {
-  response: ServerResponse
-  deadline: number
-  timer: ReturnType<typeof setTimeout>
-  running: boolean
-}
 const validNonce = (value: unknown): value is string => typeof value === 'string' &&
   /^[A-Za-z0-9_-]{43}$/u.test(value) && Buffer.from(value, 'base64url').toString('base64url') === value
 
 /** Own the private worker route and stop admitted work before unregistering it.
+ * @param notifySettled - Report original settlement over the owning worker connection.
  * @returns The route handler and a disposer that waits for original request settlement.
  */
-export function createDesktopNativeRoomOperations(): DesktopNativeRoomOperations {
+export function createDesktopNativeRoomOperations(notifySettled?: (nonce: string) => void): DesktopNativeRoomOperations {
   const lifetime = new AbortController()
   const active = new Set<Promise<void>>()
   // Only an explicitly prepared, unexpired nonce can admit a submission.
   // A running provider retains its entry until it actually settles.
-  const submissions = new Map<string, PreparedSubmission>()
+  const submissions = new Map<string, number>()
   const settle = (nonce: string): void => {
-    const submission = submissions.get(nonce)
-    if (!submission) return
-    submissions.delete(nonce)
-    clearTimeout(submission.timer)
-    if (!submission.response.destroyed && !submission.response.writableEnded) submission.response.end(nonce)
+    if (submissions.delete(nonce)) notifySettled?.(nonce)
+  }
+  const pruneExpired = (): void => {
+    const now = performance.now()
+    for (const [id, expiresAt] of submissions) if (expiresAt <= now) settle(id)
   }
   return {
     handle: async (req: IncomingMessage, res: ServerResponse, token: string, run: NativeRoomOperation) => {
@@ -45,24 +40,22 @@ export function createDesktopNativeRoomOperations(): DesktopNativeRoomOperations
         if (preparation !== undefined) {
           if (lifetime.signal.aborted) { res.writeHead(503).end(); return }
           if (!validNonce(preparation)) { res.writeHead(400).end(); return }
+          pruneExpired()
           if (submissions.has(preparation)) { res.writeHead(409).end(); return }
           if (submissions.size >= 64) { res.writeHead(429).end(); return }
-          const timer = setTimeout(() => { if (!submissions.get(preparation)?.running) settle(preparation) }, 60_000)
-          submissions.set(preparation, { response: res, deadline: performance.now() + 60_000, timer, running: false })
-          res.writeHead(200, { 'x-dsh-native-prepared': preparation, 'cache-control': 'no-store',
-            'content-type': 'text/plain', 'content-length': '43' })
-          res.flushHeaders()
+          submissions.set(preparation, performance.now() + 60_000)
+          res.writeHead(204, { 'x-dsh-native-prepared': preparation, 'cache-control': 'no-store' }).end()
           return
         }
         if (!validNonce(settlement)) { res.writeHead(400).end(); return }
-        if (submissions.get(settlement)?.running) { res.writeHead(202).end(); return }
+        if (submissions.get(settlement) === Infinity) { res.writeHead(202).end(); return }
         settle(settlement)
         res.writeHead(204, { 'x-dsh-native-settled': settlement, 'cache-control': 'no-store' }).end()
         return
       }
       if (lifetime.signal.aborted) {
         const nonce = req.headers['x-dsh-native-drain']
-        if (isDesktopPrivatePost(req, token) && validNonce(nonce) && !submissions.get(nonce)?.running) {
+        if (isDesktopPrivatePost(req, token) && validNonce(nonce) && submissions.get(nonce) !== Infinity) {
           settle(nonce)
           res.setHeader('x-dsh-native-settled', nonce)
         }
@@ -73,11 +66,10 @@ export function createDesktopNativeRoomOperations(): DesktopNativeRoomOperations
         if (command.operation !== 'mirror-membership-submit') return run(command, signal)
         const nonce = req.headers['x-dsh-native-drain']
         if (!validNonce(nonce)) throw Error('native_room_submission_cancelled')
-        const submission = submissions.get(nonce)
-        if (!submission || submission.running || submission.deadline <= performance.now())
+        const expiresAt = submissions.get(nonce)
+        if (expiresAt === undefined || expiresAt === Infinity || expiresAt <= performance.now())
           throw Error('native_room_submission_cancelled')
-        clearTimeout(submission.timer)
-        submission.running = true
+        submissions.set(nonce, Infinity)
         try { return await run(command, signal) }
         finally { settle(nonce) }
       }, lifetime.signal)
@@ -86,7 +78,7 @@ export function createDesktopNativeRoomOperations(): DesktopNativeRoomOperations
     },
     dispose: async () => {
       lifetime.abort()
-      for (const [nonce, submission] of submissions) if (!submission.running) settle(nonce)
+      for (const [nonce, expiresAt] of submissions) if (expiresAt !== Infinity) settle(nonce)
       await Promise.allSettled(active)
     },
   }

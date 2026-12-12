@@ -3,6 +3,9 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HostAuthorityError } from './types.ts'
 
+/** Subscribe to one original settlement on the captured Profile worker connection. */
+export type NativeRoomSettlementSubscription = (nonce: string, settled: () => void) => () => void
+
 interface NativeRoomWorker {
   readonly origin: string
   readonly token: string
@@ -11,6 +14,7 @@ interface NativeRoomWorker {
   readonly exited: AbortSignal
   readonly stopped: () => boolean
   readonly cancelUnsettledRequest?: boolean
+  readonly subscribeSettlement?: NativeRoomSettlementSubscription
 }
 
 type NativeRoomPost = (route: string, target: unknown) => Promise<Response>
@@ -20,7 +24,7 @@ function rejection(error: unknown): Error {
 }
 
 async function readCancelledSettlement(
-  worker: NativeRoomWorker, route: string, nonce: string, poll: boolean, complete: () => boolean,
+  worker: NativeRoomWorker, route: string, nonce: string, complete: () => boolean, poll = true,
 ): Promise<boolean> {
   const fastUntil = performance.now() + 35_000
   while (!worker.exited.aborted && !complete()) {
@@ -57,10 +61,12 @@ export class NativeRoomDrain {
     let released = false
     const actual = { pending: false }
     const cancellations: (() => void)[] = []
+    const subscriptions: (() => void)[] = []
     const release = () => {
       if (released) return
       released = true
       this.running--
+      for (const unsubscribe of subscriptions) unsubscribe()
       worker.exited.removeEventListener('abort', release)
     }
     worker.exited.addEventListener('abort', release, { once: true })
@@ -74,41 +80,37 @@ export class NativeRoomDrain {
           const body = JSON.stringify(target)
           const bodyCancellation = new AbortController()
           let waitingForProof = false
-          let settledOnPreparation = false
+          let reportedSettlement = false
           if (worker.cancelUnsettledRequest) {
-            // Once the worker opens its receipt stream, caller cancellation
-            // must leave it readable until the original work settles.
-            const headerTimeout = new AbortController()
-            const timer = setTimeout(() => { headerTimeout.abort() }, 3_000)
+            const unsubscribe = worker.subscribeSettlement?.(nonce, () => {
+              reportedSettlement = true
+              if (waitingForProof) release()
+            })
+            if (unsubscribe) subscriptions.push(unsubscribe)
             try {
               const prepared = await fetch(`${worker.origin}${route}`, {
                 method: 'POST', redirect: 'error',
                 headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-prepare': nonce },
-                signal: AbortSignal.any([worker.exited, headerTimeout.signal]),
+                signal: AbortSignal.any([worker.exited, worker.signal, AbortSignal.timeout(3_000)]),
               })
-              if (prepared.status !== 200 || prepared.headers.get('x-dsh-native-prepared') !== nonce ||
-                prepared.headers.get('content-length') !== '43') {
+              if (prepared.status !== 204 || prepared.headers.get('x-dsh-native-prepared') !== nonce) {
                 await prepared.body?.cancel()
                 throw new HostAuthorityError(prepared.status === 429 ? 'busy' : 'upgrade_required')
               }
-              void prepared.text().then((proof) => {
-                settledOnPreparation = proof === nonce
-                if (settledOnPreparation && waitingForProof) release()
-              }, () => {})
               worker.signal.throwIfAborted()
             } catch (error) {
-              void readCancelledSettlement(worker, route, nonce, false, () => released)
+              void readCancelledSettlement(worker, route, nonce, () => released, false)
               throw error
-            } finally { clearTimeout(timer) }
+            }
           }
           actual.pending = true
           const recoverSettlement = () => {
             if (!worker.cancelUnsettledRequest) return
             waitingForProof = true
-            if (settledOnPreparation) { release(); return }
+            if (reportedSettlement) { release(); return }
             // Original responses can be lost while the captured worker is still
             // alive. Only that worker's authenticated receipt frees this slot.
-            void readCancelledSettlement(worker, route, nonce, true, () => released).then((settled) => {
+            void readCancelledSettlement(worker, route, nonce, () => released).then((settled) => {
               if (settled) release()
             })
           }

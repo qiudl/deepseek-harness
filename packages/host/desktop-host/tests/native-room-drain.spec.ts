@@ -32,6 +32,45 @@ async function readJson(response: Response): Promise<unknown> {
   return value
 }
 
+it('reuses capacity after the original worker reports settlement while its listener is gone', async () => {
+  const subscriptions = new Map<string, () => void>()
+  const server = createServer((req, res) => {
+    const prepared = req.headers['x-dsh-native-prepare']
+    if (typeof prepared === 'string') {
+      res.writeHead(204, { 'x-dsh-native-prepared': prepared }).end()
+    } else if (req.url === '/active-peer') {
+      res.setHeader('x-dsh-native-settled', String(req.headers['x-dsh-native-drain']))
+      res.end('{"state":"verified"}')
+    } else res.writeHead(404).end()
+  })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('missing owned listener')
+  const exited = new AbortController()
+  onTestFinished(async () => {
+    exited.abort()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  })
+  const worker = { origin: `http://127.0.0.1:${address.port}`, token, exited: exited.signal,
+    stopped: () => false, signal: new AbortController().signal }
+  const drain = new NativeRoomDrain()
+  for (let index = 0; index < 8; index += 1) {
+    await expect(drain.run({ ...worker, cancelUnsettledRequest: true,
+      subscribeSettlement: (nonce, callback) => {
+        subscriptions.set(nonce, callback)
+        return () => { subscriptions.delete(nonce) }
+      },
+    }, post => post('/closed-profile', {}))).rejects.toMatchObject({ code: 'upgrade_required' })
+  }
+  expect(subscriptions.size).toBe(8)
+  const peer = () => drain.run(worker, async post => readJson(await post('/active-peer', {})))
+  await expect(peer()).rejects.toMatchObject({ code: 'busy' })
+  for (const settle of subscriptions.values()) settle()
+  expect(subscriptions.size).toBe(0)
+  await expect(peer()).resolves.toEqual({ state: 'verified' })
+})
+
 async function fixture() {
   const releases: (() => void)[] = [], starts: (() => void)[] = []
   const tasks: Promise<void>[] = [], operations: Promise<unknown>[] = []

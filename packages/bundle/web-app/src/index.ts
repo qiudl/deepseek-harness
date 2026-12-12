@@ -383,7 +383,10 @@ export function apply(ctx: Context, config: Config): void {
         }),
     }))
     ctx.effect(() => {
-      const operations = createDesktopNativeRoomOperations()
+      const operations = createDesktopNativeRoomOperations((nonce) => {
+        if (process.connected && process.send)
+          process.send({ type: 'dsh-native-room-settled', nonce }, () => {})
+      })
       const dispose = ctx.webServer.register({
         kind: 'exact', path: '/internal/desktop-native-room-operations',
         handler: (req, res) => operations.handle(req, res, sourceToken,
