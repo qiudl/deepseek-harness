@@ -322,6 +322,22 @@ it('reads the first durable native execution header only under the current Sessi
     expect(await read()).toEqual(original)
   }
 
+  for (const state of ['missing', 'stale', 'missing digest'] as const) {
+    for (const operation of consumerOperations) {
+      let reads = 0
+      afterRead = () => { if (++reads === 2) snapshotState = state }
+      try {
+        await expect(consume(operation)).rejects.toThrow('runtime_entry_unsupported')
+        expect(reads).toBe(2)
+      } finally {
+        afterRead = undefined
+        snapshotState = undefined
+      }
+      expect(await inspect()).toEqual(record)
+      expect(await snapshot()).toEqual(before)
+    }
+  }
+
   const storage = ctx.get('storageDomain')
   const owner = [...ctx.loader.entries()].find(entry => entry.options.id === 'domain')?.fiber?.ctx
   if (!storage || !owner) throw Error('missing Loader storage owner')
