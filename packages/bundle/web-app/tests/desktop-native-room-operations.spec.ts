@@ -9,8 +9,9 @@ const member = '22222222-2222-4222-8222-222222222222'
 const command = { operation: 'messages', room_id: 'room_1', member_id: member,
   cycle: 1, after_seq: 5, limit: 2 }
 
-async function fixture(run: Parameters<typeof handleDesktopNativeRoomOperationRequest>[3]) {
-  const operations = createDesktopNativeRoomOperations()
+async function fixture(run: Parameters<typeof handleDesktopNativeRoomOperationRequest>[3],
+  notifySettled?: (nonce: string) => void) {
+  const operations = createDesktopNativeRoomOperations(notifySettled)
   const server = createServer((req, res) => {
     void operations.handle(req, res, token, run)
   })
@@ -27,7 +28,7 @@ async function fixture(run: Parameters<typeof handleDesktopNativeRoomOperationRe
   const post = (body: object, credential = token, headers: Record<string, string> = {}) => fetch(url, { method: 'POST',
     headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body) })
-  return { post }
+  return { post, dispose: () => operations.dispose() }
 }
 
 it('keeps native room lines behind the private worker token and exact cursor', async () => {
@@ -91,18 +92,136 @@ it('submits a large valid mirror roster only through its prepared worker request
       host_instance_id: id, process_nonce: token, issued_at: issuedAt, signature: 'A'.repeat(86) } }
   expect(Buffer.byteLength(JSON.stringify(submission))).toBeGreaterThan(32_768)
 
-  const run = vi.fn(async () => ({ state: 'verified' }))
-  const f = await fixture(run)
+  const admitted = Promise.withResolvers<undefined>()
+  const provider = Promise.withResolvers<{ state: 'verified' }>()
+  const notifySettled = vi.fn<(nonce: string) => void>()
+  const run = vi.fn<Parameters<typeof handleDesktopNativeRoomOperationRequest>[3]>(() => {
+    admitted.resolve(undefined)
+    return provider.promise
+  })
+  const f = await fixture(run, notifySettled)
   const nonce = randomBytes(32).toString('base64url')
   const drain = { 'x-dsh-native-drain': nonce }
+  const compactMembers = members.slice(-1)
+  const small = { ...submission, assertion: { ...submission.assertion, roster: {
+    ...roster, members: compactMembers,
+    members_digest: createHash('sha256').update(JSON.stringify(compactMembers)).digest('hex'),
+  } } }
+  expect((await f.post(small)).status).toBe(422)
   expect((await f.post(submission, token, drain)).status).toBe(400)
   expect((await f.post({}, token, { 'x-dsh-native-prepare': nonce,
     'x-dsh-native-prepare-until': (process.hrtime.bigint() + 5_000_000_000n).toString() })).status).toBe(204)
   expect((await f.post(submission, 'wrong', drain)).status).toBe(403)
   expect(run).not.toHaveBeenCalled()
-  expect(await (await f.post(submission, token, drain)).json()).toEqual({ state: 'verified' })
+  const active = f.post(submission, token, drain)
+  try {
+    await Promise.race([admitted.promise, active.then(() => { throw Error('provider was not admitted') })])
+    expect((await f.post({}, token, { 'x-dsh-native-settlement': nonce })).status).toBe(202)
+    expect((await f.post(small, token, drain)).status).toBe(422)
+    expect(notifySettled).not.toHaveBeenCalled()
+  } finally {
+    provider.resolve({ state: 'verified' })
+  }
+  expect(await (await active).json()).toEqual({ state: 'verified' })
   expect(run).toHaveBeenCalledExactlyOnceWith(submission, expect.any(AbortSignal))
+  expect(notifySettled).toHaveBeenCalledExactlyOnceWith(nonce)
   expect((await f.post(submission, token, drain)).status).toBe(400)
+
+  const next = randomBytes(32).toString('base64url')
+  const draining = Promise.withResolvers<AbortSignal>()
+  const stopped = Promise.withResolvers<{ state: 'verified' }>()
+  run.mockImplementationOnce((_command, signal) => {
+    draining.resolve(signal)
+    return stopped.promise
+  })
+  expect((await f.post({}, token, { 'x-dsh-native-prepare': next,
+    'x-dsh-native-prepare-until': (process.hrtime.bigint() + 5_000_000_000n).toString() })).status).toBe(204)
+  const stillActive = f.post(small, token, { 'x-dsh-native-drain': next })
+  try {
+    const signal = await Promise.race([
+      draining.promise, stillActive.then(() => { throw Error('second provider was not admitted') }),
+    ])
+    const dispose = f.dispose()
+    expect(signal.aborted).toBe(true)
+    expect(notifySettled).toHaveBeenCalledTimes(1)
+    stopped.resolve({ state: 'verified' })
+    expect((await stillActive).status).toBe(422)
+    await dispose
+    expect(notifySettled).toHaveBeenCalledTimes(2)
+    expect(notifySettled).toHaveBeenLastCalledWith(next)
+  } finally {
+    stopped.resolve({ state: 'verified' })
+  }
+})
+
+it('keeps reservations authenticated, bounded, and disposable independently of commands', async () => {
+  const notifySettled = vi.fn<(nonce: string) => void>()
+  const run = vi.fn(async () => ({ state: 'verified' }))
+  const f = await fixture(run, notifySettled)
+  const nonce = randomBytes(32).toString('base64url')
+  const deadline = process.hrtime.bigint() + 5_000_000_000n
+  const prepare = { 'x-dsh-native-prepare': nonce, 'x-dsh-native-prepare-until': deadline.toString() }
+  const settle = { 'x-dsh-native-settlement': nonce }
+  expect((await f.post({}, 'wrong', prepare)).status).toBe(403)
+  expect((await f.post({}, token, { ...prepare, ...settle })).status).toBe(400)
+  expect((await f.post({}, token, { ...prepare, 'x-dsh-native-drain': nonce })).status).toBe(400)
+  expect((await f.post({}, token, { ...prepare, 'x-dsh-native-prepare': 'invalid' })).status).toBe(400)
+  expect((await f.post({}, token, { 'x-dsh-native-prepare': nonce })).status).toBe(400)
+  expect((await f.post({}, token, { ...prepare, 'x-dsh-native-prepare-until': 'yesterday' })).status).toBe(400)
+  expect((await f.post({}, token, { ...prepare, 'x-dsh-native-prepare-until': '0' })).status).toBe(410)
+  const distantDeadline = (deadline + 30_000_000_000n).toString()
+  expect((await f.post({}, token, { ...prepare, 'x-dsh-native-prepare-until': distantDeadline })).status).toBe(400)
+  expect((await f.post({}, token, { 'x-dsh-native-settlement': 'invalid' })).status).toBe(400)
+  const accepted = await f.post({}, token, prepare)
+  expect(accepted.status).toBe(204)
+  expect(accepted.headers.get('x-dsh-native-prepared')).toBe(nonce)
+  expect((await f.post({}, token, prepare)).status).toBe(409)
+  expect((await f.post(command, token, { 'x-dsh-native-drain': nonce })).status).toBe(422)
+  const cancelled = await f.post({}, token, settle)
+  expect(cancelled.status).toBe(204)
+  expect(cancelled.headers.get('x-dsh-native-settled')).toBe(nonce)
+  expect((await f.post({}, token, settle)).status).toBe(204)
+  expect(notifySettled).toHaveBeenCalledExactlyOnceWith(nonce)
+  expect(run).not.toHaveBeenCalled()
+
+  const reserved = randomBytes(32).toString('base64url')
+  expect((await f.post({}, token, { ...prepare, 'x-dsh-native-prepare': reserved })).status).toBe(204)
+  await f.dispose()
+  expect(notifySettled).toHaveBeenCalledTimes(2)
+  expect(notifySettled).toHaveBeenLastCalledWith(reserved)
+  expect((await f.post({}, token, prepare)).status).toBe(503)
+  const afterDispose = await f.post(command, token, { 'x-dsh-native-drain': reserved })
+  expect(afterDispose.status).toBe(503)
+  expect(afterDispose.headers.get('x-dsh-native-settled')).toBe(reserved)
+  expect((await f.post(command, 'wrong', { 'x-dsh-native-drain': reserved })).headers
+    .get('x-dsh-native-settled')).toBeNull()
+  expect(run).not.toHaveBeenCalled()
+})
+
+it('releases expired reservations before enforcing the outstanding request limit', async () => {
+  let now = 1_000_000_000n
+  const notifySettled = vi.fn<(nonce: string) => void>()
+  const f = await fixture(async () => ({ state: 'verified' }), notifySettled)
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => now)
+  const prepare = (nonce: string, deadline: bigint) => f.post({}, token, {
+    'x-dsh-native-prepare': nonce, 'x-dsh-native-prepare-until': deadline.toString(),
+  })
+  try {
+    const expired = randomBytes(32).toString('base64url')
+    const next = randomBytes(32).toString('base64url')
+    const expiresAt = now + 1_000_000_000n
+    const lateExpiry = now + 5_000_000_000n
+    expect((await prepare(expired, expiresAt)).status).toBe(204)
+    for (let index = 0; index < 63; index += 1) {
+      expect((await prepare(randomBytes(32).toString('base64url'), lateExpiry)).status).toBe(204)
+    }
+    expect((await prepare(next, lateExpiry)).status).toBe(429)
+    now = expiresAt
+    expect((await prepare(next, lateExpiry)).status).toBe(204)
+    expect(notifySettled).toHaveBeenCalledExactlyOnceWith(expired)
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 it('accepts one bounded Agent result chunk only through the private worker token', async () => {
