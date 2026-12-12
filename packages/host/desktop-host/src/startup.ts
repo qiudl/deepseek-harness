@@ -45,7 +45,7 @@ import { inspectPluginScripts } from './plugin-script-preflight.ts'
 import { planPluginToggle } from './plugin-toggle-plan.ts'
 import { composedEntryIds, pluginBundleEntries } from './plugin-bundle-entries.ts'
 import { BundledPluginCatalog, bundledDependencySpec, parseBundledPluginSpec } from './bundled-plugins.ts'
-import { verifyCopiedBundledPlugin, verifyProfileRollbackArchive } from './bundled-plugin-recovery.ts'
+import { verifyCopiedBundledPlugin, verifyLegacyBundledBotSource, verifyProfileRollbackArchive } from './bundled-plugin-recovery.ts'
 import { prepareBundledPluginUpgrade } from './plugin-upgrade-plan.ts'
 import { parseDocument } from 'yaml'
 import { capturePluginTree } from './plugin-tree-snapshot.ts'
@@ -795,7 +795,9 @@ export async function startDesktopHostApplication(
         return join(root, 'profiles', profileId)
       },
       ...(bundledCatalog === undefined ? {} : {
-        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string, originalDependency: string) => {
+        upgradePlan: async (
+          profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true,
+        ) => {
           const requested = parseBundledPluginSpec(spec)
           const policy = botPolicies?.target(spec)
           if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
@@ -810,7 +812,9 @@ export async function startDesktopHostApplication(
           const overrides = existsSync(homePatch) ? loadOverlayPatches('dsh', homePatch) : []
           const sharedDisabled = new Set(['ui-settings-general'])
           pluginBundleEntries(loaded.layers, [...loaded.patches, ...overrides], packageName, sharedDisabled)
-          const rollback = await verifyProfileRollbackArchive(webRoot, originalDependency, packageName, uid, true)
+          const rollback = repairLegacySource && !originalDependency.startsWith('file:.bundled-plugins/')
+            ? await verifyLegacyBundledBotSource(bundledCatalog, webRoot, originalDependency, uid)
+            : await verifyProfileRollbackArchive(webRoot, originalDependency, packageName, uid, true)
           if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
           capturePluginTree(join(webRoot, 'node_modules', packageName), uid)
           const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overrides, 'ds-bot-settings-seat-v1')

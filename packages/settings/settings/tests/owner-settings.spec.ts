@@ -100,6 +100,21 @@ it('loads released owner settings, edits the live consumer, and retains changes 
   expect(restored.settings.describe().find(row => row.ns === 'first')!.value).toMatchObject({ count: 4, list: [{ name: 'edited-preset' }] })
 })
 
+it('refuses direct profile patch writes while preserving the owner and profile documents', async () => {
+  const { ctx, ownerSettingsPath, profile } = await configurationFixture({ ownerSettings: { first: { count: 5 } } })
+  const editor = ctx.configEditor
+  const first = editor.entries().find(entry => entry.options.id === 'first')!
+  const patch = readFileSync(profile.patchPath)
+  const owner = readFileSync(ownerSettingsPath)
+  const failure = 'Profile patch edits are unavailable in a Host-owned profile'
+  await expect(editor.insert({ id: 'unowned', name: first.options.name, config: {} })).rejects.toThrow(failure)
+  await expect(editor.remove(first)).rejects.toThrow(failure)
+  await expect(editor.editRow(first, () => ({ count: 9 }))).rejects.toThrow(failure)
+  expect(readFileSync(profile.patchPath)).toEqual(patch)
+  expect(readFileSync(ownerSettingsPath)).toEqual(owner)
+  expect(editor.entries().find(entry => entry.options.id === 'first')).toBe(first)
+})
+
 it('rejects invalid owner edits without changing the source or live settings', async () => {
   const { ctx, ownerSettingsPath } = await configurationFixture({ ownerSettings: { first: { count: 5 } } })
   const before = readFileSync(ownerSettingsPath, 'utf8')
@@ -123,9 +138,9 @@ it('refuses stale revisions after another owner-file edit', async () => {
 it('restores the owner document and live consumer if a plugin rejects the applied update', async () => {
   const { ctx, ownerSettingsPath } = await configurationFixture({ ownerSettings: { first: { count: 5 } },
     apply: (probe) => {
-      probe.on('internal/update', (config, _noSave, next) => {
+      probe.on('internal/update', (config, next) => {
         if ((config as { count: { get(): number } }).count.get() === 6) throw new Error('fixture rejected update')
-        next()
+        return next()
       })
     },
   })
@@ -141,7 +156,7 @@ it('retains ordinary stored fields without allowing them to redirect plugin conf
     first: { path: '/another-profile', count: 5, unavailable: 'retained' },
   }, schema: z.object({ path: z.string().default('/host-owned'), count: z.number().min(1).default(2).volatile() }) })
   const entry = ctx.configEditor.entries().find(row => row.options.id === 'first')!
-  expect((entry.fiber!.config as { path: string }).path).toBe('/host-owned')
+  expect((entry.fiber!.effectiveConfig as { path: string }).path).toBe('/host-owned')
   await ctx.settings.update('first', { count: 6 })
   expect(parse(readFileSync(ownerSettingsPath, 'utf8'))).toMatchObject({ first: { path: '/another-profile', count: 6, unavailable: 'retained' } })
   const before = readFileSync(ownerSettingsPath, 'utf8')
@@ -162,7 +177,7 @@ it('resets owner overrides without pinning inherited configuration expressions',
   await restored.fiber.dispose()
   const restarted = await start()
   const first = restarted.configEditor.entries().find(row => row.options.id === 'first')!
-  expect((first.fiber!.config as { ordinary: string }).ordinary).toBe('inherited-expression')
+  expect((first.fiber!.effectiveConfig as { ordinary: string }).ordinary).toBe('inherited-expression')
 })
 
 it('applies owner settings when a layer clears the inherited config', async () => {

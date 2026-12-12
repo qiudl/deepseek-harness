@@ -44,7 +44,7 @@ async function harness(actualPersistence = false) {
   await mountAgentLoopTestDependencies(ctx)
   const { journal, path } = storage()
   if (actualPersistence) await ctx.plugin(JsonlSessionPersistence, { root: join(dirname(path), 'sessions'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   const adapter = new MockAdapter([textResponse('normal pipeline continued')])
   ctx.llm.registerAdapter(['mock'], adapter)
   const b = binding(), agent = await ctx.agentLoop.create(SessionId(b.sessionId), { provider: 'mock', model: 'mock' })

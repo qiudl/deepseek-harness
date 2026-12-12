@@ -1,4 +1,4 @@
-import { unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, createUnpublishedSession, MemorySessionDataService, unsupportedInbox } from '@deepseek-ai/dsh-agent-loop-testkit'
 /** REQ-20260930-0004: Host-only workspace model inspection never activates a Session. */
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AgentRegistry, { AgentModel, foldModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import SessionStore, { Session, SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionId, SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import LlmRuntime, { LlmAdapter, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -27,6 +28,8 @@ async function harness(events: readonly SessionEvent[] = [used, pending], adapte
   const meta: SessionHeader = { version: SESSION_FORMAT_VERSION, id: sessionId, cwd, createdAt: 1, isSeeded: false }
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  const fixtureCtx = ctx.isolate('sessionData')
+  await fixtureCtx.plugin(MemorySessionDataService)
   await ctx.plugin(AgentRegistry)
   if (adapter !== undefined) { await ctx.plugin(LlmRuntime); ctx.llm.registerAdapter(['next'], adapter) }
   let selection = { provider: 'default', model: 'model-default' }
@@ -38,7 +41,7 @@ async function harness(events: readonly SessionEvent[] = [used, pending], adapte
   const inspect = vi.spyOn(controller, 'inspect').mockResolvedValue({ meta, events: [...events], inheritedEventCount: SessionLogOffset(0) })
   const resume = vi.spyOn(controller, 'resolveAgent')
   return {
-    ctx, controller, inspect, resume, meta, cwd, directory, archivedSessionIds,
+    ctx, fixtureCtx, controller, inspect, resume, meta, cwd, directory, archivedSessionIds,
     detach: () => { member = false },
     defaults: (value: typeof selection) => { selection = value },
     dispose: async () => { await ctx.fiber.dispose(); await rm(directory, { recursive: true, force: true }) },
@@ -61,7 +64,7 @@ describe('Host workspace prepared model snapshot', () => {
     let reads = 0
     vi.spyOn(h.controller, 'inspectWorkspaceModelSelection').mockImplementation(async (...args) => {
       const selected = await inspect(...args)
-      if (++reads === 2) h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      if (++reads === 2) await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       return selected
     })
     try {
@@ -101,7 +104,7 @@ describe('Host workspace prepared model snapshot', () => {
   it('prepares an attached Session from a different Cordis consumer scope without appending', async () => {
     const h = await harness([], new SnapshotAdapter())
     try {
-      const session = h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       session.append('model/selection', { provider: 'next', model: 'model-next', reasoningEffort: ReasoningEffortId('max') })
       const seq = session.seq
       const consumer = h.ctx.extend({})
@@ -211,7 +214,7 @@ describe('Host workspace model inspection', () => {
     const h = await harness()
     try {
       h.inspect.mockRestore()
-      const session = h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       session.append('model/selection', { provider: 'attached', model: 'next', reasoningEffort: ReasoningEffortId('high') })
       const before = session.seq
       expect((await h.controller.inspectWorkspaceModelSelection(sessionId, workspaceId)).selection).toEqual({ provider: 'attached', model: 'next', reasoningEffort: 'high' })
@@ -224,7 +227,7 @@ describe('Host workspace model inspection', () => {
   it('reads the attached log even without an installed model projection', async () => {
     const h = await harness()
     try {
-      const session = h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } }), before = session.seq
+      const session = await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } }), before = session.seq
       vi.spyOn(h.ctx.sessionProjections, 'stateOf').mockReturnValueOnce(undefined)
       await expect(h.controller.inspectWorkspaceModelSelection(sessionId, workspaceId))
         .resolves.toMatchObject({ selection: { provider: 'default', model: 'model-default' } })
@@ -236,7 +239,7 @@ describe('Host workspace model inspection', () => {
   it('refuses a registered Agent whose Session is absent from the current Profile registry', async () => {
     const h = await harness()
     try {
-      const session = Session.create(sessionId, undefined, h.meta)
+      const session = await createUnpublishedSession(h.fixtureCtx, { id: sessionId, header: h.meta })
       const agent: Agent = {
         id: sessionId, session, ctx: h.ctx, status: 'idle', options: {}, inbox: unsupportedInbox(),
         model: new AgentModel(() => foldModelSelection(session.snapshotEvents()), session, {}),
@@ -254,7 +257,7 @@ describe('Host workspace model inspection', () => {
   it('reads persisted events through the real Session query without taking a writer', async () => {
     const h = await harness()
     try {
-      const source = Session.create(sessionId, undefined, h.meta)
+      const source = await createUnpublishedSession(h.fixtureCtx, { id: sessionId, header: h.meta })
       source.append('model/selection', { provider: 'persisted', model: 'model-cold', reasoningEffort: ReasoningEffortId('max') })
       const persisted = { meta: source.header, events: source.snapshotEvents(), inheritedEventCount: SessionLogOffset(0) }
       const persistence = testSessionPersistence(h.ctx, {
@@ -264,7 +267,7 @@ describe('Host workspace model inspection', () => {
       h.ctx.provide('sessionPersistence', persistence as never)
       h.inspect.mockRestore()
       expect((await h.controller.inspectWorkspaceModelSelection(sessionId, workspaceId)).selection).toEqual({ provider: 'persisted', model: 'model-cold', reasoningEffort: 'max' })
-      expect(open).toHaveBeenCalledWith(sessionId, 'read', undefined)
+      expect(open).toHaveBeenCalledWith(sessionId, 'read', {})
       expect(h.ctx.sessions.get(sessionId)).toBeUndefined()
       expect(h.resume).not.toHaveBeenCalled()
     } finally { await h.dispose() }
@@ -273,7 +276,7 @@ describe('Host workspace model inspection', () => {
   it('uses the latest attached selection if it changes while canonicalizing cwd', async () => {
     const h = await harness()
     try {
-      const session = h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       const capture = h.controller.inspectWorkspaceModelSelection(sessionId, workspaceId)
       session.append('model/selection', { provider: 'latest', model: 'next' })
       expect((await capture).selection).toEqual({ provider: 'latest', model: 'next' })
@@ -284,7 +287,7 @@ describe('Host workspace model inspection', () => {
   it('reads a live Agent without installing or changing its selection reference', async () => {
     const h = await harness()
     try {
-      const session = h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       session.append('model/selection', { provider: 'live', model: 'live-model' })
       const agent: Agent = {
         id: sessionId, session, ctx: h.ctx, status: 'idle', options: {}, inbox: unsupportedInbox(),
@@ -307,7 +310,7 @@ describe('Host workspace model inspection', () => {
     const h = await harness([], adapter)
     h.ctx.llm.registerAdapter(['selected'], adapter)
     try {
-      const session = h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       const agent: Agent = {
         id: sessionId, session, ctx: h.ctx, status: 'idle', options: {}, inbox: unsupportedInbox(),
         model: new AgentModel(() => foldModelSelection(session.snapshotEvents()), session, {}),
@@ -359,7 +362,7 @@ describe('Host workspace model inspection', () => {
     const h = await harness()
     try {
       h.inspect.mockImplementation(async () => {
-        h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+        await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
         return { meta: h.meta, events: [pending], inheritedEventCount: SessionLogOffset(0) }
       })
       await expect(h.controller.inspectWorkspaceModelSelection(sessionId, workspaceId)).rejects.toThrow('collaboration_session_workspace_mismatch')
@@ -370,7 +373,7 @@ describe('Host workspace model inspection', () => {
   it('rejects cancellation during an attached path read', async () => {
     const h = await harness()
     try {
-      h.ctx.sessions.create(sessionId, { meta: { cwd: h.cwd } })
+      await createLiveSession(h.fixtureCtx, { id: sessionId, meta: { cwd: h.cwd } })
       const abort = new AbortController()
       const capture = h.controller.inspectWorkspaceModelSelection(sessionId, workspaceId, abort.signal)
       abort.abort()

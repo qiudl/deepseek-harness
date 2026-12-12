@@ -5,7 +5,6 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readS
 import type { Stats } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { createRequire } from 'node:module'
 import { z } from 'zod'
 import { RUNTIME_ENTRY_CONTRACT, parseRuntimeEntryBinding, parseRuntimeEntryReceipt, parseRuntimeEntryManifest,
   runtimeEntryEffectDigest, runtimeEntryManifestDigest, runtimeEntryReadbackDigest, runtimeEntryReceiptDigest,
@@ -14,12 +13,12 @@ import { RUNTIME_ENTRY_CONTRACT, parseRuntimeEntryBinding, parseRuntimeEntryRece
   type RuntimeEntryBinding, type RuntimeEntryReceipt, type RuntimeEntryManifest } from '@deepseek-ai/dsh-host-control-protocol'
 import { createRuntimeEntryManifest, type RuntimeEntryManifestInputs } from './runtime-entry-manifest.ts'
 
-// Native entry is optional: importing the ordinary Web composition must not load SQLite.
-const requireSqlite = createRequire(import.meta.url)
+// Load the optional builtin only when the journal opens, including from in-memory startup bundles.
 let sqliteConstructor: typeof DatabaseSync | undefined
 function openDatabase(...args: ConstructorParameters<typeof DatabaseSync>): DatabaseSync {
   if (sqliteConstructor === undefined) {
-    const sqlite = requireSqlite('node:sqlite') as typeof import('node:sqlite')
+    const sqlite = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined
+    if (sqlite === undefined) throw new Error('Runtime entry journal requires node:sqlite')
     sqliteConstructor = sqlite.DatabaseSync
   }
   return new sqliteConstructor(...args)

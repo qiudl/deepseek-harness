@@ -17,9 +17,11 @@ it('loads the installed Hub MCP rows through the real Loader and calls the disco
   const web = join(root, 'profiles', 'web'); mkdirSync(web, { recursive: true, mode: 0o700 })
   const config = join(web, 'cordis.yml')
   writeFileSync(config, JSON.stringify([
+    { id: 'session-data', name: '@deepseek-ai/dsh-session-data-persisted' },
+    { id: 'session-projections', name: '@deepseek-ai/dsh-session-projection' },
     { id: 'prompt', name: '@deepseek-ai/dsh-system-prompt' },
     { id: 'tools', name: '@deepseek-ai/dsh-tools' },
-    { id: 'executor', name: '@deepseek-ai/dsh-tool-executor-native' },
+    { id: 'executor', name: '@deepseek-ai/dsh-tool-registry-native' },
   ]))
   const endpoint = await startHttpMcpFixture()
   const replacement = await startHttpMcpFixture()
@@ -38,9 +40,11 @@ it('loads the installed Hub MCP rows through the real Loader and calls the disco
             resolveSync() { throw Error('unexpected Loader resolve') },
             load() { throw Error('unexpected Loader load') },
             async import(specifier: string) {
+              if (specifier === '@deepseek-ai/dsh-session-data-persisted') return import('@deepseek-ai/dsh-session-data-persisted')
+              if (specifier === '@deepseek-ai/dsh-session-projection') return import('@deepseek-ai/dsh-session-projection')
               if (specifier === '@deepseek-ai/dsh-system-prompt') return import('@deepseek-ai/dsh-system-prompt')
               if (specifier === '@deepseek-ai/dsh-tools') return import('@deepseek-ai/dsh-tools')
-              if (specifier === '@deepseek-ai/dsh-tool-executor-native') return import('@deepseek-ai/dsh-tool-executor-native')
+              if (specifier === '@deepseek-ai/dsh-tool-registry-native') return import('@deepseek-ai/dsh-tool-registry-native')
               if (specifier === '@deepseek-ai/dsh-mcp-client') return import('@deepseek-ai/dsh-mcp-client')
               throw Error(`unexpected Loader import: ${specifier}`)
             },

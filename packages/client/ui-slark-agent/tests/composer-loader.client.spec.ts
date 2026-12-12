@@ -12,7 +12,8 @@ import { createSidebarRightStore } from '@deepseek-ai/dsh-client-ui-sidebar-righ
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import { createScope, scopeOf, MutableSessionEventSource } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionFace, SessionRetainInfo } from '@deepseek-ai/dsh-api-session-controller/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import * as Triggers from '@deepseek-ai/dsh-client-ui-input-trigger/client'
@@ -89,7 +90,11 @@ async function bench(collaboration = false, remoteAvailable = true, servicesAvai
     await rm(directory, { recursive: true, force: true })
   })
   // Session RPC and Desktop transport peers are fixtures; client owners below load through YAML.
+  const retained = createSnapshotStore<SessionRetainInfo>({
+    referenceCount: 1, retainedBy: { mainView: 1 }, retainedFacets: { conversation: 1 },
+  })
   ctx.provide('sessions', {
+    retainInfo: () => retained,
     retain: (key: SessionId) => {
       const owned = materialize(key)
       return { sessionId: key, binding: owned, release: releaseLocator }

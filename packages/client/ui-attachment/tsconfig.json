@@ -24,7 +24,7 @@
       "path": "../ui-conversation/tsconfig.client.json"
     },
     {
-      "path": "../ui-tool"
+      "path": "../ui-tool/tsconfig.client.json"
     },
     {
       "path": "../ui-trajectory/tsconfig.client.json"
@@ -43,6 +43,9 @@
     },
     {
       "path": "../../util/file-drag"
+    },
+    {
+      "path": "../ui-context-menu"
     }
   ]
 }

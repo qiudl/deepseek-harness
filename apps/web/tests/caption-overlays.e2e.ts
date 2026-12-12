@@ -33,10 +33,12 @@ it('keeps settings and expanded plugin dialogs clear of the Windows caption acro
       await openSettings(page, 'zh')
       const settings = page.getByRole('dialog', { name: '设置', exact: true })
       const settingsMask = settings.locator('..').locator(':scope > [aria-hidden="true"]')
-      const permissionText = settings.getByText('权限', { exact: true }).locator('..')
+      const permissionText = settings.getByText('会话默认权限', { exact: true }).locator('..')
       expect(await permissionText.evaluate(el => getComputedStyle(el).paddingRight)).toBe('48px')
       const cubes = settings.getByRole('button', { name: /浅色|深色|跟随系统/ })
-      expect(await cubes.first().evaluate(el => getComputedStyle(el).flexBasis)).toBe('180px')
+      const cubeBoxes = await cubes.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()))
+      expect(cubeBoxes.every(box => box.width > 0 && box.height > 0)).toBe(true)
+      expect(Math.round(cubeBoxes[0]!.width)).toBe(Math.round(cubeBoxes[2]!.width))
       for (const fullscreen of [false, true, false]) {
         await page.evaluate(value => document.documentElement.toggleAttribute('data-fullscreen', value), fullscreen)
         const margin = fullscreen ? 24 : 60
@@ -58,7 +60,7 @@ it('keeps settings and expanded plugin dialogs clear of the Windows caption acro
       await menu.waitFor({ state: 'hidden' })
       expect(await settings.isVisible()).toBe(true)
       await settings.getByRole('button', { name: '关闭', exact: true }).click()
-      if (await reopenSidebar.isVisible()) await reopenSidebar.click()
+      if (await page.locator('[data-sidebar-drawer][data-sidebar-collapsed]').count() > 0) await reopenSidebar.click()
       await page.getByRole('navigation', { name: '全局面板' }).getByRole('button', { name: '插件', exact: true }).click()
       await page.locator('[data-plugin-panel]').getByRole('button', { name: '添加插件', exact: true }).click()
       const plugin = page.getByRole('dialog', { name: '添加插件', exact: true })
@@ -110,7 +112,8 @@ it('keeps settings and expanded plugin dialogs clear of the Windows caption acro
         await expect.poll(async () => (await settings.boundingBox())?.y).toBe(platform === 'darwin' ? 68 : 0)
         expect((await settingsMask.boundingBox())?.y).toBe(0)
         expect(await permissionText.evaluate(el => getComputedStyle(el).paddingRight)).toBe(platform === 'darwin' ? '48px' : '16px')
-        expect(await cubes.first().evaluate(el => getComputedStyle(el).flexBasis)).toBe(platform === 'darwin' ? '180px' : '0px')
+        const cubeWidths = await cubes.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().width)))
+        expect(new Set(cubeWidths).size).toBe(1)
         await page.keyboard.press('Escape')
         await settings.waitFor({ state: 'hidden' })
       }

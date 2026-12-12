@@ -4,9 +4,10 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -68,9 +69,9 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
   ctx.provide('attachments', { imageLimits: { maxImageBytes: 1, maxImagesPerMessage: 1, maxMessageImageBytes: 1, maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
   ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
   ctx.provide('fs', {} as never)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
   const plugins = { storage: Storage, sessions: SessionStore, persistence: JsonlPersistence, agents: AgentRegistry, llm: LlmRuntime,
-    prompt: SystemPrompt, tools: Tools, executor: NativeToolExecutor, loop: AgentLoop,
+    prompt: SystemPrompt, tools: Tools, executor: NativeToolRegistry, loop: AgentLoop,
     workspace: WorkspaceRegistry, controller: SessionController, web: WebApp,
     domain: { name: 'feedback-domain', inject: ['storage'], apply(c: Context) {
       backend = new JsonStorageBackend(join(directory, 'state')); c.storage.backend.register('json', backend)
@@ -79,7 +80,7 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
   await writeFile(join(directory, 'cordis.yml'), JSON.stringify(Object.keys(plugins).map(id => ({ id, name: `feedback:${id}`,
     config: id === 'persistence' ? { root: join(directory, 'sessions'), compression: 'none' }
       : id === 'web' ? { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] }
-        : id === 'controller' ? { nativeOpen: false } : {} }))))
+        : {} }))))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader); ctx.loader.builtins.include = Include
   const internal = ctx.loader.internal
@@ -122,11 +123,11 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
   const before = await beforeResponse.json() as { value: { event_count: number; log_digest: string } }
   const enqueue = { ...query, action: 'enqueue', expected_event_count: before.value.event_count, expected_log_digest: before.value.log_digest }
   if (loss === 'before_flush' || loss === 'after_flush') {
-    const persist = ctx.sessionPersistence.flush.bind(ctx.sessionPersistence)
-    const fault = vi.spyOn(ctx.sessionPersistence, 'flush').mockImplementation(async () => {
-      if (agent.inbox.nextStep.length !== 1) return persist()
+    const persist = ctx.sessions.flush.bind(ctx.sessions)
+    const fault = vi.spyOn(ctx.sessions, 'flush').mockImplementation(async (session) => {
+      if (session !== agent.session || agent.inbox.nextStep.length !== 1) return persist(session)
       fault.mockRestore()
-      if (loss === 'after_flush') await persist()
+      if (loss === 'after_flush') await persist(session)
       throw Error('lost storage acknowledgment')
     })
   }
@@ -146,12 +147,13 @@ it.each((['reply', 'before_flush', 'after_flush', 'model_checkpoint'] as const).
     expect(await (await post(query)).json()).toMatchObject({ value: { status: 'context_applied', continuation_observed: false } })
     checkpoint.mockRestore()
   }
-  const flush = ctx.sessionPersistence.flush.bind(ctx.sessionPersistence)
-  const delayed = vi.spyOn(ctx.sessionPersistence, 'flush').mockImplementationOnce(async () => {
-    await flush()
+  const flush = ctx.sessions.flush.bind(ctx.sessions)
+  const delayed = vi.spyOn(ctx.sessions, 'flush').mockImplementationOnce(async (session) => {
+    const result = await flush(session)
     // New events can arrive after this barrier while the private read awaits membership/storage.
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '结合协作结果继续' }] }))
     await agent.whenIdle()
+    return result
   })
   const bounded: unknown = await (await post(query)).json()
   expect(bounded).toMatchObject({ value: { status: loss === 'model_checkpoint' ? 'context_applied' : 'queued', continuation_observed: false } })

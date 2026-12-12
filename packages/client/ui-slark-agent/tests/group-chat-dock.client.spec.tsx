@@ -501,12 +501,12 @@ it('does not offer recovery when the pending key or receipt is unverified', asyn
   await waitFor(() => { expect(messages.mock.calls.filter(([command]) => command.operation === 'pending_status')).toHaveLength(1) })
   expect(screen.queryByRole('button', { name: 'Confirm previous draft is cleared' })).toBeNull()
   mode = 'missing'
-  act(() => { tick?.() })
+  await act(async () => { tick?.() })
   await waitFor(() => { expect(messages.mock.calls.filter(([command]) => command.operation === 'pending_status')).toHaveLength(2) })
   await waitFor(() => { expect(messages.mock.calls.filter(([command]) => command.operation === 'receipt')).toHaveLength(1) })
   expect(screen.queryByRole('button', { name: 'Confirm previous draft is cleared' })).toBeNull()
   mode = 'offline'
-  act(() => { tick?.() })
+  await act(async () => { tick?.() })
   await waitFor(() => { expect(messages.mock.calls.filter(([command]) => command.operation === 'pending_status')).toHaveLength(3) })
   expect(screen.queryByRole('button', { name: 'Confirm previous draft is cleared' })).toBeNull()
 })
@@ -633,16 +633,16 @@ it('recovers a missing original Session mapping and shows an empty active group'
     detail: { workspace_id: workspaceId, session_id: sessionId },
   }))
   expect(page).not.toHaveBeenCalled()
-  act(() => { tick?.() })
+  await act(async () => { tick?.() })
   await waitFor(() => { expect(screen.getByText('Group chat is preparing. Try again shortly.')).toBeTruthy() })
-  act(() => { tick?.() })
+  await act(async () => { tick?.() })
   await waitFor(() => { expect(screen.getByText('Group chat is active. Waiting for the first message.')).toBeTruthy() })
   expect(pageCalls()).toHaveLength(1)
   nextPage = 'retry_required'
-  act(() => { tick?.() })
+  await act(async () => { tick?.() })
   await waitFor(() => { expect(screen.getByText('Group messages are unavailable. Try again shortly.')).toBeTruthy() })
   nextPage = 'offline'
-  act(() => { tick?.() })
+  await act(async () => { tick?.() })
   await waitFor(() => { expect(pageCalls()).toHaveLength(3) })
 })
 

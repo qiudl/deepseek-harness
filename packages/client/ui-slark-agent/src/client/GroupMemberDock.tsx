@@ -1,6 +1,6 @@
 /** REQ-20261020-0010: Bot members of the current original Session group. */
 import { useEffect, useRef, useState } from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { ScopedAgentItem, WorkspaceBridge } from './project-scope.ts'
@@ -600,7 +600,7 @@ export function GroupMemberDock({ host, workspaceId, sessionId, groupId, t }: Pr
         onClick={() => { void rosterLoad.current?.('') }}>{t('group.chooseBot')}</button>
       <button type="button" disabled={busy || !!pending || !botIdPattern.test(botId)}
         onClick={add}>{t('group.addBot')}</button>
-      <button type="button" disabled={busy || proxyBusy || !!pending || !botIdPattern.test(botId)}
+      <button type="button" disabled={!snapshot || busy || proxyBusy || !!pending || !botIdPattern.test(botId)}
         onClick={() => { void proxySelect.current?.() }}>{t('group.makeProxy')}</button>
       <button type="button" disabled={busy || proxyBusy || !!pending}
         onClick={() => { void proxyUnbind.current?.() }}>{t('group.unbindProxy')}</button>

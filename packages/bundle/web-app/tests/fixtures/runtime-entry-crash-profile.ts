@@ -40,9 +40,9 @@ export async function openCrashProfile(root: string) {
   ctx.storage.mount('domain', facility); ctx.provide('storageDomain', facility)
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(Jsonl, { root: join(root, 'sessions'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(WorkspaceRegistry)
-  new PointQuery(ctx)
+  await ctx.plugin(PointQuery)
   new RemoteAccessService(ctx)
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) } as never)
   ctx.provide('typert', { lookups: { configure: () => () => {} }, contexts: { configureHost: () => () => {} },
@@ -53,7 +53,7 @@ export async function openCrashProfile(root: string) {
     maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
   ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
   const adapter = new CrashAdapter([textResponse('must never stream')]); ctx.llm.registerAdapter(['mock'], adapter)
-  await ctx.plugin(SessionController, { nativeOpen: false })
+  await ctx.plugin(SessionController)
   let owned: Context | undefined
   const owner = ctx.plugin({ name: 'actual-crash-cold-owner', inject: ['sessionController', 'tools', 'agentLoop', 'sessions', 'agents', 'sessionPersistence', 'workspaceRegistry', 'llm'], apply(c: Context) { owned = c } })
   await owner.await()

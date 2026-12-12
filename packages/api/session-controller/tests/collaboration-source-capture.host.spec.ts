@@ -1,8 +1,10 @@
+import { createLiveSession, createUnpublishedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { generationLogPath as originLogPath } from '../../../session/session-persistence-jsonl/src/format.ts'
 /** REQ-20260930-0004: real Profile registry, model runtime and JSON Source persistence. */
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId, SessionSeq, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, SessionSeq, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
@@ -16,7 +18,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { freshConsumerGrant } from './collaboration-consumption-fixture.ts'
 import { describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest'
-import { createSessionTestController, testSessionPersistence } from './test-remote.ts'
+import { createSessionTestController, mountLiveListFixture, testSessionPersistence } from './test-remote.ts'
 import { describeCollaborationSource, collaborationJournalDigest } from '../src/collaboration-source-journal.ts'
 import { parseCollaborationClarificationInput } from '../src/collaboration-clarification-input.ts'
 import type { CollaborationAnalysisManifest } from '../src/collaboration-analysis.ts'
@@ -72,6 +74,7 @@ async function harness(root?: string, existingCwd?: string, isolateDomain: boole
   ctx.provide('storageDomain', facility)
   ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: async () => [meta], inspect: async () => ({ meta, events }) }) as never)
   await ctx.plugin(SessionStore)
+  const fixtureCtx = await mountLiveListFixture(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LlmRuntime)
   const adapter = new SnapshotAdapter()
@@ -97,7 +100,8 @@ async function harness(root?: string, existingCwd?: string, isolateDomain: boole
       binding: { kind: 'resolved' as const, target: { project_id: '212', agent_id: 'guide' }, capability_snapshot: 'a'.repeat(64) },
     }],
   })
-  return { root, cwd, ctx, controller, controllerContext, workspace, sessionId, source, adapter, prepare, stream, resume, backend, events,
+  return { root, cwd, ctx, fixtureCtx, controller, controllerContext, workspace, sessionId,
+    source, adapter, prepare, stream, resume, backend, events,
     removeDomain, removePersistence,
     sourceFile: join(root, 'state', 'collaboration_source_v2.json'),
     dispose: async () => { await ctx.fiber.dispose(); await facility.closeAll(); await backend.close() },
@@ -267,7 +271,7 @@ describe('Profile-owned collaboration Source capture', () => {
     const added: Array<{ sessionId: string; blank: boolean }> = []
     h.ctx.on('api-session/added', (summary) => { added.push(summary) })
     try {
-      const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1 } })
+      const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1 } })
       session.append('model/selection', { provider: 'fixture', model: 'selected' })
       expect((await h.controller.list({}, signal)).items.find(row => row.sessionId === h.sessionId)?.blank).toBe(true)
       await h.controller.captureCollaborationSource(h.source(), signal)
@@ -285,7 +289,7 @@ describe('Profile-owned collaboration Source capture', () => {
     await h.dispose()
     const next = await harness(h.root, h.cwd)
     try {
-      next.ctx.sessions.create(next.sessionId, { meta: { cwd: next.cwd, createdAt: 1 } })
+      await createLiveSession(next.fixtureCtx, { id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1 } })
       expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(false)
       expect(await readFile(next.sourceFile, 'utf8')).toBe(saved)
       expect(JSON.stringify(next.events)).toBe(history)
@@ -297,7 +301,7 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('refuses an unknown blank classification when the durable source journal is corrupt', async () => {
     const h = await harness(), signal = new AbortController().signal
-    h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1 } })
+    await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1 } })
     await writeFile(h.sourceFile, '{bad source journal')
     try {
       await expect(h.controller.list({}, signal)).rejects.toThrow()
@@ -308,8 +312,8 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('publishes nonblank only after the Source commit and leaves other empty Sessions reusable', async () => {
     const h = await harness(), signal = new AbortController().signal
-    h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1 } })
-    const other = h.ctx.sessions.create(SessionId('empty-neighbor'), { meta: { cwd: h.cwd } })
+    await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1 } })
+    const other = await createLiveSession(h.fixtureCtx, { id: SessionId('empty-neighbor'), meta: { cwd: h.cwd } })
     await h.workspace.attachSession(other.id)
     const added: Array<{ sessionId: string; blank: boolean }> = []
     h.ctx.on('api-session/added', (summary) => { added.push(summary) })
@@ -336,7 +340,7 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('does not mark a Session collaborative when detached while its source journal is opening', async () => {
     const h = await harness(), signal = new AbortController().signal
-    h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1 } })
+    await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1 } })
     const open = h.backend.kv.open.bind(h.backend.kv)
     h.backend.kv.open = async (descriptor) => {
       if (descriptor.name === 'collaboration_source_v2') await h.workspace.detachSession(h.sessionId)
@@ -351,7 +355,7 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('retains Source evidence without publishing a stale row after detach during commit', async () => {
     const h = await harness(), signal = new AbortController().signal
-    h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1 } })
+    await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1 } })
     const added: Array<{ blank: boolean }> = []
     h.ctx.on('api-session/added', (summary) => { added.push(summary) })
     const open = h.backend.kv.open.bind(h.backend.kv)
@@ -378,7 +382,7 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('keeps a Source-only Session nonblank through list refresh and Profile restart without starting a turn', async () => {
     const h = await harness(), signal = new AbortController().signal
-    const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1, isSeeded: false } })
+    const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1, isSeeded: false } })
     session.append('model/selection', { provider: 'fixture', model: 'selected' })
     expect((await h.controller.list({}, signal)).items.find(row => row.sessionId === h.sessionId)?.blank).toBe(true)
     const rows: boolean[] = []
@@ -405,8 +409,10 @@ describe('Profile-owned collaboration Source capture', () => {
     expect(next.ctx.workspaceRegistry.collaborationSessionIds).toContain(next.sessionId)
     expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(false)
     expect(next.ctx.sessions.get(next.sessionId)).toBeUndefined()
-    next.ctx.sessions.create(next.sessionId, { meta: { cwd: next.cwd, createdAt: 1, isSeeded: false } })
-      .append('model/selection', { provider: 'fixture', model: 'selected' })
+    const attached = await createLiveSession(next.fixtureCtx, {
+      id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1, isSeeded: false },
+    })
+    attached.append('model/selection', { provider: 'fixture', model: 'selected' })
     expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(false)
     const { workspace_id, session_id, source_message_id, source_revision } = captured.snapshot
     expect(await next.controller.readCollaborationSourceSnapshot(
@@ -421,8 +427,8 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('keeps a Session blank when only a timeline position survives failed Source publication', async () => {
     const h = await harness(), signal = new AbortController().signal
-    h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd, createdAt: 1, isSeeded: false } })
-      .append('model/selection', { provider: 'fixture', model: 'selected' })
+    const attached = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd, createdAt: 1, isSeeded: false } })
+    attached.append('model/selection', { provider: 'fixture', model: 'selected' })
     const open = h.backend.kv.open.bind(h.backend.kv)
     h.backend.kv.open = async (descriptor) => {
       const unit = await open(descriptor), put = unit.putRecord.bind(unit)
@@ -437,8 +443,10 @@ describe('Profile-owned collaboration Source capture', () => {
     expect(h.stream).not.toHaveBeenCalled()
     await h.dispose()
     const next = await harness(h.root, h.cwd)
-    next.ctx.sessions.create(next.sessionId, { meta: { cwd: next.cwd, createdAt: 1, isSeeded: false } })
-      .append('model/selection', { provider: 'fixture', model: 'selected' })
+    const reopened = await createLiveSession(next.fixtureCtx, {
+      id: next.sessionId, meta: { cwd: next.cwd, createdAt: 1, isSeeded: false },
+    })
+    reopened.append('model/selection', { provider: 'fixture', model: 'selected' })
     expect((await next.controller.list({}, signal)).items.find(row => row.sessionId === next.sessionId)?.blank).toBe(true)
     await next.dispose()
   })
@@ -856,7 +864,7 @@ describe('Profile-owned collaboration Source capture', () => {
     const h = await harness(), signal = new AbortController().signal
     const captured = await h.controller.captureCollaborationSource(h.source(), signal)
     const originalFile = await readFile(h.sourceFile)
-    const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+    const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
     expect((await h.controller.collaborationSources({ sessionId: h.sessionId }, signal)).items).toHaveLength(1)
     session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [createUserMessage({
       content: [{ type: 'text', text: captured.snapshot.original_message }],
@@ -1101,7 +1109,7 @@ describe('Profile-owned collaboration Source capture', () => {
   it('uses the providing Profile from an extended consumer scope and never appends to a live Session', async () => {
     const h = await harness()
     try {
-      const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
       session.append('model/selection', { provider: 'fixture', model: 'selected' })
       const seq = session.seq
       const consumer = h.ctx.extend({})
@@ -1153,7 +1161,7 @@ describe('Profile-owned collaboration Source capture', () => {
   })
   it('refuses a Session choice changed after commit without sending a model request', async () => {
     const h = await harness()
-    const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+    const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
     session.append('model/selection', { provider: 'fixture', model: 'selected' })
     const open = h.backend.kv.open.bind(h.backend.kv)
     h.backend.kv.open = async (descriptor) => {
@@ -1177,7 +1185,7 @@ describe('Profile-owned collaboration Source capture', () => {
 
   it('rejects a different prepared model even if the Session selection changes back before commit', async () => {
     const h = await harness()
-    const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+    const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
     session.append('model/selection', { provider: 'fixture', model: 'selected' })
     const prepare = h.controller.prepareWorkspaceModelSnapshot.bind(h.controller)
     vi.spyOn(h.controller, 'prepareWorkspaceModelSnapshot').mockImplementation(async (...args) => {
@@ -1409,7 +1417,7 @@ it('retains a committed Source but releases no call when the same Session is new
     const put = unit.putRecord.bind(unit)
     unit.putRecord = async (...args) => {
       await put(...args)
-      const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+      const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
       session.append('model/selection', { provider: 'fixture', model: 'selected' })
     }
     return unit
@@ -1431,7 +1439,7 @@ it('retains a committed Source but releases no call when the same Session is new
 it('refuses a different prepared reasoning choice even if the Session choice changes back before capture', async () => {
   const h = await harness()
   h.adapter.defaultEffort = true
-  const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+  const session = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
   session.append('model/selection', { provider: 'fixture', model: 'selected', reasoningEffort: ReasoningEffortId('max') })
   const prepare = h.controller.prepareWorkspaceModelSnapshot.bind(h.controller)
   vi.spyOn(h.controller, 'prepareWorkspaceModelSnapshot').mockImplementation(async (...args) => {
@@ -1455,13 +1463,16 @@ it.each(['read', 'list', 'delivery'] as const)('refuses %s when a cold Session b
     const saved = await h.controller.captureCollaborationSource(h.source(), signal), bytes = await readFile(h.sourceFile)
     expect(h.ctx.sessions.get(h.sessionId)).toBeUndefined()
     const getAgent = h.ctx.agents.get.bind(h.ctx.agents)
+    const attached = await createUnpublishedSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
     const arm = () => {
       vi.spyOn(h.ctx.agents, 'get').mockImplementationOnce((...args) => {
         const agent = getAgent(...args)
         // Agent lookup is the last registry read in membership verification; attach before its caller resumes.
         queueMicrotask(() => {
-          const session = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
-          session.append('model/selection', { provider: 'fixture', model: 'selected' })
+          const releaseSession = h.ctx.sessions.enter(attached)
+          h.ctx.effect(() => releaseSession)
+          h.ctx.sessions.announce(attached)
+          attached.append('model/selection', { provider: 'fixture', model: 'selected' })
         })
         return agent
       })
@@ -1614,7 +1625,7 @@ it('refuses a validly hashed substituted original Source before committing or co
 })
 it.each(['membership', 'model'] as const)('refuses clarification dispatch after %s changes during full-input commit', async (mode) => {
   const h = await harness(), signal = new AbortController().signal
-  const live = h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+  const live = await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
   live.append('model/selection', { provider: 'fixture', model: 'selected' })
   try {
     const original = await h.controller.captureCollaborationSource(h.source(), signal)
@@ -1856,7 +1867,7 @@ it.each(['detached', 'replacement'] as const)('refuses changed effective reasoni
   await expect(h.controller.prepareCollaborationRootPlanning(target, null, signal)).rejects.toThrow('model_selection_changed')
   h.adapter.defaultEffort = false
   h.adapter.prepare = async () => {
-    if (mode === 'replacement') h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+    if (mode === 'replacement') await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
     else await h.workspace.detachSession(h.sessionId)
   }
   await expect(h.controller.prepareCollaborationRootPlanning(target, null, signal)).rejects.toThrow('mismatch')
@@ -1878,7 +1889,7 @@ it.each(['normal', 'open_failure', 'replacement'] as const)('persists concrete r
     h.backend.kv.open = async (descriptor) => {
       if (descriptor.name === 'collaboration_root_execution_v1') {
         if (mode === 'open_failure') throw Error('execution-open-failed')
-        h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+        await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
       }
       return open(descriptor)
     }
@@ -1920,7 +1931,7 @@ async function feedbackHarness(skipDelivery = false, isolateOwners = false, poli
   await h.controller.collaborationRootExecution({ action: 'accept', target, selection, receipt: { execution_command_id: execution!.execution_command_id,
     root_task_id: root.root_task_id, root_trace_id: root.root_trace_id, root_revision: '1', plan_id: 'plan-1', task_id: 'task-1', task_revision: '1', invocation_id: 'invocation-1', admission: 'recorded', max_invocations: 1, max_runtime_ms: 1000, expires_at: '2026-01-01T00:00:00.000Z' } }, signal)
   if (!skipDelivery) await h.controller.receiveCollaborationDelivery(deliveryFor(captured.snapshot), signal)
-  const session = h.ctx.sessions.prepare(h.sessionId, { meta: { cwd: h.cwd } })
+  const session = await createUnpublishedSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
   const detach = h.ctx.sessions.enter(session)
   h.ctx.sessions.announce(session)
   h.events.splice(0)
@@ -1930,7 +1941,7 @@ async function feedbackHarness(skipDelivery = false, isolateOwners = false, poli
     // This unit double copies only on the durability barrier; composition tests exercise the real writer.
     h.events.splice(0, h.events.length, ...Array.from({ length: session.seq }, (_, n) => session.eventAt(SessionSeq(n))!))
   })
-  Object.assign(h.ctx.get('sessionPersistence')!, { flush })
+  h.controllerContext.on('session/flush', flushed => flushed === session ? flush() : undefined)
   const inject = vi.fn((message: import('@deepseek-ai/dsh-llm').UserMessage) => { session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message] }) })
   const unexpected = () => { throw Error('unexpected agent operation in feedback unit fixture') }
   const agent: import('@deepseek-ai/dsh-agent').Agent = { get model(): import('@deepseek-ai/dsh-agent').Agent['model'] { throw new Error('model selection is not used by this fixture') }, id: h.sessionId, session, ctx: h.ctx, get status() { return busy ? 'running' : 'idle' }, options: {},
@@ -2093,10 +2104,9 @@ it.each(['empty', 'missing_step', 'not_admitted', 'later_turn', 'lost_live_permi
       }, whenIdle: async () => {} })
       await h.controller.collaborationRootConsumption({ ...query, action: 'consumer_start', grant: freshConsumerGrant(record.binding, record.command) }, signal)
     }
-    h.controllerContext.on('session/flush', async () => {
-      await f.flush()
-      if (mode === 'missing_persistence') h.removePersistence!()
-    })
+    if (mode === 'missing_persistence') {
+      h.controllerContext.on('session/flush', async () => { h.removePersistence!() })
+    }
     const request = async () => { for await (const _ of h.controllerContext.llm.stream({ provider: 'fixture', model: 'selected', messages: [], sessionId: h.sessionId })) { /* Drain the actual runtime hook. */ } }
     if (mode === 'missing_step' || mode === 'lost_live_permission' || mode === 'missing_persistence') {
       await expect(request()).rejects.toThrow(mode === 'missing_step' ? 'step_missing'
@@ -2119,7 +2129,7 @@ it('withholds root capture after a new live Session replaces the original cold o
     const unit = await open(descriptor), put = unit.putRecord.bind(unit)
     if (descriptor.name === 'collaboration_root_submission_v1') unit.putRecord = async (...args) => {
       await put(...args)
-      h.ctx.sessions.create(h.sessionId, { meta: { cwd: h.cwd } })
+      await createLiveSession(h.fixtureCtx, { id: h.sessionId, meta: { cwd: h.cwd } })
     }
     return unit
   }
@@ -2494,11 +2504,13 @@ it.each(['persistence', 'prefix', 'session', 'cancelled'] as const)(
       else f.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [] })
       return root
     })
-    const cancellation = new AbortController(), flush = f.disk.sessionPersistence.flush.bind(f.disk.sessionPersistence)
-    if (mode === 'session' || mode === 'cancelled') vi.spyOn(f.disk.sessionPersistence, 'flush').mockImplementationOnce(async () => {
-      await flush()
+    const cancellation = new AbortController(), sessions = f.h.controllerContext.sessions
+    const flush = sessions.flush.bind(sessions)
+    if (mode === 'session' || mode === 'cancelled') vi.spyOn(sessions, 'flush').mockImplementationOnce(async (session) => {
+      const flushed = await flush(session)
       if (mode === 'session') { await f.unregister(); f.detach() }
       else cancellation.abort(Error('operation-origin-cancelled'))
+      return flushed
     })
     await expect(f.h.controller.captureCollaborationOperationOrigin(command, cancellation.signal)).rejects
       .toThrow(mode === 'cancelled' ? 'operation-origin-cancelled' : 'operation_origin_' + mode)

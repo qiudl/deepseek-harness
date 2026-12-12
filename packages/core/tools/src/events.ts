@@ -2,9 +2,24 @@
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { ToolExecution, ToolDispatchExecution, ToolExecutionResult, PreToolDecision, PostToolDecision } from './contracts.ts'
 import type { ToolsService } from './index.ts'
+import type { ToolBatchInput, ToolBatchResult } from './registry.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
+    /**
+     * Wrap completion of one scoped batch and add cancellation while retaining its original routing.
+     * @param input - tool calls and the owning Agent, cancellation, and log context.
+     * @param restrict - add a cancellation signal to the original caller signal.
+     * @mode waterfall
+     */
+    'tools/batch'(this: Scoped<ToolsService>, input: ToolBatchInput,
+      restrict: (signal: AbortSignal) => void, next: () => Promise<ToolBatchResult>): Promise<ToolBatchResult>
+    /**
+     * Check admission synchronously after around-dispatch middleware. A thrown error prevents the body from running.
+     * @param exec - the tool call with its final fused signal.
+     * @mode emit
+     */
+    'tools/before-body'(this: Scoped<ToolsService>, exec: Readonly<ToolExecution>): undefined
     /**
      * Allow, deny, cancel, or ask before dispatch. `next()` delegates to allow;
      * `cancel` selects the canonical pre-dispatch cancellation result, and missing
@@ -48,9 +63,17 @@ declare module '@deepseek-ai/cordis' {
      */
     'tools/result'(this: Scoped<ToolsService>, exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>): undefined
     /**
-     * A tool was registered or unregistered, or a scoped restriction changed.
-     * Unfiltered registry notification: scoped listeners receive changes from every
-     * scope because a global contribution can affect every agent's next assembly.
+     * A tool was registered or unregistered, a registry inclusion changed, a
+     * scoped restriction changed, or a root registry was selected or unloaded.
+     * Entries an included registry adds or removes later do not emit this
+     * event. When `ctx.tools` emits it for a registration, inclusion,
+     * restriction, or root selection, every listener runs; the listener
+     * failures are rethrown together as an `AggregateError`, which fails that
+     * contribution, undoes it, and emits this event again; a removal is not
+     * undone. Another producer may handle a listener failure differently,
+     * for example by logging it. Unfiltered
+     * registry notification: scoped listeners receive changes from every scope
+     * because a global contribution can affect every agent's next assembly.
      * @mode emit
      */
     'tools/change'(): void

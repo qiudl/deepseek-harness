@@ -14,7 +14,8 @@ import { collaborationJournalDigest as hash } from '../src/collaboration-source-
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 import { freshConsumerGrant as grant } from './collaboration-consumption-fixture.ts'
-import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { observeCollaborationFeedback } from '../src/collaboration-feedback.ts'
 import { observeOriginalCollaborationOperations } from '../src/collaboration-operation-origin.ts'
 const signal = new AbortController().signal
@@ -194,7 +195,11 @@ it('lost storage confirmation poisons the handle; reopening reads the original c
 })
 
 async function operationFixture() {
-  const f = await fixture(), session = Session.create(SessionId(f.binding.source_locator.session_id))
+  const f = await fixture()
+  const memory = new Context()
+  cleanups.push(async () => { await memory.fiber.dispose() })
+  await memory.plugin(MemorySessionDataService)
+  const session = await createUnpublishedSession(memory, { id: SessionId(f.binding.source_locator.session_id) })
   const message = { id: MessageId(f.binding.message_id), role: 'user' as const,
     source: { kind: 'collaboration-result' as const, form: 'relay' as const },
     content: [{ type: 'text' as const, text: 'Synthetic original feedback' }] }

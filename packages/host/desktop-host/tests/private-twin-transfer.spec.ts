@@ -107,6 +107,24 @@ it('preserves the invocation lease and rechecks account ownership for a main Bot
     .rejects.toMatchObject({ code: 'stale' })
 })
 
+it('only reserves a receipt on a negotiated send claim for its original account', async () => {
+  const { transfer, owner, operate } = fixture()
+  const receipt = Buffer.alloc(32, 24).toString('base64url')
+  const reserve = { operation: 'reserve', ticket, receipt } as const
+  const recoveryClaim = { ...claim, receiptRecovery: true } as const
+  await transfer.execute(claim, owner)
+  await expect(transfer.execute(reserve, owner)).rejects.toMatchObject({ code: 'stale' })
+  operate.mockResolvedValueOnce({ request: { ...request, receiptRecovery: true } })
+  await transfer.execute(recoveryClaim, owner)
+  await expect(transfer.execute(reserve, { ...owner, key: 'another-account' })).rejects.toMatchObject({ code: 'stale' })
+  operate.mockResolvedValueOnce({ current: true }).mockResolvedValueOnce({ reserved: true })
+  await expect(transfer.execute(reserve, owner)).resolves.toEqual({ state: 'reserved', ticket })
+  expect(operate).toHaveBeenLastCalledWith(reserve, expect.any(AbortSignal))
+  operate.mockResolvedValueOnce({ unavailable: true })
+  await expect(transfer.execute({ operation: 'main-bot' }, owner))
+    .resolves.toEqual({ state: 'main-bot-unavailable', profile_id: originalProfile })
+})
+
 it('keeps a claimed invocation while reading a project role and rejects a swapped Bot', async () => {
   const { transfer, owner, operate } = fixture()
   const role = { botId: 'bot', isHome: false, lastHomeAssignmentId: null }

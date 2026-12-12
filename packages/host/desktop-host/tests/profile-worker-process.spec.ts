@@ -461,13 +461,14 @@ describe('profile worker child process', () => {
 })
 
 describe('dsh web Profile worker', () => {
-  it('passes only the configured pnpm entrypoint to the Slark worker', async () => {
+  it('passes the configured pnpm entrypoint and SQLite recovery policy to the Slark worker', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-profile-web-'))
     onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
     const executable = fixture(`
       import { writeFileSync } from 'node:fs'
       writeFileSync('worker-env.json', JSON.stringify({ pnpm: process.env.DSH_PROFILE_PNPM_ENTRYPOINT,
-        embedded: process.env.DSH_SLARK_EMBEDDED, path: process.env.PATH }))
+        embedded: process.env.DSH_SLARK_EMBEDDED, sqliteReportOnly: process.env.DSH_SQLITE_REPORT_ONLY,
+        path: process.env.PATH }))
     `)
     const factory = new DshWebProfileWorkerFactory({
       nodeExecutablePath: process.execPath, dshEntrypointPath: executable,
@@ -475,7 +476,7 @@ describe('dsh web Profile worker', () => {
     })
     await expect(factory.create(spec(root))).rejects.toMatchObject({ code: 'unavailable' })
     expect(JSON.parse(readFileSync(join(root, 'worker-env.json'), 'utf8'))).toEqual({
-      pnpm: join(root, 'pnpm.mjs'), embedded: '1',
+      pnpm: join(root, 'pnpm.mjs'), embedded: '1', sqliteReportOnly: '1',
     })
   })
 
@@ -1007,6 +1008,8 @@ describe('dsh web Profile worker', () => {
     await expect(factory.create({ ...spec(root), env: { DSH_PROFILE_REMOTE_UI_TOKEN: 'attacker' } }))
       .rejects.toMatchObject({ code: 'invalid_input' })
     await expect(factory.create({ ...spec(root), env: { DSH_PROFILE_PNPM_ENTRYPOINT: '/tmp/attacker' } }))
+      .rejects.toMatchObject({ code: 'invalid_input' })
+    await expect(factory.create({ ...spec(root), env: { DSH_SQLITE_REPORT_ONLY: '0' } }))
       .rejects.toMatchObject({ code: 'invalid_input' })
   })
 

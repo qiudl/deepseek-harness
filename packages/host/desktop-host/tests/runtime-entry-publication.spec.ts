@@ -55,7 +55,7 @@ async function harness(grantDuration = 60000, actualDriver = false) {
     const ctx = new Context()
     onTestFinished(async () => ctx.fiber.dispose())
     await mountAgentLoopTestDependencies(ctx)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('actual driver continued')]))
     const agent = await ctx.agentLoop.create(SessionId(binding.sessionId), { provider: 'mock', model: 'mock' })
     const factory = new RuntimeEntryFactory({ journal, workerLifetimeId: write.workerLifetimeId, implementationDigest: digest,

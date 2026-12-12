@@ -24,12 +24,13 @@ type Lifetime = Parameters<ExtensionExecutor['execute']>[2]
 interface PluginRemoveInput { action: 'remove'; packageName: string }
 interface PluginToggleInput { action: 'toggle'; packageName: string; enabled: boolean }
 interface PluginInput { packageName: string; spec: string }
-interface PluginUpdateInput extends PluginInput { action: 'update' }
+interface PluginUpdateInput extends PluginInput { action: 'update'; repairLegacySource?: true }
 interface BundledPluginIdentity { readonly entryIds: readonly string[]; readonly dependency: string }
 
 /** Private data participant supplied by the embedding's reviewed migration owner. */
 export interface ProfilePluginUpgradeParticipant {
   readonly recovery: PluginUpgradeDataRecovery
+  readonly legacySourceSpecDigest?: string
   rewritePatch(patch: string): string
   prepare(evidence: PluginPackageRecovery): void
   selectData(): Promise<void>
@@ -41,9 +42,9 @@ export interface ProfilePluginUpgradeParticipant {
 /** A data-bearing package must pass this owner even when its current composition supports toggling. */
 export interface ProfilePluginUpgradeOwner {
   handles(packageName: string): boolean
-  validate(profileId: string, action: 'install' | 'update' | 'remove' | 'toggle', spec?: string): void
+  validate(profileId: string, action: 'install' | 'update' | 'remove' | 'toggle', spec?: string, repairLegacySource?: true): void
   run(profileId: string, spec: string, context: Lifetime,
-    operation: (participant: ProfilePluginUpgradeParticipant) => Promise<{ state: 'succeeded' | 'failed' }>):
+    operation: (participant: ProfilePluginUpgradeParticipant) => Promise<{ state: 'succeeded' | 'failed' }>, repairLegacySource?: true):
   Promise<{ state: 'succeeded' | 'failed' }>
 }
 interface ProfilePluginExecutorOptions {
@@ -54,8 +55,9 @@ interface ProfilePluginExecutorOptions {
   dataUpgrade?: ProfilePluginUpgradeOwner
   togglePlan?(this: void, profileId: string, packageName: string, enabled: boolean, patch: string): PluginTogglePlan
   /** Plan an exact bundled update without changing Profile files. */
-  upgradePlan?(this: void, profileId: string, packageName: string, spec: string, patch: string, originalDependency: string):
-  Promise<{ patch: string; rollback: { spec: string; digest: string } }>
+  upgradePlan?(
+    this: void, profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true,
+  ): Promise<{ patch: string; rollback: { spec: string; digest: string } }>
   acknowledgeToggle?(this: void, profileId: string, plan: PluginTogglePlan, context: Lifetime): Promise<void>
   repair?(this: void, profileRoot: string, packageName: string, context: Lifetime): Promise<void>
   rollbackUpgrade?(this: void, profileRoot: string, upgrade: PluginUpgradeRecovery, context: Lifetime): Promise<string>
@@ -84,9 +86,10 @@ function input(payload: string): PluginInput | PluginToggleInput | PluginUpdateI
     return { action: 'remove', packageName: row.packageName }
   }
   if (row.action === 'update') {
-    if (Object.keys(row).length !== 3) throw Error('invalid_plugin_input')
-    const parsed = input(JSON.stringify({ packageName: row.packageName, spec: row.spec }))
-    return { action: 'update', packageName: parsed.packageName, spec: (parsed as PluginInput).spec }
+    const parsed = input(JSON.stringify({ packageName: row.packageName, spec: row.spec })) as PluginInput
+    const repairLegacySource = row.repairLegacySource === true && parsed.packageName === 'ds-bot' && !!parseBundledPluginSpec(parsed.spec)
+    if (Object.keys(row).length !== (repairLegacySource ? 4 : 3)) throw Error('invalid_plugin_input')
+    return { action: 'update', ...parsed, ...(repairLegacySource ? { repairLegacySource: true } : {}) }
   }
   if (row.action === 'toggle') {
     if (Object.keys(row).length !== 3 || typeof row.packageName !== 'string' || row.packageName.length > 214
@@ -145,7 +148,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     if (kind !== 'plugin') throw Error('upgrade_required')
     const parsed = input(payload); const manifest = this.manifest(profileId)
     if (this.options.dataUpgrade?.handles(parsed.packageName)) {
-      this.options.dataUpgrade.validate(profileId, 'action' in parsed ? parsed.action : 'install', 'spec' in parsed ? parsed.spec : undefined)
+      this.options.dataUpgrade.validate(profileId, 'action' in parsed ? parsed.action : 'install', 'spec' in parsed ? parsed.spec : undefined,
+        'repairLegacySource' in parsed ? parsed.repairLegacySource : undefined)
     }
     if ('action' in parsed) {
       if (!manifest.dependencies || !Object.hasOwn(record(manifest.dependencies), parsed.packageName)) throw Error('plugin_not_managed_dependency')
@@ -200,7 +204,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
         if (this.needsUpgradePlan(profileId, parsed, patch)) {
           const dependency = record(this.manifest(profileId).dependencies)[parsed.packageName]
           if (typeof dependency !== 'string') throw Error('plugin_target_changed')
-          await this.options.upgradePlan(profileId, parsed.packageName, parsed.spec, patch, dependency)
+          await this.options.upgradePlan(profileId, parsed.packageName, parsed.spec, patch, dependency, parsed.repairLegacySource)
         }
       }
       return undefined
@@ -492,7 +496,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     removedIds: string[], upgrade?: PluginUpgradeRecovery): PluginPackageRecovery {
     const manifest = this.manifest(profileId)
     const originalSpec = manifest.dependencies ? record(manifest.dependencies)[requested.packageName] ?? null : null
-    const evidence = { ...requested, originalSpecDigest: createHash('sha256').update(JSON.stringify(originalSpec)).digest('hex'), removedIds,
+    const evidence = { action: requested.action, packageName: requested.packageName, ...(requested.spec ? { spec: requested.spec } : {}),
+      originalSpecDigest: createHash('sha256').update(JSON.stringify(originalSpec)).digest('hex'), removedIds,
       scopeDigest: this.packageScope(profileId, requested.packageName, removedIds, upgrade), stage: 'prepared',
       ...(upgrade ? { upgrade } : {}) }
     if (!validPluginPackageRecovery(evidence)) throw Error('invalid_package_intent')
@@ -510,7 +515,9 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     const manifest = this.manifest(profileId)
     const current = manifest.dependencies ? record(manifest.dependencies)[evidence.packageName] ?? null : null
     const expected = this.expectedDependency(evidence.spec)
-    if (current !== null && createHash('sha256').update(JSON.stringify(current)).digest('hex') !== evidence.originalSpecDigest && current !== expected) throw Error('plugin_target_changed')
+    const restored = evidence.upgrade?.legacySourceSpecDigest ? bundledDependencySpec(evidence.upgrade.rollbackDigest) : undefined
+    if (current !== null && current !== expected && current !== restored
+      && createHash('sha256').update(JSON.stringify(current)).digest('hex') !== evidence.originalSpecDigest) throw Error('plugin_target_changed')
     const profile = manifest.dsh ? record(manifest.dsh).profile : undefined
     const bundles = profile === undefined ? undefined : record(profile).bundles
     if (bundles !== undefined && (!Array.isArray(bundles) || bundles.filter(name => name === evidence.packageName).length > 1)) throw Error('plugin_target_changed')
@@ -745,7 +752,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
       && this.needsUpgradePlan(profileId, parsed, this.read(this.root(profileId), 'profiles/web/cordis.patch.yml') ?? '')) {
       const owner = this.options.dataUpgrade
       return owner?.handles(parsed.packageName)
-        ? owner.run(profileId, parsed.spec, context, participant => this.executeBundledUpgrade(profileId, parsed, context, participant))
+        ? owner.run(profileId, parsed.spec, context,
+          participant => this.executeBundledUpgrade(profileId, parsed, context, participant), parsed.repairLegacySource)
         : this.executeBundledUpgrade(profileId, parsed, context)
     }
     const evidence = this.packageIntent(profileId, { action: 'action' in parsed ? parsed.action : 'install',
@@ -762,7 +770,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     const revision = await this.revision(profileId)
     const dependency = record(this.manifest(profileId).dependencies)[parsed.packageName]
     if (typeof dependency !== 'string') throw Error('plugin_target_changed')
-    const plan = await upgradePlan(profileId, parsed.packageName, parsed.spec, original ?? '', dependency)
+    const plan = await upgradePlan(profileId, parsed.packageName, parsed.spec, original ?? '', dependency, parsed.repairLegacySource)
     context.guard(); context.signal.throwIfAborted()
     if (await this.revision(profileId) !== revision || this.read(root, 'profiles/web/cordis.patch.yml') !== original) throw Error('plugin_state_changed')
     if (!context.operationId || !context.checkpointPluginPackage || this.options.windows) throw Error('upgrade_required')
@@ -771,7 +779,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     const patch = participant ? participant.rewritePatch(plan.patch) : plan.patch
     const upgrade: PluginUpgradeRecovery = { operationId: context.operationId, beforeDigest: this.patchDigest(original),
       afterDigest: this.patchDigest(patch), rollbackSpec: plan.rollback.spec, rollbackDigest: plan.rollback.digest,
-      treeDigest: tree.digest, ...(participant ? { data: participant.recovery } : {}) }
+      treeDigest: tree.digest, ...(participant ? { data: participant.recovery } : {}),
+      ...(participant?.legacySourceSpecDigest ? { legacySourceSpecDigest: participant.legacySourceSpecDigest } : {}) }
     const evidence = this.packageIntent(profileId, parsed, [], upgrade)
     this.backupToggle(profileId, context.operationId, original)
     this.backupToggle(profileId, context.operationId, patch, 'after')

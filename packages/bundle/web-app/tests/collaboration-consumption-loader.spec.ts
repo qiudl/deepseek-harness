@@ -4,9 +4,10 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -104,9 +105,9 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   ctx.provide('attachments', { imageLimits: { maxImageBytes: 1, maxImagesPerMessage: 1, maxMessageImageBytes: 1, maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'] } } as never)
   ctx.provide('fileUploads', { registerAgentResolver: () => () => {} } as never)
   ctx.provide('fs', {} as never)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
   const plugins = { storage: Storage, sessions: SessionStore, persistence: JsonlPersistence, agents: AgentRegistry, llm: LlmRuntime,
-    prompt: SystemPrompt, tools: Tools, executor: NativeToolExecutor, loop: AgentLoop,
+    prompt: SystemPrompt, tools: Tools, executor: NativeToolRegistry, loop: AgentLoop,
     workspace: WorkspaceRegistry, controller: SessionController, web: WebApp,
     domain: { name: 'feedback-domain', inject: ['storage'], apply(c: Context) {
       backend = new JsonStorageBackend(join(directory, 'state')); c.storage.backend.register('json', backend)
@@ -115,7 +116,7 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   await writeFile(join(directory, 'cordis.yml'), JSON.stringify(Object.keys(plugins).map(id => ({ id, name: `feedback:${id}`,
     config: id === 'persistence' ? { root: join(directory, 'sessions'), compression: 'none' }
       : id === 'web' ? { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] }
-        : id === 'controller' ? { nativeOpen: false } : {} }))))
+        : {} }))))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader); ctx.loader.builtins.include = Include
   const internal = ctx.loader.internal
@@ -188,8 +189,14 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   const { namespace_id:_namespace,...wire }=business
   const grant={ ...wire,command_digest:collaborationJournalDigest(business),consumer_attempt_id:randomUUID(),consumer_step_id:randomUUID(),
     issued_at:new Date(Date.now()-1000).toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),dispatch_granted:true }
-  const checkpoint = mode === 'checkpoint_failure' ? vi.spyOn(ctx.sessions,'flush').mockRejectedValueOnce(Error('checkpoint persistence failed'))
-    : mode === 'checkpoint_false' ? vi.spyOn(ctx.sessions,'flush').mockResolvedValueOnce(false) : undefined
+  const flush = ctx.sessions.flush.bind(ctx.sessions)
+  const checkpoint = mode === 'checkpoint_failure' || mode === 'checkpoint_false'
+    ? vi.spyOn(ctx.sessions, 'flush').mockImplementation(async (session) => {
+      if (session !== agent.session || !session.snapshotEvents().some(event => event.type === 'step/start')) return flush(session)
+      checkpoint?.mockRestore()
+      if (mode === 'checkpoint_failure') throw Error('checkpoint persistence failed')
+      return false
+    }) : undefined
   const start = { ...query,action:'consumer_start',grant }
   if (mode === 'cancel') {
     const parent = new AbortController(), entered = Promise.withResolvers<undefined>()
@@ -210,8 +217,8 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
     expect(started.status).toBe(200)
     await started.body?.cancel() // Parent loses the reply after the Profile completes its durable operation.
   }
-  checkpoint?.mockRestore()
   await agent.whenIdle()
+  checkpoint?.mockRestore()
   await actualDsBot?.settled()
   expect(adapter.requests).toHaveLength(mode === 'origin' ? 2 : mode === 'success' || mode === 'cancel' ? 1 : 0)
   for(let n=0;n<20;n++) expect((await post(start)).status).toBe(200)
