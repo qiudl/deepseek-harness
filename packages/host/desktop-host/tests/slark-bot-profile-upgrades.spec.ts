@@ -284,6 +284,26 @@ posixIt('retires a failed legacy source preparation without running the package 
   expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
 })
 
+posixIt('rejects a retained archive identity that differs from the admitted legacy source', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', { location: 'default' })
+  const manifestPath = join(f.web, 'package.json')
+  const legacyManifest = await readFile(manifestPath, 'utf8')
+  const recovery = await import('../src/bundled-plugin-recovery.ts')
+  const verify = recovery.verifyProfileRollbackArchive
+  const mismatch = vi.spyOn(recovery, 'verifyProfileRollbackArchive').mockImplementation(async (...args) => {
+    const checked = await verify(...args)
+    return { ...checked, spec: 'bundled:ds-bot@0.3.8-slark.9' }
+  })
+  onTestFinished(() => { mismatch.mockRestore() })
+  const op = await f.start(true)
+  expect(mismatch).toHaveBeenCalledOnce()
+  expect(f.receipts.read(op)?.state).toBe('failed')
+  expect(f.journal.read(f.id, op).phase).toBe('restored')
+  expect(await f.target.activeGeneration()).toBe(1)
+  expect(await readFile(manifestPath, 'utf8')).toBe(legacyManifest)
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+})
+
 posixIt('commits exact package and separate Bot/session generations while retaining original history and attachments', async () => {
   const f = await fixture(), op = await f.start()
   expect(f.receipts.read(op)?.state).toBe('succeeded')
