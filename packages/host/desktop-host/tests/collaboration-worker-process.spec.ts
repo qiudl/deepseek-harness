@@ -1,6 +1,6 @@
 import { parseHostTaskCoordinationEnvironment, type HostTaskCoordinationEnvironment, parseHostNativeRoomRetirementCommand } from '@deepseek-ai/dsh-host-control-protocol'
 /** REQ-20260930-0004: original Profile worker communication through public handles. */
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import type { HostBotGroupPublicKeyring } from '@deepseek-ai/dsh-host-control-protocol'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -12,7 +12,8 @@ import { parseHostCollaborationDeliveryCapsule, parseHostCollaborationSourceTarg
   parseHostRemoteSessionJson,
   parseHostCollaborationReferenceContentTarget, parseHostCollaborationReferenceContentChunk } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostRootSubmissionTarget, parseHostRootJournalCommand, parseHostRootJournalMetadata, parseHostRootPlanningAttemptDescriptor } from '@deepseek-ai/dsh-host-control-protocol'
-import { parseHostBoundBotRoomsQuery } from '@deepseek-ai/dsh-host-control-protocol'
+import { encodeHostMirrorMembershipAssertion, parseHostBoundBotRoomsQuery,
+  parseHostMirrorMembershipAssertion, parseHostNativeRoomCommand } from '@deepseek-ai/dsh-host-control-protocol'
 import { DshWebProfileWorkerFactory } from '../src/dsh-web-profile-worker.ts'
 import type { ProfileWorkerHandle } from '../src/types.ts'
 
@@ -110,11 +111,21 @@ async function harness(selectionRedirect?: string, archiveStagePhase = 'staged',
       '/internal/desktop-collaboration-delivery': 'DSH_PROFILE_DELIVERY_TOKEN',
     }
     const cookieName = 'dsh-auth-' + 'a'.repeat(43), cookieValue = 'v1.' + 'b'.repeat(8) + '.' + 'c'.repeat(43)
+    const preparedMirrorNonces = new Set(), pendingMirrorNonces = []
+    let mirrorRoster
     const server = createServer(async (request, response) => {
       const url = new URL(request.url, 'http://127.0.0.1')
       if (url.pathname === '/__fixture/exit' && request.headers.cookie === cookieName + '=' + cookieValue) {
         response.writeHead(200).end()
         server.closeAllConnections(); server.close(() => process.exit(0)); return
+      }
+      if (url.pathname === '/__fixture/settle-mirror' && request.headers.cookie === cookieName + '=' + cookieValue) {
+        const nonce = pendingMirrorNonces.shift()
+        if (!nonce || !process.send) { response.writeHead(409).end(); return }
+        process.send({ type: 'dsh-native-room-settled', nonce }, error => {
+          response.writeHead(error ? 500 : 204).end()
+        })
+        return
       }
       if (tokens[url.pathname]) {
         if (request.headers.authorization !== 'Bearer ' + process.env[tokens[url.pathname]]) {
@@ -123,8 +134,25 @@ async function harness(selectionRedirect?: string, archiveStagePhase = 'staged',
         if (selectionRedirect && url.pathname === '/internal/desktop-workspace-model-selection') {
           response.writeHead(307, { location: selectionRedirect }).end(); return
         }
+        const nativeOperation = url.pathname === '/internal/desktop-native-room-operations'
+        const preparation = request.headers['x-dsh-native-prepare']
+        if (nativeOperation && typeof preparation === 'string') {
+          preparedMirrorNonces.add(preparation)
+          response.writeHead(204, { 'x-dsh-native-prepared': preparation }).end(); return
+        }
+        if (nativeOperation && request.headers['x-dsh-native-settlement']) {
+          response.writeHead(409).end(); return
+        }
         const chunks = []; for await (const chunk of request) chunks.push(chunk)
         const input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (nativeOperation && input.operation === 'mirror-membership-submit') {
+          const nonce = request.headers['x-dsh-native-drain']
+          if (!preparedMirrorNonces.delete(nonce)) { response.writeHead(409).end(); return }
+          pendingMirrorNonces.push(nonce)
+          mirrorRoster = input.assertion.roster
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state: 'verified' }))
+          return
+        }
         if (url.pathname.endsWith('native-room-retirement')) writeFileSync(${JSON.stringify(join(root, 'retirement-request.json'))}, JSON.stringify(input))
         const value = url.pathname.endsWith('reference-capture') ? { untrusted_selection: input,
             independent_reference_capability: process.env.DSH_PROFILE_REFERENCE_TOKEN !== process.env.DSH_PROFILE_SOURCE_TOKEN }
@@ -148,6 +176,7 @@ async function harness(selectionRedirect?: string, archiveStagePhase = 'staged',
             ? { state: 'ok', room_id: input.room_id, next_seq: input.after_seq,
               last_seq: input.after_seq, messages: [] }
             : input.operation === 'leave' ? { state: 'left', left_room_seq: 3 }
+            : input.operation === 'mirror-membership' ? mirrorRoster
             : { state: 'history_gap' }
           : url.pathname.endsWith('bot-group') ? ${JSON.stringify(botGroupReply)}
           : url.pathname.endsWith('model-selection') ? { ...input, provider: 'deepseek', model: 'chat' }
@@ -279,6 +308,44 @@ it('uses the private Profile token for native room Source and exact operation re
   h.worker.abort()
   await expect(h.prepareNativeRoom(nativeRoom.room_id, signal)).rejects.toMatchObject({ code: 'unavailable' })
   await expect(h.operateNativeRoom(command, signal)).rejects.toMatchObject({ code: 'unavailable' })
+})
+
+it('releases an uncertain mirror submission slot when the original worker settles over IPC', async () => {
+  const h = await harness(), signal = new AbortController().signal
+  const id = randomUUID(), issuedAt = Date.now(), keys = generateKeyPairSync('ed25519')
+  const publicKey = keys.publicKey.export({ format: 'jwk' }).x
+  if (!publicKey) throw Error('missing fixture public key')
+  const command = { operation: 'mirror-membership' as const, room_id: nativeRoom.room_id, binding_id: id,
+    review_revision: '1', challenge_id: randomUUID(), slark_audience: 'https://slark.example.test',
+    expires_at: issuedAt + 30_000 }
+  const members = ['bot:fixture', 'user:' + id]
+  const roster = { state: 'mirror_membership' as const, room_id: command.room_id, binding_id: id,
+    workspace_id: id, members, members_digest: createHash('sha256').update(JSON.stringify(members)).digest('hex') }
+  const proof = parseHostMirrorMembershipAssertion({ schema_version: 1, purpose: 'channel_mirror_membership', target: command, roster,
+    authority_environment_id: id, account_binding_handle: 'fixture-binding', authority_binding_version: 1,
+    account_issuer: 'https://accounts.example.test', account_subject: id, installation_id: id,
+    installation_public_key: publicKey, host_instance_id: id, process_nonce: 'A'.repeat(43),
+    issued_at: issuedAt, signature: 'A'.repeat(86) })
+  const submission = parseHostNativeRoomCommand({ operation: 'mirror-membership-submit', actor_id: id,
+    computer_id: id, assertion: { ...proof,
+      signature: sign(null, encodeHostMirrorMembershipAssertion(proof), keys.privateKey).toString('base64url') } })
+  for (let index = 0; index < 8; index++) {
+    await expect(h.operateNativeRoom(submission, signal)).rejects.toMatchObject({ code: 'upgrade_required' })
+  }
+  const read = () => h.operateNativeRoom(command, signal)
+  await expect(read()).rejects.toMatchObject({ code: 'busy' })
+  const { bootstrapCookie, viewOrigin } = h.worker
+  if (!bootstrapCookie || !viewOrigin) throw Error('missing fixture worker bootstrap')
+  const response = await fetch(new URL('/__fixture/settle-mirror', viewOrigin), {
+    method: 'POST', headers: { cookie: `${bootstrapCookie.name}=${bootstrapCookie.value}` },
+  })
+  expect(response.status).toBe(204)
+  await expect.poll(async () => {
+    try { return await read() }
+    catch (error) { expect(error).toMatchObject({ code: 'busy' }); return undefined }
+  }).toEqual(roster)
+  await expect(h.operateNativeRoom(submission, signal)).rejects.toMatchObject({ code: 'upgrade_required' })
+  await expect(read()).rejects.toMatchObject({ code: 'busy' })
 })
 
 it('uses the private Bot group token, validates the receipt and fences a stopped worker', async () => {
