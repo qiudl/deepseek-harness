@@ -76,6 +76,14 @@ describe('profile worker child process', () => {
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
             operation: 'slark-read', ticket: ${JSON.stringify(ticket)}, botId: 'bot', sessionId: 'part',
             sourceMessageId: 'user', callId: 'call', rootCallId: 'call', name: 'channels.list', arguments: { project_id: 'project' } } }))
+        if (value.operation === 'claim' && req.headers['x-dsh-receipt-recovery'] === '1')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
+            operation: 'read', ticket: ${JSON.stringify(ticket)}, receipt: ${JSON.stringify(ticket)}, botId: 'bot',
+            sessionId: 'part', sourceMessageId: 'user', callId: 'call', rootCallId: 'call', receiptRecovery: true } }))
+        if (value.operation === 'main-bot') return res.writeHead(409).end()
+        if (value.operation === 'finish' && value.result.state === 'unavailable')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            completed: value.result.code === 'parent_rejected' && value.result.reason === 'main_bot_attestation_unavailable' }))
         if (value.operation === 'execution-session-prepare')
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
             sessionId: value.receipt, presetId: 'private-workbench-turn' }))
@@ -139,10 +147,16 @@ describe('profile worker child process', () => {
     await expect(call({ operation: 'claim', slarkRead: true }, signal)).resolves.toMatchObject({
       request: { operation: 'slark-read', ticket, name: 'channels.list', arguments: { project_id: 'project' } },
     })
+    await expect(call({ operation: 'claim', receiptRecovery: true }, signal)).resolves.toMatchObject({
+      request: { operation: 'read', ticket, receipt: ticket, receiptRecovery: true },
+    })
+    await expect(call({ operation: 'main-bot' }, signal)).resolves.toEqual({ unavailable: true })
     await expect(call({ operation: 'check', ticket }, signal)).resolves.toEqual({ current: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: '"'.repeat(131072) } }, signal))
       .resolves.toEqual({ completed: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: 'x'.repeat(131073) } }, signal)).rejects.toThrow()
+    await expect(call({ operation: 'finish', ticket, result: { state: 'unavailable',
+      code: 'parent_rejected', reason: 'main_bot_attestation_unavailable' } }, signal)).resolves.toEqual({ completed: true })
     const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
     await expect(call({ operation: 'execution-session-prepare', receipt }, signal))
       .resolves.toEqual({ sessionId: receipt, presetId: 'private-workbench-turn' })
