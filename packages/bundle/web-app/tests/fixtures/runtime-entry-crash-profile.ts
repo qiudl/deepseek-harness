@@ -40,9 +40,9 @@ export async function openCrashProfile(root: string) {
   ctx.storage.mount('domain', facility); ctx.provide('storageDomain', facility)
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(Jsonl, { root: join(root, 'sessions'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(WorkspaceRegistry)
-  new PointQuery(ctx)
+  await ctx.plugin(PointQuery)
   new RemoteAccessService(ctx)
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) } as never)
   ctx.provide('typert', { lookups: { configure: () => () => {} }, contexts: { configureHost: () => () => {} },

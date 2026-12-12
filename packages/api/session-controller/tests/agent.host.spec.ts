@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { AgentModel, foldModelSelection, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, MemorySessionDataService, restoreCheckpoint } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
@@ -256,12 +256,20 @@ describe('ApiSession model selection', () => {
   })
 
   it('refolds version 2 cached model selection from the durable events', async () => {
-    const { ctx } = await harness()
-    const logged = await agent(ctx, header('old-model-cache'))
-    logged.session.append('model/selection', { provider: 'actual', model: 'model' })
-    const { checkpoint } = ctx.sessionProjections.restore({
+    const ctx = new Context()
+    roots.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const meta = header('old-model-cache')
+    const session = await createLiveSession(ctx, { id: meta.id, meta })
+    session.append('model/selection', { provider: 'actual', model: 'model' })
+    const { checkpoint } = restoreCheckpoint(ctx, {
       modelSelection: { ver: 2, seq: SessionSeq(0), val: { lastUsed: null, pending: { provider: 'stale', model: 'model' } } },
-    }, logged.session.snapshotEvents(), SessionLogOffset(0), logged.session.header, SessionLogOffset(0))
+    }, {
+      header: session.header, events: session.snapshotEvents(), inheritedEventCount: session.inheritedEventCount, eventState: 'shared-frozen',
+    })
     expect(checkpoint.modelSelection).toMatchObject({ ver: 3, val: { pending: { provider: 'actual', model: 'model' } } })
   })
 

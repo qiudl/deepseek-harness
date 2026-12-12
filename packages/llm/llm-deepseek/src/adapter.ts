@@ -78,7 +78,9 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
       ?? new LlmError(`llm-deepseek: no credential for provider route "${provider}"`, 'MISSING_CREDENTIAL')
   }
 
-  private async * generate(options: GenerateOptions<string>, connection: C, capturedAuth?: DeepSeekRequestAuth): AsyncGenerator<StreamChunk> {
+  private async * generate(
+    options: GenerateOptions<string>, connection: C, capturedAuth?: DeepSeekRequestAuth,
+  ): AsyncGenerator<StreamChunk> {
     const consumer = new AbortController()
     const signal = options.signal === undefined ? consumer.signal : AbortSignal.any([consumer.signal, options.signal])
     using watchdog = idleWatchdog(signal, connection.streamIdleTimeoutMs, 'MESSAGES_IDLE')
@@ -117,7 +119,7 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
     const live = auth.revoked === undefined ? signal : AbortSignal.any([signal, auth.revoked])
     try {
       const files = new RequestFiles(this.files, {
-        baseURL: connection.baseURL, headers: auth.headers,
+        baseURL: connection.baseURL, headers: auth.headers, credentialHeaders: auth.credentialHeaders,
       },
       connection.filePolicy, live, activity)
       let inline = false
