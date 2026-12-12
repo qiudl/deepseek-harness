@@ -891,12 +891,20 @@ export class DshWebProfileWorkerFactory {
     if (stopped()) throw new HostAuthorityError('stale')
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
     const negotiatedRead = command.operation === 'claim' && command.slarkRead === true
+    const receiptRecovery = command.operation === 'claim' && command.receiptRecovery === true
     // Old workers accept the original claim body and ignore the parent-only capability header.
     const response = await fetch(origin + PRIVATE_TWIN_WORKER_PATH, {
       method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
-      headers: negotiatedRead ? { ...headers, 'x-dsh-slark-read': '1' } : headers,
-      body: JSON.stringify(negotiatedRead ? { operation: 'claim' } : command), signal: active,
+      headers: { ...headers, ...(negotiatedRead ? { 'x-dsh-slark-read': '1' } : {}),
+        ...(receiptRecovery ? { 'x-dsh-receipt-recovery': '1' } : {}) },
+      body: JSON.stringify(command.operation === 'claim' ? { operation: 'claim' } : command), signal: active,
     })
+    if (command.operation === 'main-bot' && (response.status === 409 || response.status === 501)) {
+      void response.body?.cancel().catch(() => undefined)
+      active.throwIfAborted()
+      if (stopped()) throw new HostAuthorityError('stale')
+      return { unavailable: true }
+    }
     return this.readPrivateResponse(response, active, signal, stopped,
       command.operation === 'execution-session-snapshot' ? PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES + 32
         : command.operation === 'claim' || command.operation === 'execution-claim' ? PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES : 1024,
