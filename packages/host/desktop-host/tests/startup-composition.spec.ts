@@ -1,12 +1,12 @@
-import { parseHostBotSessionTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { parseHostBotSessionTarget, parseHostCollaborationAnalysisCommand } from '@deepseek-ai/dsh-host-control-protocol'
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { parseHostCollaborationSourceTarget, parseHostGroupInputFenceChallenge } from '@deepseek-ai/dsh-host-control-protocol'
 import { FileOwnerJsonlMigrationGenerationTarget } from '@deepseek-ai/dsh-session-persistence-jsonl/src/migration-import.ts'
-import { UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
+import { UnixHostClient, UnixHostServer, type UnixHostServerOptions } from '../src/unix-transport.ts'
 import { expectSlarkStartupAdmission } from './slark-startup-admission.ts'
 import type { Config } from '../src/startup.ts'
 import type { ProfileWorkerHandle, ProfileWorkerSpec } from '../src/types.ts'
@@ -222,6 +222,131 @@ it.skipIf(process.platform === 'win32')('wires Slark federation verification thr
     key: accountPrivateKey, kid: 'fixture', issuer: 'https://accounts.dsh.colorbuyai.com',
     subject: randomUUID(), deviceId: config.installationId, now: NOW,
   })
+})
+
+it.skipIf(process.platform === 'win32')('wires the native Worker and private memory stores only through the pinned Host startup', async () => {
+  const { config, root, accountPrivateKey } = fixture()
+  const cleanup: { close?: () => Promise<void> } = {}
+  onTestFinished(async () => {
+    try { await cleanup.close?.() } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+  const canonicalRoot = realpathSync(root)
+  const entrypoint = join(canonicalRoot, 'project-operation-native-entry.js')
+  const journal = join(canonicalRoot, 'project-operation-journal.js')
+  const entrypointBytes = 'export const nativeEntryFixture = true\n'
+  const journalBytes = 'export const journalFixture = true\n'
+  const digest = (content: string) => createHash('sha256').update(content).digest('hex')
+  writeFileSync(entrypoint, 'unexpected entrypoint', { mode: 0o600 })
+  writeFileSync(journal, journalBytes, { mode: 0o600 })
+  const keyring = generateKeyPairSync('ed25519')
+  const native = Object.assign({}, config, {
+    runtimeEntryOriginsJson: JSON.stringify({ schemaVersion: 1,
+      implementationDigest: digest(entrypointBytes), compositionDigest: digest(journalBytes),
+      artifactPins: [{ path: entrypoint, sha256: digest(entrypointBytes) }, { path: journal, sha256: digest(journalBytes) }] }),
+    botGroupPublicKeyringsJson: JSON.stringify([{ version: 1, environmentId: randomUUID(),
+      issuer: 'https://slark.example.test', keys: [{ kid: 'dsh-assertion-native-entry-fixture',
+        publicKeyPem: keyring.publicKey.export({ format: 'pem', type: 'spki' }).toString(),
+        validFrom: NOW - 10_000, validUntil: NOW + 120_000 }] }]),
+  })
+  const uid = process.getuid!()
+  const workerId = randomUUID()
+  const collaborationAnalysis = vi.fn<NonNullable<ProfileWorkerHandle['collaborationAnalysis']>>(async () => ({ entryId: null }))
+  let serverOptions: UnixHostServerOptions | undefined
+  const { startDesktopHostApplication } = await import('../src/startup.ts')
+  const start = (options: Config) => startDesktopHostApplication(options, { now: () => NOW }, {
+    platform: 'darwin',
+    attestPeer: async () => ({ uid, executableSignatureDigest: '2'.repeat(64) }),
+    profileWorkerFactory: async () => ({ workerId, viewOrigin: 'http://127.0.0.1:43123', generation: 1,
+      bootstrapCookie: { name: 'fixture', value: 'private' }, collaborationAnalysis,
+      closeNotifications() {}, abort() {}, done: Promise.resolve() }),
+    createServer: (options) => { serverOptions = options; return new UnixHostServer({ ...options, now: () => NOW }) },
+  })
+  const socketPath = join(root, 'host.sock')
+  await expect(start(native)).rejects.toThrow('runtime_entry_publication_unavailable')
+  expect(existsSync(socketPath)).toBe(false)
+  expect(existsSync(join(root, 'host.lock'))).toBe(false)
+
+  writeFileSync(entrypoint, entrypointBytes)
+  const application = await start(native)
+  cleanup.close = () => application.close()
+  const client = await UnixHostClient.connect({ socketPath, expectedUid: uid, now: () => NOW,
+    attestPeer: async () => ({ uid, executableSignatureDigest: config.executableSignatureDigest }),
+    trustedInstallationId: config.installationId, trustedInstallationPublicKey: config.installationPublicKey,
+    trustedExecutableSignatureDigest: config.executableSignatureDigest })
+  const stores = [
+    'project-operation-memory-sqlite-v1',
+    'project-operation-memory-recipient-sqlite-v1',
+    'project-operation-memory-native-source-sqlite-v1',
+  ]
+  const writerLocks: string[] = []
+  try {
+    expect(client.inspection.capabilities).toContain('profile.runtime_entry')
+    const services = serverOptions
+    if (!services?.taskCoordinationReceiver || !services.runtimeEntryProfileRoot
+      || !services.createProjectOperationMemoryMetadata || !services.createProjectOperationMemorySourceExports
+      || !services.createProjectOperationMemoryRecipientImports || !services.createProjectOperationMemoryNativeSource
+      || !services.createTwinBindingReceiptStore) throw Error('missing assembled Host owners')
+
+    const account = { authorityEnvironmentId: randomUUID(), accountBindingHandle: 'binding:startup-native',
+      authorityBindingVersion: 1, issuer: 'https://accounts.dsh.colorbuyai.com', subject: randomUUID() }
+    const { profileId } = await client.ensureAccountProfile({ ...account,
+      accountAccessToken: accountToken(accountPrivateKey, account.subject),
+      keyHandle: 'keychain:startup-native', unlockMaterial: Buffer.alloc(32, 10).toString('base64url') })
+    const profileRoot = join(root, 'profiles', profileId)
+    const missingProfile = randomUUID()
+    const { runtimeEntryProfileRoot } = services
+    expect(() => runtimeEntryProfileRoot(missingProfile)).toThrow(expect.objectContaining({ code: 'stale' }))
+    await expect(services.createProjectOperationMemoryMetadata(missingProfile)).rejects.toMatchObject({ code: 'stale' })
+    expect(existsSync(join(root, 'profiles', missingProfile))).toBe(false)
+
+    const coordination = services.taskCoordinationReceiver(profileId)
+    expect(coordination.workerId).toBe(workerId)
+    expect(() => { coordination.assertCurrent() }).not.toThrow()
+    const operation = {
+      purpose: 'runtime_entry_observe', target: {
+        namespace_id: 'n2_' + 'a'.repeat(64), command_id: randomUUID(), workspace_id: randomUUID(),
+        session_id: 'original', source_message_id: 'message', source_revision: '1',
+      },
+      selection: { plan_id: 'plan', expected_plan_revision: '1', candidate_digest: 'a'.repeat(64),
+        task_id: 'task', task_revision: '1', task_digest: 'b'.repeat(64), expected_scope_version: '0' },
+      delivery_id: randomUUID(),
+    }
+    const command = parseHostCollaborationAnalysisCommand({ action: 'root_operation_origin', operation })
+    await expect(client.collaborationAnalysis({ ...account, command })).resolves.toEqual({
+      kind: 'root_operation_origin', record: { purpose: operation.purpose, observation: null },
+    })
+    expect(collaborationAnalysis).toHaveBeenCalledOnce()
+    const [workerCommand, workerSignal] = collaborationAnalysis.mock.calls[0]!
+    expect(workerCommand).toMatchObject({
+      action: 'runtime_entry_locate', operation, actualWorkerId: workerId,
+      actualAccount: { hostProfileId: profileId, accountSubject: account.subject },
+    })
+    expect(workerSignal).toBeInstanceOf(AbortSignal)
+    expect(existsSync(join(profileRoot, 'runtime-entry.sqlite'))).toBe(false)
+
+    const confirmations = services.createTwinBindingReceiptStore(profileId)
+    await Promise.all([
+      services.createProjectOperationMemoryMetadata(profileId),
+      services.createProjectOperationMemorySourceExports(profileId),
+      services.createProjectOperationMemoryRecipientImports(profileId, confirmations),
+      services.createProjectOperationMemoryNativeSource(profileId),
+    ])
+    for (const store of stores) {
+      const directory = join(profileRoot, store)
+      expect(lstatSync(directory).mode & 0o777).toBe(0o700)
+      expect(lstatSync(join(directory, 'memory.v1.sqlite')).mode & 0o777).toBe(0o600)
+      const lock = join(directory, 'writer', 'host.lock')
+      expect(existsSync(lock)).toBe(true)
+      writerLocks.push(lock)
+    }
+    await application.workers.dispose(profileId)
+    expect(() => { coordination.assertCurrent() }).toThrow(expect.objectContaining({ code: 'stale' }))
+    await expect(client.collaborationAnalysis({ ...account, command })).rejects.toMatchObject({ code: 'unavailable' })
+    expect(collaborationAnalysis).toHaveBeenCalledOnce()
+  } finally { client.close() }
+  await application.close()
+  expect(existsSync(socketPath)).toBe(false)
+  expect(writerLocks.filter(existsSync)).toEqual([])
 })
 
 it.skipIf(process.platform === 'win32')('wires profile, extension, and migration owners into one disposable application', async () => {
