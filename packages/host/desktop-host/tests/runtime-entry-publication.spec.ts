@@ -1,5 +1,5 @@
 /** Real SQLite writer and DSBot mixed allocator; the generated Cloud key is a component fixture, never a production claim. */
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   rmSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs'
@@ -403,6 +403,24 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
 })
 
 describe.skipIf(!dsbotRoot)('unary original candidate reconciliation (controlled Cloud signer)', () => {
+  it('declines a missing entry, retained pair, or original authorization before signing', async () => {
+    const h = await harness(), signing = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, sign: signing })
+    const unknownEntry = randomUUID()
+    const original = h.journal.read(h.candidate.entryId)
+    await expect(main.observe(unknownEntry, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.observeCandidate(unknownEntry, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.observePublished(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.bind({ ...h.request, sourceRevision: '2' }, h.signal)).rejects.toThrow('unavailable')
+    const missingMetadata = new AccountRuntimeEntryOrigin({
+      ...h.options, sign: signing, readOriginalMetadata: async () => undefined,
+    })
+    await expect(missingMetadata.observeCandidate(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
+    expect(signing).not.toHaveBeenCalled()
+    expect(h.cloudCalls()).toBe(0)
+    expect(h.journal.read(h.candidate.entryId)).toEqual(original)
+  })
+
   it('observes the real candidate, accepts only its stored signed pair, and leaves publication to the actual consumer', async () => {
     const h = await harness(), main = new AccountRuntimeEntryOrigin(h.options)
     const original = h.journal.read(h.candidate.entryId)
@@ -418,6 +436,8 @@ describe.skipIf(!dsbotRoot)('unary original candidate reconciliation (controlled
     await expect(main.observe(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
     h.sourceJournal.publishRuntimeEntry({ entryId: h.candidate.entryId, publication })
     await expect(main.observe(h.candidate.entryId, h.signal)).resolves.toMatchObject({ receipt: original?.receipt })
+    if (!pair || typeof pair !== 'object') throw Error('missing signed fixture pair')
+    await expect(main.bindPair(h.candidate.entryId, { ...pair, unexpected: true }, h.signal)).rejects.toThrow('unavailable')
     await expect(main.bindPair(h.candidate.entryId, { observation, attribution: {} }, h.signal)).rejects.toThrow()
     h.revoke()
     await expect(main.bindPair(h.candidate.entryId, pair, h.signal)).rejects.toThrow('replaced')
