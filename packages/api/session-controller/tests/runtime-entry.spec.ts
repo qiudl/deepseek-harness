@@ -315,9 +315,10 @@ describe('actual original-feedback runtime writer', () => {
   it('preserves the existing queue reservation when the real driver declines a second opaque entry', async () => {
     const h = await harness()
     const inbox = h.agent.inbox as ReactLoopInbox
+    const enter = vi.fn()
     const reserved: OriginalInvocationEntryOccurrence = {
       occurrenceId: brandString<OriginalInvocationEntryOccurrence['occurrenceId']>('already-reserved'),
-      enter: vi.fn(),
+      enter,
       materialize: h.materialize,
     }
     const generation = inbox.reserveOpaque(reserved)
@@ -327,7 +328,7 @@ describe('actual original-feedback runtime writer', () => {
       if (preparation.kind !== 'prepared') throw new Error('missing preparation')
       await expect(preparation.start(h.materialize)).resolves.toEqual({ kind: 'gap', reason: 'fence_lost' })
       expect(inbox.isOpaqueHead(reserved, generation)).toBe(true)
-      expect(reserved.enter).not.toHaveBeenCalled()
+      expect(enter).not.toHaveBeenCalled()
       expect(h.agent.status).toBe('idle')
       expect(h.journal.count()).toBe(0)
       expect(h.counts().materializeCount).toBe(0)
