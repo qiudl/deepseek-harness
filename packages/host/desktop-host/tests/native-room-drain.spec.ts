@@ -376,7 +376,9 @@ it('joins an abandoned preparation when its original Worker exits before the dea
   try {
     // The slot release and the deadline timer both observe the original Worker's exit.
     await vi.waitFor(() => { expect(getEventListeners(exited.signal, 'abort')).toHaveLength(2) })
-    expect(requests).toEqual([{ prepare: expect.any(String), submit: undefined }])
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.prepare).toBeTypeOf('string')
+    expect(requests[0]?.submit).toBeUndefined()
     expect(subscriptions.size).toBe(1)
     exited.abort()
     expect(await attempt).toMatchObject({ code: 'busy' })
