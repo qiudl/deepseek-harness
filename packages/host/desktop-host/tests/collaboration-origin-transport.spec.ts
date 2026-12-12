@@ -1,6 +1,7 @@
 import { createHash, randomUUID, sign, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { RuntimeEntryJournal } from '@deepseek-ai/dsh-api-session-controller/host/runtime-entry-journal'
 import {
   decodeHostControlFrame, encodeHostControlFrame, encodeHostOperationOriginAttribution,
   encodeHostOperationOriginObservation, parseHostBotGroupPublicKeyring, parseHostCollaborationAnalysisCommand,
@@ -18,6 +19,7 @@ const golden = JSON.parse(readFileSync(new URL(
 async function openOriginHost(
   reply: () => HostRemoteSessionJson | Promise<HostRemoteSessionJson>,
   support = { native: true, legacy: true },
+  locate?: (payload: HostRemoteSessionJson, signal: AbortSignal) => Promise<HostRemoteSessionJson>,
 ) {
   const f = await taskFixture()
   const { installationId, publicKey, hostInstanceId, processNonce } = f.peer
@@ -31,7 +33,10 @@ async function openOriginHost(
   })
   const keyring = parseHostBotGroupPublicKeyring(f.environment.keyring)
   const collaborationAnalysis = vi.fn(async (_profile: string, _payload: HostRemoteSessionJson) => reply())
-  const runtimeEntryReceiver = vi.fn(() => f.options.receiver())
+  const runtimeEntryReceiver = vi.fn(() => {
+    const receiver = f.options.receiver()
+    return locate ? { ...receiver, execute: locate } : receiver
+  })
   const authority = new HostControlAuthority({
     host: f.host, identity: {
       installationId, installationPublicKey: publicKey, installationPrivateKey: f.installation.privateKey,
@@ -100,6 +105,66 @@ it('rejects native and legacy origin requests at the Host when negotiated suppor
   expect(h.dispatch.mock.calls.map(([frame]) => frame.method)).toEqual(Array(3).fill('profile.collaboration_analysis'))
   expect(h.collaborationAnalysis).not.toHaveBeenCalled()
   expect(h.runtimeEntryReceiver).not.toHaveBeenCalled()
+})
+
+it('requires a durable entry for a native locator result and preserves a valid empty observation', async () => {
+  let result: HostRemoteSessionJson = { entryId: null }
+  const locate = vi.fn(async (_payload: HostRemoteSessionJson) => result)
+  const h = await openOriginHost(() => null, undefined, locate)
+  const journalPath = join(h.f.directory, 'runtime-entry.sqlite')
+  new RuntimeEntryJournal(journalPath).close()
+  const before = readFileSync(journalPath)
+  const observe = parseHostCollaborationAnalysisCommand({
+    action: 'root_operation_origin', operation: { ...h.query, purpose: 'runtime_entry_observe' },
+  })
+  await expect(h.send(observe)).resolves.toEqual({
+    kind: 'root_operation_origin', record: { purpose: 'runtime_entry_observe', observation: null },
+  })
+  for (const rejected of [null, [], { entryId: null, extra: true }, { entryId: 1 }, { entryId: randomUUID() }]) {
+    result = rejected
+    await expect(h.send(observe)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(h.dispatch.mock.results.at(-1)?.value).resolves.toMatchObject({
+      type: 'error', error: { code: 'unavailable' },
+    })
+  }
+  expect(locate).toHaveBeenCalledTimes(6)
+  for (const [payload] of locate.mock.calls) {
+    expect(payload).toMatchObject({ action: 'runtime_entry_locate', actualAccount: { hostProfileId: h.f.profile.profileId } })
+  }
+  expect(h.collaborationAnalysis).not.toHaveBeenCalled()
+  expect(readFileSync(journalPath)).toEqual(before)
+})
+
+it('withholds an empty native observation when the Account is revoked during location', async () => {
+  const started = Promise.withResolvers<AbortSignal>()
+  const result = Promise.withResolvers<HostRemoteSessionJson>()
+  const locate = vi.fn(async (_payload: HostRemoteSessionJson, signal: AbortSignal) => {
+    started.resolve(signal)
+    return result.promise
+  })
+  const h = await openOriginHost(() => null, undefined, locate)
+  const observe = parseHostCollaborationAnalysisCommand({
+    action: 'root_operation_origin', operation: { ...h.query, purpose: 'runtime_entry_observe' },
+  })
+
+  const pending = h.send(observe)
+  const settled = pending.then(() => undefined, () => undefined)
+  try {
+    const locatorSignal = await Promise.race([started.promise, pending.then(() => {
+      throw Error('Observation finished before the locator started')
+    })])
+    expect(locatorSignal.aborted).toBe(false)
+    h.f.host.revokeOwner(h.f.ownerId)
+    expect(locatorSignal.aborted).toBe(true)
+    result.resolve({ entryId: null })
+    await expect(pending).rejects.toMatchObject({ code: 'unauthorized' })
+  } finally {
+    result.resolve({ entryId: null })
+    await settled
+  }
+  await expect(h.send(observe)).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(locate).toHaveBeenCalledOnce()
+  expect(h.collaborationAnalysis).not.toHaveBeenCalled()
 })
 
 it('signs only matching, current legacy observations and checks the Worker publication result', async () => {
