@@ -1,6 +1,6 @@
 /** REQ-20261013-0021 / 24205. Host facts, never the Server's project-install projection. */
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
@@ -456,8 +456,7 @@ it('refuses a changed parent directory and a coherent manifest without SKILL.md'
   files[0]!.path = 'OTHER.md'
   const manifestSha256 = sha(JSON.stringify(['slark-skillhub-manifest-v1',
     files.map(file => [file.path, file.mode, file.size, file.sha256])]))
-  writeFileSync(join(base, 'files', 'OTHER.md'), markdown)
-  unlinkSync(join(base, 'files', 'SKILL.md'))
+  renameSync(join(base, 'files', 'SKILL.md'), join(base, 'files', 'OTHER.md'))
   writeFileSync(manifestPath, JSON.stringify(files))
   writeFileSync(join(base, 'plan.json'), JSON.stringify({ ...plan, manifestSha256 }))
   writeFileSync(join(root, 'skillhub-current', `${packageId}.json`),
