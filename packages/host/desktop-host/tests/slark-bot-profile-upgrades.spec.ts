@@ -297,6 +297,19 @@ posixIt('restores verified legacy code and source data before activation', async
   expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
 })
 
+posixIt('retires a failed legacy source preparation without running the package executor', async () => {
+  const f = await fixture('preparation', '0.3.8-slark.0', 'account', true)
+  const manifestPath = join(f.web, 'package.json')
+  const legacyManifest = await readFile(manifestPath, 'utf8')
+  const op = await f.start(true)
+  expect(f.receipts.read(op)?.state).toBe('failed')
+  expect(f.journal.read(f.id, op).phase).toBe('restored')
+  expect(await f.target.activeGeneration()).toBe(1)
+  expect(await readFile(manifestPath, 'utf8')).toBe(legacyManifest)
+  expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+})
+
 posixIt('commits exact package and separate Bot/session generations while retaining original history and attachments', async () => {
   const f = await fixture(), op = await f.start()
   expect(f.receipts.read(op)?.state).toBe('succeeded')
