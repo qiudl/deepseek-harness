@@ -480,12 +480,18 @@ describe('Desktop remote Session bridge', () => {
     const signal = new AbortController().signal
     await expect(executor.execute(send, signal)).resolves.toEqual(result)
     await expect(executor.execute(receipt, signal)).resolves.toEqual(result)
+    await expect(executor.execute({ ...send, request: { ...request, roomId: 'other-room' } }, signal))
+      .rejects.toThrow('desktop Bot room: Session mismatch')
     expect(botRoom).toHaveBeenCalledTimes(2)
     expect(invoke).not.toHaveBeenCalled()
     botRoom.mockResolvedValueOnce({ ...result, roomId: 'other' })
     await expect(executor.execute(receipt, signal)).rejects.toThrow('invalid_bot_room_receipt')
     botRoom.mockResolvedValueOnce(null)
     await expect(executor.execute(receipt, signal)).resolves.toBeNull()
+
+    const unavailable = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
+    await expect(unavailable.execute(send, signal)).resolves.toBeNull()
+    expect(invoke).not.toHaveBeenCalled()
   })
   it('routes terminal writes and resizes through the stream under the live control claim', async () => {
     const control = new DesktopSessionControl()
