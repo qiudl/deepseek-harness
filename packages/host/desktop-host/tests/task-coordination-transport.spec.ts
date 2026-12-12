@@ -23,10 +23,11 @@ it.skipIf(process.platform === 'win32')('reads the original signed task receipt 
   expect(receiver).not.toHaveBeenCalled()
   const account = await client.ensureAccountProfile({ ...f.account, accountAccessToken: 'synthetic-account-token' })
   expect(account.profileId).toBe(f.profile.profileId)
+  await expect(receipt()).resolves.toMatchObject({ ok: true, record: { status: 'missing' } })
   const closed = await f.operate(f.create({ operation: 'fence', transferRequestId, payloadDigest: 'd'.repeat(64) }))
   if (!closed.ok || closed.record.status !== 'closed') throw Error('missing original stop acknowledgment')
   await expect(receipt()).resolves.toMatchObject({ ok: true, record: { status: 'found', fenceAck: closed.record.fenceAck } })
-  expect(receiver).toHaveBeenCalledExactlyOnceWith(f.profile.profileId)
+  expect(receiver.mock.calls).toEqual([[f.profile.profileId], [f.profile.profileId]])
 })
 
 it('carries a real signed stop Ack and current observation through the actual private Account/frame dispatcher', async () => {
@@ -51,6 +52,18 @@ it('carries a real signed stop Ack and current observation through the actual pr
   const transferRequestId = randomUUID(), account = { authorityEnvironmentId: f.account.authorityEnvironmentId,
     accountBindingHandle: f.account.accountBindingHandle, authorityBindingVersion: f.account.authorityBindingVersion,
     issuer: f.account.issuer, subject: f.account.subject }
+  const attach = f.create({
+    operation: 'attach',
+    grant: { kind: 'root_execution', scopeId: f.root.namespace_id,
+      originalId: f.execution.execution_command_id, snapshotDigest: 'e'.repeat(64) },
+    localExecution: { kind: 'dsh_command', commandId: f.execution.execution_command_id,
+      invocationId: f.execution.receipt.invocation_id, sessionId: f.root.source.session_id,
+      commandDigest: f.execution.command_digest },
+  })
+  await expect(client.operateTaskCoordination({ ...account, request: attach })).resolves.toMatchObject({
+    ok: true, record: { status: 'attached', scopeDigest: attach.directive.scopeDigest,
+      floorDigest: attach.directive.floorDigest },
+  })
   const stop = await client.operateTaskCoordination({ ...account, request: f.create({ operation: 'fence', transferRequestId,
     payloadDigest: 'd'.repeat(64) }) })
   expect(stop).toMatchObject({ ok: true, record: { status: 'closed', fenceAck: { transferRequestId } } })
