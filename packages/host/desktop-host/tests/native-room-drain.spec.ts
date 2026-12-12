@@ -32,7 +32,7 @@ async function readJson(response: Response): Promise<unknown> {
   return value
 }
 
-it('clears an acknowledged preparation after caller cancellation without submitting it', async () => {
+it.each(['caller cancellation', 'worker stop'])('clears preparation after %s without submitting it', async (reason) => {
   const preparation = Promise.withResolvers<string>()
   const acknowledge = Promise.withResolvers<boolean>()
   const cleared = Promise.withResolvers<string>()
@@ -56,6 +56,7 @@ it('clears an acknowledged preparation after caller cancellation without submitt
   if (!address || typeof address === 'string') throw Error('missing owned listener')
   const exited = new AbortController()
   const caller = new AbortController()
+  let stopped = false
   onTestFinished(async () => {
     acknowledge.resolve(true)
     exited.abort()
@@ -64,13 +65,19 @@ it('clears an acknowledged preparation after caller cancellation without submitt
   })
   const drain = new NativeRoomDrain()
   const result = drain.run({ origin: `http://127.0.0.1:${address.port}`, token,
-    signal: caller.signal, exited: exited.signal, stopped: () => false, cancelUnsettledRequest: true },
+    signal: caller.signal, exited: exited.signal, stopped: () => stopped, cancelUnsettledRequest: true },
   post => post('/operations', {}))
   const nonce = await preparation.promise
-  caller.abort()
-  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+  const rejection = reason === 'caller cancellation'
+    ? expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    : expect(result).rejects.toMatchObject({ code: 'unavailable' })
+  if (reason === 'caller cancellation') {
+    caller.abort()
+    await rejection
+  } else stopped = true
   acknowledge.resolve(true)
   expect(await cleared.promise).toBe(nonce)
+  await rejection
   expect(submitted).toBe(false)
 })
 

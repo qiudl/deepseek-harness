@@ -23,6 +23,15 @@ function rejection(error: unknown): Error {
   return error instanceof Error ? error : new HostAuthorityError('unavailable')
 }
 
+async function waitForPreparationExpiry(deadline: bigint, exited: AbortSignal): Promise<void> {
+  while (!exited.aborted) {
+    const remaining = deadline - process.hrtime.bigint()
+    if (remaining <= 0n) return
+    try { await wait(Number((remaining + 999_999n) / 1_000_000n), undefined, { signal: exited }) }
+    catch { return }
+  }
+}
+
 async function readCancelledSettlement(
   worker: NativeRoomWorker, route: string, nonce: string, complete: () => boolean, poll = true,
 ): Promise<boolean> {
@@ -82,6 +91,9 @@ export class NativeRoomDrain {
           let waitingForProof = false
           let reportedSettlement = false
           if (worker.cancelUnsettledRequest) {
+            // Both processes run on the same machine and use its monotonic clock.
+            const prepareUntil = process.hrtime.bigint() + 10_000_000_000n
+            let acknowledged = false
             const unsubscribe = worker.subscribeSettlement?.(nonce, () => {
               reportedSettlement = true
               if (waitingForProof) release()
@@ -90,18 +102,24 @@ export class NativeRoomDrain {
             try {
               const prepared = await fetch(`${worker.origin}${route}`, {
                 method: 'POST', redirect: 'error',
-                headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-prepare': nonce },
-                // Let the worker acknowledge preparation even if the caller has
-                // already left, so cleanup cannot overtake the original POST.
+                headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-prepare': nonce,
+                  'x-dsh-native-prepare-until': prepareUntil.toString() },
                 signal: AbortSignal.any([worker.exited, AbortSignal.timeout(3_000)]),
               })
               if (prepared.status !== 204 || prepared.headers.get('x-dsh-native-prepared') !== nonce) {
                 await prepared.body?.cancel()
                 throw new HostAuthorityError(prepared.status === 429 ? 'busy' : 'upgrade_required')
               }
+              acknowledged = true
               worker.signal.throwIfAborted()
+              if (worker.exited.aborted || worker.stopped()) throw new HostAuthorityError('unavailable')
             } catch (error) {
-              void readCancelledSettlement(worker, route, nonce, () => released, false)
+              // Without acknowledgement, a cleanup could precede a delayed
+              // preparation. Keep the slot until the shared deadline rules it out.
+              const cleared = acknowledged &&
+                await readCancelledSettlement(worker, route, nonce, () => released, false)
+              if (!cleared && !reportedSettlement)
+                await waitForPreparationExpiry(prepareUntil, worker.exited)
               throw error
             }
           }
