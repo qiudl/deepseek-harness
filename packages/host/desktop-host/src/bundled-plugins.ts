@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 /** Embedding-owned plugin archives the Host may install without network access. */
 export interface BundledPlugin {
@@ -22,6 +22,8 @@ const archiveName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.tgz$/u
 const sha256 = /^[0-9a-f]{64}$/u
 const entryId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
 const MAX_CATALOG_BYTES = 65_536
+// macOS keeps 34 versioned pins for recovery and adds one plugin for the private Workbench pilot.
+const MAX_CATALOG_PLUGINS = 35
 const MAX_ARCHIVE_BYTES = 33_554_432
 /** Profile-owned, content-addressed archive directory relative to `profiles/web`. */
 export const BUNDLED_ARCHIVE_DIRECTORY = '.bundled-plugins'
@@ -49,7 +51,7 @@ function parse(value: unknown): BundledPlugin[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid_bundled_plugins')
   const catalog = value as Record<string, unknown>
   if (Object.keys(catalog).sort().join(',') !== 'plugins,schemaVersion' || catalog.schemaVersion !== 1
-    || !Array.isArray(catalog.plugins) || !catalog.plugins.length || catalog.plugins.length > 32) throw Error('invalid_bundled_plugins')
+    || !Array.isArray(catalog.plugins) || !catalog.plugins.length || catalog.plugins.length > MAX_CATALOG_PLUGINS) throw Error('invalid_bundled_plugins')
   const identities = new Set<string>(); const files = new Set<string>(); const digests = new Set<string>()
   return catalog.plugins.map((raw: unknown) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('invalid_bundled_plugins')
@@ -105,6 +107,31 @@ export class BundledPluginCatalog {
   /** @param name Declared package name. @param spec Manifest dependency source. @returns Exact catalog archive identity, or undefined. */
   getForDependency(name: string, spec: unknown): BundledPlugin | undefined {
     return this.plugins.find(plugin => plugin.name === name && spec === bundledDependencySpec(plugin.sha256))
+  }
+
+  /** Locate an explicit legacy ds-bot dependency in this Slark embedding's shipped catalogs.
+   * @param dependency Profile manifest dependency.
+   * @param webRoot Authorized Profile web root for resolving the dependency.
+   * @returns The current catalog identity and bytes rehashed from the shipped source, if recognized.
+   */
+  legacyBotArchive(dependency: string, webRoot: string): { plugin: BundledPlugin; bytes: Buffer } | undefined {
+    if (!dependency.startsWith('file:') || dependency.includes('\0')) return
+    const path = resolve(webRoot, dependency.slice(5))
+    const plugin = this.plugins.find(row => row.name === 'ds-bot' && row.file === basename(path))
+    if (!plugin) return
+    let source: BundledPluginCatalog = this
+    if (path !== join(this.root, plugin.file)) {
+      const runtime = dirname(this.root)
+      const resources = dirname(runtime)
+      const defaults = join(resources, 'dsh-default-plugins')
+      if (basename(this.root) !== 'private-twin-plugins' || basename(runtime) !== 'dsh-runtime'
+        || basename(resources) !== 'Resources' || basename(dirname(resources)) !== 'Contents'
+        || path !== join(defaults, plugin.file) || realpathSync(defaults) !== defaults) return
+      source = BundledPluginCatalog.load(defaults, this.uid)
+    }
+    const prior = source.get(plugin.name, plugin.version)
+    if (!prior || prior.file !== plugin.file || prior.sha256 !== plugin.sha256 || realpathSync(path) !== path) return
+    return { plugin, bytes: source.readArchive(prior) }
   }
 
   /** @param plugin Catalog-owned row. @returns Re-hashed embedding archive bytes without writing Profile files. */

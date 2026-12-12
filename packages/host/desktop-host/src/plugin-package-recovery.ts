@@ -17,6 +17,7 @@ export interface PluginUpgradeRecovery {
   rollbackSpec: string
   rollbackDigest: string
   treeDigest: string
+  legacySourceSpecDigest?: string
   data?: PluginUpgradeDataRecovery
 }
 
@@ -34,15 +35,15 @@ export interface PluginPackageRecovery {
 function validUpgrade(value: unknown): value is PluginUpgradeRecovery {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const row = value as Record<string, unknown>
-  return Object.keys(row).sort().join(',') === (row.data === undefined
-    ? 'afterDigest,beforeDigest,operationId,rollbackDigest,rollbackSpec,treeDigest'
-    : 'afterDigest,beforeDigest,data,operationId,rollbackDigest,rollbackSpec,treeDigest')
+  return Object.keys(row).every(key => ['afterDigest', 'beforeDigest', 'data', 'legacySourceSpecDigest', 'operationId', 'rollbackDigest', 'rollbackSpec', 'treeDigest'].includes(key))
     && typeof row.operationId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(row.operationId)
     && typeof row.beforeDigest === 'string' && /^[0-9a-f]{64}$/u.test(row.beforeDigest)
     && typeof row.afterDigest === 'string' && /^[0-9a-f]{64}$/u.test(row.afterDigest)
     && typeof row.rollbackSpec === 'string' && parseBundledPluginSpec(row.rollbackSpec) !== undefined
     && typeof row.rollbackDigest === 'string' && /^[0-9a-f]{64}$/u.test(row.rollbackDigest)
     && typeof row.treeDigest === 'string' && /^[0-9a-f]{64}$/u.test(row.treeDigest)
+    && (row.legacySourceSpecDigest === undefined || row.data !== undefined && typeof row.legacySourceSpecDigest === 'string'
+      && /^[0-9a-f]{64}$/u.test(row.legacySourceSpecDigest))
     && (row.data === undefined || !!row.data && typeof row.data === 'object' && !Array.isArray(row.data)
       && Object.keys(row.data).sort().join(',') === 'afterRootDigest,beforeRootDigest,digest'
       && Object.values(row.data).every(value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)))
@@ -86,7 +87,9 @@ export function validPluginPackageRecovery(input: unknown): input is PluginPacka
     && (row.upgrade === undefined || row.action === 'update' && typeof row.spec === 'string'
       && parseBundledPluginSpec(row.spec) !== undefined && validUpgrade(row.upgrade)
       && parseBundledPluginSpec(row.upgrade.rollbackSpec)?.name === row.packageName
-      && createHash('sha256').update(JSON.stringify(bundledDependencySpec(row.upgrade.rollbackDigest))).digest('hex') === row.originalSpecDigest)
+      && (row.upgrade.legacySourceSpecDigest === undefined
+        ? createHash('sha256').update(JSON.stringify(bundledDependencySpec(row.upgrade.rollbackDigest))).digest('hex') === row.originalSpecDigest
+        : row.packageName === 'ds-bot' && row.upgrade.legacySourceSpecDigest === row.originalSpecDigest))
     && typeof row.stage === 'string' && (['prepared', 'command_completed', 'verified'].includes(row.stage)
       || row.upgrade !== undefined && ['rollback_completed', 'restoration_verified'].includes(row.stage))
 }

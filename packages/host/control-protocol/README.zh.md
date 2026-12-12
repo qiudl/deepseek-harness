@@ -185,6 +185,10 @@ REQ-20261011-0002 增加 `profile.collaboration_archive_state`。已授权账号
 
 不发布运行时不变量伴随插件：编解码器在输入边界验证完整的消息值结构。
 
+仅供 Main 使用的 `profile.private_twin` 方法使用既有账户连接，每个分片限制为 24 KiB。领取元数据包含 Profile、票据、总字节数和 SHA-256 摘要。Native Host 在向 Worker 回传结果前验证当前 Worker、偏移量和摘要。
+
+Main 客户端在调用 `claim` 时传入 `slarkRead: true`，明确声明支持 Slark 查询。Worker 只在收到这种领取请求后才交付查询。每个结果分片都要通过账户、Profile 和票据检查，Slark 在完成请求前检查目标资源的访问权限。
+
 ### 远端工作区目录
 
 远端目录选择器在 Host 的屏幕上运行。选定目录获得绑定配对客户端的 Profile 内确认；`workspace.create` 在60秒内一次消费此确认，拒绝其他路径或客户端。取消不生成确认，选择器确认不会写入日志。Host 仅在安装 worker 命令执行器后公布 `profile.remote_session.directory_picker`。

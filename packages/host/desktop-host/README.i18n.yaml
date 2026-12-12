@@ -15,14 +15,14 @@
   en: 53fb08c96e68d3a0
   zh: 383f66c73c03515b
 /dsh-desktop-host/desktop-adapter:
-  en: 1647e1b6bb111638
-  zh: a6ed5142d24c7c9c
+  en: 96161292d3928db9
+  zh: 83050e630f29b1e2
 /dsh-desktop-host/profile-and-execution-authority:
   en: eac4542c81bcd4a4
   zh: 499c517e900e2be4
 /dsh-desktop-host/runtime-invariants:
-  en: 996db0e759e79b43
-  zh: 2f10988b776725de
+  en: da88b0f6326496ea
+  zh: 52bb74c26dc2e166
 /dsh-desktop-host/runtime-invariants/remote-workspace-directories:
   en: 6a7f3c24a3456956
   zh: 40172e97325bfeaf
@@ -36,5 +36,5 @@
   en: 79fc86c99c4aba67
   zh: 05bbe1fac8f7765e
 /dsh-desktop-host/known-limitations-and-deferred-work/dev-note:
-  en: f81132e4b0bf0a53
-  zh: 9a3700d644a757b2
+  en: 81643940787dd3ea
+  zh: bfdaec767d4eafec

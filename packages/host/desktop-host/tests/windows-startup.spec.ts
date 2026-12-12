@@ -250,6 +250,27 @@ describe('Windows Desktop Host startup', () => {
     expect(captured?.taskCoordinationEnvironments).toEqual([policy])
     expect(typeof captured?.taskCoordinationReceiver).toBe('function')
   })
+  it('wires the private twin worker option and Host receiver only when the Windows pilot is enabled', async () => {
+    for (const enabled of [true, false]) {
+      const state = fixture(), Original = hostControl.HostControlAuthority
+      let captured: ConstructorParameters<typeof Original>[0] | undefined
+      const spy = vi.spyOn(hostControl, 'HostControlAuthority').mockImplementation(class extends Original {
+        constructor(options: ConstructorParameters<typeof Original>[0]) { super(options); captured = options }
+      })
+      const app = await startWindowsDesktopHostApplication({
+        ...state.options, ...(enabled ? { enablePrivateTwin: true } : {}),
+      }, undefined, state.dependencies)
+      onTestFinished(async () => { await app.close() })
+      // The worker only mints a twin token when the factory option and the Account spec agree.
+      expect(state.dependencies.createProfileWorkerFactory).toHaveBeenCalledWith(enabled
+        ? expect.objectContaining({ enablePrivateTwin: true })
+        : expect.not.objectContaining({ enablePrivateTwin: expect.anything() }))
+      // HostControlAuthority advertises profile.private_twin exactly when this receiver exists.
+      if (enabled) expect(typeof captured?.privateTwinWorkerReceiver).toBe('function')
+      else expect(captured?.privateTwinWorkerReceiver).toBeUndefined()
+      spy.mockRestore()
+    }
+  })
   it('rejects ambiguous, cross-purpose, unknown or private task policy before starting a Windows transport or worker', async () => {
     for (const input of [
       { taskCoordinationEnvironmentsJson: '[]', taskCoordinationEnvironments: [] },
@@ -827,6 +848,34 @@ it('wires Windows plugin commands, catalog lookup, and worker acknowledgement un
   expect(noCatalogOptions.bundledPlugin).toBeUndefined()
   await noCatalogOptions.install(profile, 'fixture@1.0.0', context)
   expect(invoke.mock.lastCall?.[0]).not.toHaveProperty('archivePath')
+})
+
+it('forwards the plugin-version probe through the authenticated Windows startup composition', async () => {
+  const state = fixture()
+  const inventory = vi.spyOn(pluginExecutors.ProfilePluginExecutor.prototype, 'inventory')
+  const application = await startWindowsDesktopHostApplication({
+    ...state.options, maximumExtensionReceiptBytes: 131072, pnpmEntrypointPath: String.raw`C:\runtime\pnpm.mjs`,
+  }, undefined, state.dependencies)
+  onTestFinished(async () => { await application.close() })
+  const lifetime = new AbortController()
+  const session = state.transportOptions()?.openSession(randomUUID(), lifetime.signal)
+  if (!session) throw Error('missing plugin version control session')
+  const client = await UnixHostClient.connectAuthenticatedTransport({
+    trustedInstallationId: state.options.installationId,
+    trustedInstallationPublicKey: state.options.installationPublicKey,
+    trustedExecutableSignatureDigest: state.options.executableSignatureDigest,
+  }, { call: async (frame, signal) => session.handleRequest(frame, signal ?? lifetime.signal),
+    isConnected: () => !lifetime.signal.aborted, close: () => { lifetime.abort() } })
+  const local = await client.bootstrapLocalProfile({ keyHandle: 'windows-credential:version-probe', unlockMaterial })
+  const lease = await client.openLocalProfile({ profileSelector: local.profileSelector })
+  state.files.set(`${root}\\profiles\\${local.profileId}\\profiles\\web\\package.json`,
+    Buffer.from(JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } })))
+  await expect(client.extensions({ ...lease, command: {
+    action: 'inventory', kind: 'plugin', plugin_versions: 1,
+  } })).resolves.toMatchObject({ state: 'inventory', plugin_versions: 1, plugin_update: true })
+  expect(inventory.mock.lastCall).toEqual([local.profileId, true])
+  client.close()
+  await session.close()
 })
 
 it('normalizes SDDL alias SIDs to numeric form through the evidence canonicalizer', async () => {

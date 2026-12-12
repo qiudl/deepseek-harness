@@ -40,7 +40,7 @@ Windows 原生目录检查器读取已有路径的属性与安全证据，不创
 
 Windows 本地 Profile 存储接收嵌入方加密的信封，大小不超过 16 KiB。它复用原生 SID/DACL 与重解析点检查，替换文件前要求已验证的文件租约，并在同步回调结束（包括失败）后释放租约。文件不存在时返回 null；权限与完整性错误不授权创建新身份。原生装配要求一个路径规范、只有单个硬链接的 Koffi 原生模块，以及经过独立发布验证的 SHA-256；绝不搜索其他包或路径。加密、环境根选择，以及加载和使用期间防止原生模块被替换，均由嵌入方负责。仅校验摘要不能证明 Windows 安装目录 ACL 或发布者签名；仍需原生安装验证。
 
-Windows 客户端使用私有文件 Worker，在发送 Host 帧前证明已连接的管道服务端身份。Bun Main 的取消适配器由本包通过已验证的客户端产物提供；调用方传入发布版本固定的 Worker 和发布者信任锚。只有确认 Worker 退出后，才能关闭其移交的线程句柄。Host 将并发管道连接路由到独立的 slot 线程；每个 slot 通过单连接适配器复用 router 的帧序号与停止结算逻辑。Windows 分发仍须通过签名 Carrier 和原生安装验证。
+Windows 客户端使用私有文件 Worker，在发送 Host 帧前证明已连接的管道服务端身份。Bun Main 的取消适配器由本包通过已验证的客户端产物提供；调用方传入发布版本固定的 Worker 和发布者信任锚。只有确认 Worker 退出后，才能关闭其移交的线程句柄。Worker 一次只处理一个请求，因此父进程按到达顺序接纳并发调用，上一份响应结算后才发送下一个，与 Unix 连接对其对端的顺序处理一致。超时调用不会影响管道、正在飞行的同批请求和所有等待中的调用。Host 将并发管道连接路由到独立的 slot 线程；每个 slot 通过单连接适配器复用 router 的帧序号与停止结算逻辑。Windows 分发仍须通过签名 Carrier 和原生安装验证。
 
 Windows Host 启动按 Windows 文件 URL 规则转换规范的绝对 Worker 路径，保留安装目录中的 Unicode、空格、百分号和井号字符。
 
@@ -48,7 +48,7 @@ Windows Host 启动通过共享的 Host control authority 处理已验证的管�
 
 客户端取消逻辑会接管启动取消后才移交的线程句柄。取消重试预算耗尽时，父线程继续持有该句柄，直到 Worker 后续正常或异常退出，确认可以关闭；预算耗尽不代表已经停止。
 
-`UnixHostClient` 提供 Profile 的账号 ensure／restore／status／open、本地 bootstrap／restore／open、view activation／close 与 owner-only 迁移操作。本地操作不接收账号身份、token、binding 或 environment assertion；Host selector 与 Keychain material 可在后续 authenticated connection 上恢复本地专用 Profile。同一 authenticated owner 再次打开相同 Profile 时，Host 会原子延长现有短时 view lease 并签发新的单次 activation handle，使活跃 Desktop 无需替换 renderer 即可续期授权。`profile.ensure_account_token` capability 标识 Host 接受带 token 的 `profile.ensure` 载荷；当该 capability 缺失时，任一 peer 都会在 mutation 前报告 `upgrade_required`。`profile.ensure` 要求携带面向 `dsh-host` audience 的短时规范 DSH Account token；Host 离线校验该 token，并在任何 Profile registry mutation 前要求其 issuer 与 subject 和请求账号一致。每个操作都接受 `AbortSignal`。中止会销毁已认证连接，Host 会撤销该连接拥有的全部 view lease 和 Profile 解锁引用；另一个已独立证明同一 Profile 的 staging 或 production 连接，在任一连接重新打开该 Profile 后仍保有自己的 view lease；租约过期、连接断开和 Profile 撤销仍会使相应租约失效。
+`UnixHostClient` 提供 Profile 的账号 ensure／restore／status／open、本地 bootstrap／restore／open、view activation／close 与 owner-only 迁移操作。本地操作不接收账号身份、token、binding 或 environment assertion；Host selector 与 Keychain material 可在后续 authenticated connection 上恢复本地专用 Profile。同一 authenticated owner 再次打开相同 Profile 时，Host 会原子延长现有短时 view lease 并签发新的单次 activation handle，使活跃 Desktop 无需替换 renderer 即可续期授权。`profile.ensure_account_token` capability 标识 Host 接受带 token 的 `profile.ensure` 载荷；当该 capability 缺失时，任一 peer 都会在 mutation 前报告 `upgrade_required`。`profile.ensure` 要求携带面向 `dsh-host` audience 的短时规范 DSH Account token；Host 离线校验该 token，并在任何 Profile registry mutation 前要求其 issuer 与 subject 和请求账号一致。每个操作都接受 `AbortSignal`。非超时中止会销毁已认证连接，Host 会撤销该连接拥有的全部 view lease 和 Profile 解锁引用；超时只拒绝当前请求并丢弃其迟到响应，后续请求复用该连接及其授权。另一个已独立证明同一 Profile 的 staging 或 production 连接，在任一连接重新打开该 Profile 后仍保有自己的 view lease；租约过期、连接断开和 Profile 撤销仍会使相应租约失效。
 
 连接以 `host.inspect` 开始：Desktop 提供新鲜 challenge，并校验安装 Ed25519 签名、可信安装 id 与公钥、peer UID、可执行文件签名摘要、Host process nonce、每进程 boot nonce 和 runtime generation。后续帧重复 client、Host 与 process 身份，并携带最长 30 秒、只能使用一次的 JTI。
 
@@ -177,6 +177,10 @@ MCP 配置解析和运行确认由 POSIX 与 Windows 存储适配器共用一个
 <a id="model-experience"></a>
 ## 运行时不变量
 
+受管启动器可以为已通过监听器核验的 Account Profile Worker 启用 Slark 本人分身适配。Native 父进程为每个 Worker 单独生成凭证，仅用于该 Worker 的私有回环路由。经签名的控制连接（Unix socket 或 Windows 命名管道）根据当前账户授权正在执行的工具调用的领取、检查和回传。分片传输绑定当前账户、Profile 和 Worker 代次。Profile 变化、Worker 被替换或连接关闭都会使票据失效。Windows 启动通过 `enablePrivateTwin` 接入同一适配：该开关传给共享 Worker 工厂，只有 Account Profile Worker 以 `allowPrivateTwin` 准入，Host 提供 `privateTwinWorkerReceiver`——正是它决定是否广告 `profile.private_twin` 能力。未打开开关时，Windows Host 既不广告也不应答该方法。
+
+Slark 连接器由 Main 客户端使用当前 Account Profile 调用 `claimSlarkRead`。Native 父进程在连接 Worker 时通过请求头声明支持查询。升级插件包期间，旧 Worker 可以继续处理原有领取请求。Profile Worker 校验当前主分身的私聊会话，四项查询均受 Slark 的资源访问权限控制。
+
 私有 task coordination 通过 `taskCoordinationEnvironmentsJson` 使用独立固定的 `urn:slark:task-coordination:v1` 环境策略（macOS launcher 为 `DSH_HOST_TASK_COORDINATION_ENVIRONMENTS`；仅子进程使用 `DSH_PROFILE_TASK_COORDINATION_ENVIRONMENTS`）。Windows 接受相同原始策略或 typed array，两者不能同时传入。策略仅含公钥；缺失时不广告支持。每次当前 control 都验证已认证 Account 和进程 peer。Main 为原 worker cut 签名，并要求同一捕获 worker 持久化 Ack 后才返回 `closed`。receipt 恢复保留原 peer、时间及签名字节。Account、Profile、registry generation 或 worker 失效会取消原 consumer 请求，覆盖其 awaited 执行。[Session Controller](../../api/session-controller/README.zh.md#collaboration-analysis-journal) 拥有持久下限及库存语义。
 
 `profile.collaboration_delivery` 在首个分块捕获当前授权 Account worker，并在每个分块及持久写入后重新核验 worker 和 Account。Host 跨连接最多保留四个上传和 4 MiB，30 秒后使上传过期，并在取消中的写入结束前保留资源额度。它仅签署与原 Profile 持久提交匹配的描述符；重连后的重试恢复 Profile 的首次提交。客户端核验签名、Account、进程、完整不可变正文摘要和分块偏移。Unix 与 Windows 启动仅在安装私有接收器后发布此 capability；云端确认仍是独立操作。
@@ -258,7 +262,7 @@ REQ-20260911-0004 的原生存储证据仅来自 Windows 11 x64 管理员环境�
 
 插件清单通过可选 `plugin_state` 返回 `enabled`、`disabled`、`mixed` 或 `unsupported`，描述组合后的配置，不代表当前 fiber 健康。启用与停用两个方向都必须可以独立规划，才开放条目操作；旧版和不支持的条目保持按钮禁用。真实 CLI/worker/Slark 夹具安装一次并停用、再启用，通过三次新 worker 代际验证回执查询及清单状态变化。Electron 夹具另以注入 provider 验证 renderer/preload/dispatcher 行为。
 
-经确认的插件更新使用 `{ action: "update", packageName, spec }` 和现有精确来源 add 命令。仅允许由依赖管理、可独立且全部启用的插件包更新，避免停用、混合或不支持的组合意外增加启用功能。Main 通过 Hub 预检锁定所选来源，并要求包名匹配已有条目。CLI 必须发布请求版本，新 worker 确认贡献后才成功；依赖部分变更保留未知回执，不假装已经回滚。
+经确认的插件更新使用 `{ action: "update", packageName, spec }` 和现有精确来源 add 命令。仅允许由依赖管理、可独立且全部启用的插件包更新，避免停用、混合或不支持的组合意外增加启用功能。Main 通过 Hub 预检锁定所选来源，并要求包名匹配已有条目。CLI 必须发布请求版本，新 worker 确认贡献后才成功；依赖部分变更保留未知回执，不假装已经回滚。完全相同的非升级重复安装发生中断后，按从新到旧的顺序完成；每个原操作保留各自的完成回执，不同意图继续保持阻断。恢复失败只把固定的 `profile.extensions` 原因写入有容量上限的 Host 诊断日志，不保存上游错误或秘密。未识别失败改用其错误消息 SHA-256 摘要的前 16 个十六进制字符作为不透明来源指纹。
 
 插件安装预检从不可变的 npm 精确版本清单或 GitHub 精确提交清单读取信息，不写入所选 Profile。它只返回已识别的生命周期脚本名称及精确命令，并用 SHA-256 摘要绑定来源和精确包版本。脚本清单为空、Desktop 未提交摘要或摘要改变时，生命周期脚本继续禁用。匹配的二次确认只把已审阅的 `package@version` 持久加入 `allowBuilds`，再以固定 add 命令执行且不附加 `--ignore-scripts`；其他构建包仍默认拒绝。清单身份漂移、重定向、元数据超限或策略冲突均在包管理器产生副作用前关闭失败。
 

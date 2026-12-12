@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DshWebProfileWorkerFactory, ProfileWorkerProcessFactory } from '../src/index.ts'
@@ -56,6 +56,112 @@ async function readyHandle(child: ControlledChild): Promise<ProfileWorkerHandle>
 }
 
 describe('profile worker child process', () => {
+  it('issues a private capability only to the managed Profile worker', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-private-twin-profile-'))
+    const entry = join(root, 'worker.mjs')
+    const ticket = Buffer.alloc(32, 72).toString('base64url')
+    const cookie = `dsh-auth-${'a'.repeat(43)}=v1.${'b'.repeat(8)}.${'c'.repeat(43)}; Max-Age=60; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT; HttpOnly; SameSite=Strict`
+    writeFileSync(entry, `
+      import { createServer } from 'node:http'
+      const server = createServer(async (req, res) => {
+        if (req.url === '/?token=fixture') return res.writeHead(303, { location: '/', 'set-cookie': ${JSON.stringify(cookie)} }).end()
+        if (req.url !== '/internal/slark-private-twin') return res.writeHead(req.headers.cookie ? 200 : 401).end()
+        const token = process.env.DSH_PROFILE_PRIVATE_TWIN_TOKEN
+        if (!token || req.headers.authorization !== 'Bearer ' + token) return res.writeHead(403).end()
+        const bytes = []
+        for await (const chunk of req) bytes.push(chunk)
+        const value = JSON.parse(Buffer.concat(bytes).toString())
+        if (value.operation === 'claim' && Object.keys(value).length !== 1) return res.writeHead(400).end()
+        if (value.operation === 'claim' && req.headers['x-dsh-slark-read'] === '1')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
+            operation: 'slark-read', ticket: ${JSON.stringify(ticket)}, botId: 'bot', sessionId: 'part',
+            sourceMessageId: 'user', callId: 'call', rootCallId: 'call', name: 'channels.list', arguments: { project_id: 'project' } } }))
+        if (value.operation === 'execution-session-prepare')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            sessionId: value.receipt, presetId: 'private-workbench-turn' }))
+        if (value.operation === 'execution-session-prompt')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            accepted: value.content === 'private workbench' }))
+        if (value.operation === 'execution-session-snapshot')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ snapshot: {
+            type: 'snapshot', header: { id: value.receipt, isSeeded: false, agentPreset: 'private-workbench-turn' },
+            hasMore: false, records: [{ type: 'event', event: { type: 'assistant/message', seq: 4,
+              data: { turn: 1, message: { content: [{ type: 'text', text: 'c'.repeat(90000) }] } } } }] } }))
+        let execution
+        if (value.operation === 'execution-bind')
+          execution = { bound: true, tools: ['slark_personal_knowledge_read', 'slark_private_twin_workspace_create'] }
+        if (value.operation === 'execution-claim')
+          execution = { request: { ticket: ${JSON.stringify(ticket)}, name: 'slark_private_twin_workspace_create',
+            arguments: { name: 'sample.txt', content: 'w'.repeat(12_000) } } }
+        if (value.operation === 'execution-finish') execution = { completed: value.result.outcome === 'created' }
+        if (value.operation === 'execution-release') execution = { released: true }
+        const result = execution ?? (value.operation === 'claim' ? { request: { operation: 'read', ticket: ${JSON.stringify(ticket)},
+          botId: 'bot', sessionId: 'part', sourceMessageId: 'user', callId: 'call', rootCallId: 'call', receipt: ${JSON.stringify(ticket)} } }
+          : value.operation === 'check' || value.operation === 'execution-check' ? { current: value.ticket === ${JSON.stringify(ticket)} }
+          : { completed: value.result.answer.length === 131072 })
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result))
+      })
+      server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture'))
+    `, { mode: 0o600 })
+    const options = { nodeExecutablePath: process.execPath, dshEntrypointPath: entry,
+      ...(process.platform === 'darwin' ? {} : { attestListener: (pid: number, origin: string) => {
+        process.kill(pid, 0)
+        expect(new URL(origin).hostname).toBe('127.0.0.1')
+        return Promise.resolve()
+      } }),
+    }
+    const enabled = new DshWebProfileWorkerFactory({ ...options, enablePrivateTwin: true })
+    const disabled = new DshWebProfileWorkerFactory(options)
+    const workers: ProfileWorkerHandle[] = []
+    onTestFinished(async () => {
+      for (const worker of workers) { worker.abort(); await worker.done }
+      rmSync(root, { recursive: true, force: true })
+    })
+    await expect(enabled.create({ ...spec(root), env: { DSH_PROFILE_PRIVATE_TWIN_TOKEN: ticket } }))
+      .rejects.toMatchObject({ code: 'invalid_input' })
+    const account = { ...spec(root), allowPrivateTwin: true as const }
+    const ordinary = await disabled.create(account); workers.push(ordinary)
+    expect(ordinary.operatePrivateTwin).toBeUndefined()
+    const anonymous = await enabled.create(spec(root)); workers.push(anonymous)
+    expect(anonymous.operatePrivateTwin).toBeUndefined()
+    const worker = await enabled.create(account); workers.push(worker)
+    const call = worker.operatePrivateTwin!
+    const signal = new AbortController().signal
+    const origin = worker.viewOrigin
+    if (!origin) throw new Error('managed worker did not open an attested listener')
+    await expect(fetch(new URL('/internal/slark-private-twin', origin), {
+      method: 'POST', body: '{"operation":"claim"}',
+    })).resolves.toMatchObject({ status: 403 })
+    await expect(call({ operation: 'claim' }, signal)).resolves.toMatchObject({ request: { ticket, receipt: ticket } })
+    await expect(call({ operation: 'claim', slarkRead: true }, signal)).resolves.toMatchObject({
+      request: { operation: 'slark-read', ticket, name: 'channels.list', arguments: { project_id: 'project' } },
+    })
+    await expect(call({ operation: 'check', ticket }, signal)).resolves.toEqual({ current: true })
+    await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: '"'.repeat(131072) } }, signal))
+      .resolves.toEqual({ completed: true })
+    await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: 'x'.repeat(131073) } }, signal)).rejects.toThrow()
+    const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
+    await expect(call({ operation: 'execution-session-prepare', receipt }, signal))
+      .resolves.toEqual({ sessionId: receipt, presetId: 'private-workbench-turn' })
+    await expect(call({ operation: 'execution-session-prompt', receipt, content: 'private workbench' }, signal))
+      .resolves.toEqual({ accepted: true })
+    await expect(call({ operation: 'execution-session-snapshot', receipt }, signal))
+      .resolves.toMatchObject({ snapshot: { type: 'snapshot', header: { id: receipt } } })
+    await expect(call({ operation: 'execution-bind', receipt, presetId: 'private-workbench-turn', allowFile: true }, signal))
+      .resolves.toMatchObject({ bound: true })
+    await expect(call({ operation: 'execution-claim', receipt }, signal)).resolves.toEqual({
+      request: { ticket, name: 'slark_private_twin_workspace_create', arguments: { name: 'sample.txt', content: 'w'.repeat(12_000) } },
+    })
+    await expect(call({ operation: 'execution-check', receipt, ticket }, signal)).resolves.toEqual({ current: true })
+    await expect(call({ operation: 'execution-finish', receipt, ticket, result: { outcome: 'created' } }, signal))
+      .resolves.toEqual({ completed: true })
+    await expect(call({ operation: 'execution-release', receipt }, signal)).resolves.toEqual({ released: true })
+    worker.abort()
+    await expect(call({ operation: 'claim' }, signal)).rejects.toMatchObject({ code: 'stale' })
+    await worker.done
+    await expect(call({ operation: 'claim' }, signal)).rejects.toThrow()
+  })
+
   it('projects document-relative plugin references to Host-root URLs for remote boot', async () => {
     const relative = `plugins/??${'a'.repeat(2700)}&rev=1`
     const absolute = `/${relative}`
@@ -693,6 +799,19 @@ describe('dsh web Profile worker', () => {
             .end(JSON.stringify({ value: { items: [] } }))
           return
         }
+        if (url.pathname === '/internal/desktop-collaboration-analysis') {
+          if (request.headers.authorization !== 'Bearer ' + process.env.DSH_PROFILE_ANALYSIS_TOKEN) {
+            response.writeHead(403).end()
+            return
+          }
+          const chunks = []
+          for await (const chunk of request) chunks.push(chunk)
+          const command = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+          const pins = JSON.parse(process.env.DSH_PROFILE_RUNTIME_ENTRY_ORIGINS)
+          response.writeHead(200, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ value: { evidence: command.evidence, pins } }))
+          return
+        }
         if (url.pathname === '/internal/desktop-remote-ui') {
           if (request.headers.authorization !== 'Bearer ' + process.env.DSH_PROFILE_REMOTE_UI_TOKEN) {
             response.writeHead(403).end()
@@ -760,16 +879,41 @@ describe('dsh web Profile worker', () => {
       })
       process.on('SIGTERM', () => server.close(() => process.exit(0)))
     `)
+    const owned: { worker?: ProfileWorkerHandle } = {}
+    onTestFinished(async () => {
+      try {
+        if (owned.worker) {
+          owned.worker.closeNotifications()
+          owned.worker.abort()
+          await owned.worker.done
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+        rmSync(dirname(executable), { recursive: true, force: true })
+      }
+    })
+    const runtimeEntryOrigins = {
+      schemaVersion: 1 as const,
+      implementationDigest: 'a'.repeat(64),
+      compositionDigest: 'b'.repeat(64),
+      artifactPins: ['project-operation-native-entry.js', 'project-operation-journal.js'].map((name) => {
+        const path = join(root, name)
+        const contents = `export const fixture = '${name}'\n`
+        writeFileSync(path, contents)
+        return { path, sha256: createHash('sha256').update(contents).digest('hex') }
+      }),
+    }
     const factory = new DshWebProfileWorkerFactory({
       nodeExecutablePath: process.execPath,
       dshEntrypointPath: executable,
+      runtimeEntryOrigins,
       attestListener: async (pid, origin) => {
         expect(pid).toBeGreaterThan(0)
         await expect(fetch(origin).then(response => response.status)).resolves.toBe(401)
       },
     })
     const worker = await factory.create(spec(root))
-    onTestFinished(async () => { worker.closeNotifications(); worker.abort(); await worker.done })
+    owned.worker = worker
     expect(worker.viewOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
     expect(worker.viewOrigin).not.toContain('access_key')
     expect(JSON.stringify(worker)).not.toContain('must-stay-owner-only')
@@ -793,6 +937,13 @@ describe('dsh web Profile worker', () => {
     await expect(worker.remoteSession?.({
       operation: 'session.list', command_id: '123e4567-e89b-42d3-a456-426614174000' as never,
     }, new AbortController().signal)).resolves.toEqual({ items: [] })
+    const signal = new AbortController().signal
+    const evidence = Array.from({ length: 1024 }, (_, ordinal) => ordinal)
+    await expect(worker.collaborationAnalysis?.({ action: 'project_operation_memory_anchor', evidence }, signal))
+      .resolves.toEqual({ evidence, pins: runtimeEntryOrigins })
+    await expect(worker.collaborationAnalysis?.({ action: 'root_feedback', evidence }, signal)).rejects.toThrow()
+    expect((await fetch(`${worker.viewOrigin}/internal/desktop-collaboration-analysis`, { method: 'POST', signal })).status)
+      .toBe(403)
     await expect(worker.remoteSession?.({
       operation: 'session.cancel', command_id: '123e4567-e89b-42d3-a456-426614174000' as never,
       session_id: 'session-1', control: { controller_id: '123e4567-e89b-42d3-a456-426614174001',

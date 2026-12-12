@@ -10,7 +10,7 @@ import type { PersonProfileRecord } from './types.ts'
 import type { ExtensionExecutionContext, ExtensionReceiptStore } from './extension-operations.ts'
 import type { BundledPluginCatalog } from './bundled-plugins.ts'
 import { bundledDependencySpec } from './bundled-plugins.ts'
-import { verifyProfileRollbackArchive } from './bundled-plugin-recovery.ts'
+import { verifyLegacyBundledBotSource, verifyProfileRollbackArchive } from './bundled-plugin-recovery.ts'
 import { BotUpgradeGenerations } from './bot-upgrade-generation.ts'
 import { BotUpgradePolicies, type BotUpgradePolicy } from './slark-bot-upgrade-policy.ts'
 import { verifyBundledBotStoreCopy } from './slark-bot-upgrade-reader.ts'
@@ -86,7 +86,7 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
    * @param action Actual executor action.
    * @param spec Immutable requested source; absent for toggle/removal.
    */
-  validate(profileId: string, action: 'install' | 'update' | 'remove' | 'toggle', spec?: string): void {
+  validate(profileId: string, action: 'install' | 'update' | 'remove' | 'toggle', spec?: string, repairLegacySource?: true): void {
     this.options.profile(profileId)
     if (action === 'remove' || action === 'toggle') return
     if (this.options.journal.pending(profileId)) throw new ProfileUpgradeFailure('profile_upgrade_pending')
@@ -103,7 +103,9 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
     const { policy } = this.target(spec)
     const dependency = this.dependency(profileId)
     const source = dependency && /^file:\.bundled-plugins\/([0-9a-f]{64})\.tgz$/u.exec(dependency)?.[1]
-    if (!source || !policy.sources.some(row => row.sha256 === source)) throw new ProfileUpgradeFailure('profile_upgrade_source_unsupported')
+    if (source ? !policy.sources.some(row => row.sha256 === source) : !repairLegacySource || !dependency?.startsWith('file:')) {
+      throw new ProfileUpgradeFailure('profile_upgrade_source_unsupported')
+    }
     const home = this.options.home(profileId)
     if (home === undefined || !ownedHome.test(home)) throw new ProfileUpgradeFailure('profile_upgrade_custom_home')
   }
@@ -195,7 +197,11 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
 
   private async baseline(entry: ProfileUpgradeJournalEntry, guard: () => void): Promise<void> {
     guard()
-    if (this.dependency(entry.profileId) !== entry.sourceDependency
+    const dependency = this.dependency(entry.profileId)
+    const sourceMatches = entry.legacySourceSpecDigest
+      ? dependency !== undefined && digest(JSON.stringify(dependency)) === entry.legacySourceSpecDigest
+      : dependency === entry.sourceDependency
+    if (!sourceMatches
       || patchDigest(this.read(entry.profileId, 'cordis.patch.yml')) !== entry.sourceRootDigest
       || await this.options.target(entry.profileId).activeGeneration() !== entry.sourceGeneration
       || capturePluginTree(join(this.options.profileRoot(entry.profileId), 'profiles/web/node_modules/ds-bot'), this.options.uid).digest !== entry.sourceTreeDigest) {
@@ -212,6 +218,7 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
     const recovery = { digest: entry.dataDigest, beforeRootDigest: data.beforeRootDigest, afterRootDigest: data.afterRootDigest }
     const participant: ProfilePluginUpgradeParticipant = {
       recovery,
+      ...(entry.legacySourceSpecDigest ? { legacySourceSpecDigest: entry.legacySourceSpecDigest } : {}),
       rewritePatch: (patch) => {
         guard()
         const doc: Document = parseDocument(patch)
@@ -277,12 +284,15 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
   }
 
   /** Inspect source facts under quiescence without publishing a journal or data mutation. */
-  private async inspectSource(profileId: string, spec: string, operationId: string, context: ExtensionExecutionContext) {
-    this.validate(profileId, 'update', spec)
+  private async inspectSource(profileId: string, spec: string, operationId: string, context: ExtensionExecutionContext, repairLegacySource?: true) {
+    this.validate(profileId, 'update', spec, repairLegacySource)
     const profile = this.options.profile(profileId), root = this.options.profileRoot(profileId)
-    const { policy, policies } = this.target(spec), dependency = this.dependency(profileId)
+    const { policy, policies, catalog } = this.target(spec), dependency = this.dependency(profileId)
     if (!dependency) throw new ProfileUpgradeFailure('profile_upgrade_source_unsupported')
-    const source = await verifyProfileRollbackArchive(join(root, 'profiles/web'), dependency, 'ds-bot', this.options.uid, true)
+    const web = join(root, 'profiles/web')
+    const legacy = repairLegacySource && !dependency.startsWith('file:.bundled-plugins/')
+      ? await verifyLegacyBundledBotSource(catalog, web, dependency, this.options.uid) : undefined
+    const source = legacy ?? await verifyProfileRollbackArchive(web, dependency, 'ds-bot', this.options.uid, true)
     context.guard(); context.signal.throwIfAborted()
     if (!policies.allows(policy, source.spec, source.digest)) throw new ProfileUpgradeFailure('profile_upgrade_source_unsupported')
     const persistence = await this.options.target(profileId).inspectExistingPersistence()
@@ -305,11 +315,12 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
       }
     }
     const facts = { operationId, profileId, bindingDigest: binding(profile), receiptDigest: receipt.digest,
-      targetSpec: spec, targetDigest: policy.plugin.sha256, sourceDependency: dependency,
+      targetSpec: spec, targetDigest: policy.plugin.sha256, sourceDependency: bundledDependencySpec(source.digest),
+      ...(legacy ? { legacySourceSpecDigest: digest(JSON.stringify(dependency)) } : {}),
       sourceTreeDigest: capturePluginTree(join(root, 'profiles/web/node_modules/ds-bot'), this.options.uid).digest,
       sourceRootDigest: patchDigest(before), sourceGeneration: persistence.generation,
       targetGeneration: this.nextGeneration(profileId, persistence.generation), sourceHome }
-    return { profile, root, policy, before, facts }
+    return { profile, root, policy, before, facts, catalog, legacy }
   }
 
   /**
@@ -318,27 +329,36 @@ export class BotProfileUpgrades implements ProfilePluginUpgradeOwner {
    * @param spec Exact target source validated during prepare and again under maintenance.
    * @param context Original extension operation lifetime.
    * @param operation Existing package executor, receiving only this operation's private data capability.
+   * @param repairLegacySource Explicitly confirmed permission to verify a legacy shipping layout.
    * @returns Verified success, read-only refusal or pre-activation restoration; uncertain publication/activation remains journaled.
    */
   async run(profileId: string, spec: string, context: ExtensionExecutionContext,
-    operation: Parameters<ProfilePluginUpgradeOwner['run']>[3]): Promise<{ state: 'succeeded' | 'failed' }> {
-    this.validate(profileId, 'update', spec)
+    operation: Parameters<ProfilePluginUpgradeOwner['run']>[3], repairLegacySource?: true): Promise<{ state: 'succeeded' | 'failed' }> {
+    this.validate(profileId, 'update', spec, repairLegacySource)
     const operationId = context.operationId
     if (!operationId) throw new ProfileUpgradeFailure('profile_upgrade_receipt_required')
     return this.options.workers.withProfileMaintenance(profileId, async (permit) => {
       context.guard(); context.signal.throwIfAborted()
       let source: Awaited<ReturnType<BotProfileUpgrades['inspectSource']>>
-      try { source = await this.inspectSource(profileId, spec, operationId, context) } catch (error) {
+      try { source = await this.inspectSource(profileId, spec, operationId, context, repairLegacySource) } catch (error) {
         // No package, configuration, data copy or journal publication has begun.
         console.warn(`[profile-upgrade] ${operationId} source refused: ${error instanceof ProfileUpgradeFailure ? error.code : 'source_unavailable'}`)
         return { state: 'failed' }
       }
       context.guard(); context.signal.throwIfAborted()
-      const { profile, root, policy, before, facts } = source
+      const { profile, root, policy, before, facts, catalog, legacy } = source
       // A journal publication error is uncertain; it must not take the read-only failure path above.
       const entry = this.options.journal.create(facts)
       const guard = this.guard(entry, permit, context)
       try {
+        if (legacy) {
+          guard()
+          const web = join(root, 'profiles/web')
+          catalog.materialize(legacy.plugin, web)
+          const retained = await verifyProfileRollbackArchive(web, entry.sourceDependency, 'ds-bot', this.options.uid, true)
+          if (retained.spec !== legacy.spec) throw new ProfileUpgradeFailure('profile_upgrade_source_changed')
+          guard()
+        }
         this.options.journal.writeBlob(entry, 'before-root', Buffer.from(JSON.stringify(before)))
         const bot = this.bot(entry).prepare(operationId, guard)
         // An interrupted preparation is restored without replaying the export or publishing this copy.
