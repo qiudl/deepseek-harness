@@ -135,6 +135,8 @@ export interface WindowsDesktopHostBaseConfig extends Omit<
   readonly maximumJournalBytes: number
   /** Explicit receipt capacity enables MCP extensions; omission retains the existing local-only composition. */
   readonly maximumExtensionReceiptBytes?: number
+  /** Enable private-twin controls for attested Account Profile workers. */
+  readonly enablePrivateTwin?: boolean
   readonly profileReadyTimeoutMs: number
   readonly profileAbortTimeoutMs: number
 }
@@ -359,6 +361,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
       ?? (() => loadWindowsProfileListenerAttestor({ ...nativeOptions, loadKoffi }))
   )()
   const profileWorkerOptions = {
+    ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
     nodeExecutablePath: config.nodeExecutablePath,
     dshEntrypointPath: config.dshEntrypointPath,
     attestListener,
@@ -451,6 +454,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
         if (claimMarker.pending(profile.profileId)) throw new HostAuthorityError('unavailable')
         await workers.ensure({
           profileId: profile.profileId,
+          ...(profile.kind === 'account' ? { allowPrivateTwin: true as const } : {}),
           profileRoot: prepared.profileRoot,
           credentialHandle: profile.keyHandle,
           pluginRoots: prepared.pluginRoots,
@@ -609,7 +613,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
       const extensionOperations = extensionExecutor && config.maximumExtensionReceiptBytes !== undefined
         ? new ProfileExtensionOperations(new WindowsExtensionReceipts({
           root: win32.join(config.root, 'control'), userSid, bindings, maximumBytes: config.maximumExtensionReceiptBytes,
-        }), extensionExecutor, clock) : undefined
+        }), extensionExecutor, clock, diagnostics) : undefined
       const remoteSession = (profileId: string, command: Parameters<typeof executeRemoteSessionCommand>[0]['command'], signal: AbortSignal) =>
         executeRemoteSessionCommand({ authority: commandAuthority, workers, profileId, command, signal })
       const authority = new HostControlAuthority({
@@ -624,6 +628,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
           schemaGeneration: config.schemaGeneration,
         },
         host,
+        ...(config.enablePrivateTwin === true
+          ? { privateTwinWorkerReceiver: workers.privateTwinWorkerReceiver.bind(workers) } : {}),
         createTwinBindingReceiptStore: (profileId) => {
           if (!registry.resolveProfile(profileId as never)) throw new HostAuthorityError('stale')
           return new TwinBindingReceipts({ profileId, installationId: config.installationId,
@@ -664,8 +670,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
           kinds: plugin ? ['plugin', 'mcp'] as const : ['mcp'] as const,
           ...(plugin ? { pluginRemove: true, pluginUpdate: true, pluginToggle: true } : {}),
           mcpRemove: true, mcpUpdate: true,
-          inventory: (profileId: string, kind: HostExtensionKind, signal?: AbortSignal) =>
-            extensionExecutor.inventory(profileId, kind, signal),
+          inventory: (profileId: string, kind: HostExtensionKind, signal?: AbortSignal, versions?: boolean) =>
+            extensionExecutor.inventory(profileId, kind, signal, versions),
         } } : {}),
         profilePersistenceGeneration: () => 1,
         now: () => clock.now(),

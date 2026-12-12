@@ -174,6 +174,8 @@ MCP configuration parsing and runtime acknowledgement share one executor across 
 
 ## Runtime invariants
 
+Windows managed startup passes `enablePrivateTwin` to the shared Profile worker factory. Attested Account Profiles use the named-pipe control connection for private-twin operations and can recover receipts when the client negotiates that capability.
+
 `profile.collaboration_delivery` captures the currently authorized Account worker on its first fragment and rechecks that worker and Account on every fragment and after persistence. Across connections the Host reserves at most four uploads and 4 MiB, expires uploads after 30 seconds and retains reservations until cancelled writes settle. It signs only a matching durable original-Profile descriptor; reconnect retries recover the Profile's first commit. The client verifies the signature, Account, process, complete immutable body digest and progress offsets. Unix and Windows startup advertise this capability only when the private receiver is installed; cloud acknowledgement remains a separate operation.
 
 No runtime invariant companion is published: filesystem and wire commit points validate owned state, while lease and crash behavior are covered by integration tests.

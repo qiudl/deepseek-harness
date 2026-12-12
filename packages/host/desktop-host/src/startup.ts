@@ -297,6 +297,7 @@ export function windowsDesktopHostConfig(config: Config): WindowsDesktopHostPriv
     deviceIndexKeyPath: config.deviceIndexKeyPath,
     accountKeyringPath: config.accountKeyringPath,
     accountKeyringSha256: config.accountKeyringSha256,
+    ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
     installationPrivateKeyPath: config.installationPrivateKeyPath,
     installationPublicKey: config.installationPublicKey,
     installationId: config.installationId,
@@ -891,7 +892,7 @@ export async function startDesktopHostApplication(
         pluginRemove: pluginExecutor !== undefined, pluginUpdate: pluginExecutor !== undefined, pluginToggle: pluginExecutor !== undefined,
         skillArchives: true, skillRemove: true, skillReplace: true, skillFiles: true, skillInvocation: true,
         mcpRemove: true, mcpUpdate: true,
-        inventory: (profileId, kind, signal) => executor.inventory(profileId, kind, signal) },
+        inventory: (profileId, kind, signal, versions) => executor.inventory(profileId, kind, signal, versions) },
       recoveryMaterialsPersistenceGeneration: async (profileId, signal) => {
         signal.throwIfAborted()
         const existing = await targetFor(profileId).inspectExistingPersistence()

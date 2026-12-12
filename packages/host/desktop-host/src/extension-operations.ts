@@ -3,6 +3,8 @@ import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, open
 import { join } from 'node:path'
 import { validPluginPackageRecovery, type PluginPackageRecovery } from './plugin-package-recovery.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
+import type { HostDiagnostics } from './host-diagnostics.ts'
+import { HostAuthorityError } from './types.ts'
 
 export type ExtensionKind = 'plugin' | 'mcp' | 'skill'
 /** Bounded source of the default-preset winner after removing a local Skill. */
@@ -100,6 +102,30 @@ const kinds = ['plugin', 'mcp', 'skill']
 function uuid(value: unknown): string {
   if (typeof value !== 'string' || !UUID.test(value)) throw new Error('invalid_input')
   return value
+}
+const EXTENSION_FAILURE_REASONS = new Set([
+  'invalid_checkpoint', 'invalid_recovery', 'invalid_package_intent', 'invalid_input', 'unauthorized', 'stale', 'busy',
+  'upgrade_required', 'expired', 'missing_receipt', 'revision_conflict', 'plugin_scope_changed', 'plugin_target_changed',
+  'plugin_bundle_missing', 'plugin_version_mismatch', 'plugin_state_changed', 'plugin_update_requires_enabled',
+  'plugin_not_managed_dependency', 'plugin_entry_conflict', 'plugin_already_installed', 'plugin_removal_unconfirmed',
+  'plugin_toggle_unsupported', 'unsafe_plugin_state', 'unsafe_profile', 'invalid_profile_manifest', 'invalid_plugin_policy',
+  'bundled_plugin_unavailable', 'profile_upgrade_policy_unavailable', 'profile_upgrade_source_unsupported',
+  'profile_upgrade_recovery_required', 'invalid_runtime_response', 'runtime_response_too_large',
+  'plugin_install_failed', 'plugin_install_timeout', 'plugin_launch_failed', 'plugin_termination_failed',
+  'plugin_authority_revoked', 'invalid_plugin_command', 'invalid_build_approval', 'unsafe_plugin_policy',
+  'build_policy_conflict', 'invalid_plugin_binary', 'unsafe_plugin_directory',
+])
+const NODE_FAILURE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY', 'EMFILE', 'ENOSPC'])
+function extensionFailureReason(error: unknown): string {
+  if (error instanceof HostAuthorityError) return error.diagnosticReason ?? error.code
+  if (error instanceof Error && EXTENSION_FAILURE_REASONS.has(error.message)) return error.message
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string' && NODE_FAILURE_CODES.has(error.code)) {
+    return `node_${error.code.toLowerCase()}`
+  }
+  if (error instanceof Error && error.name === 'AbortError') return 'aborted'
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return message ? `error_${createHash('sha256').update(message).digest('hex').slice(0, 16)}` : 'executor_failed'
 }
 /** @param input Durable metadata decoded from private storage. @returns Nothing; rejects invalid receipt fields. */
 export function validateExtensionReceipt(input: unknown): asserts input is ExtensionReceipt {
@@ -233,6 +259,7 @@ export class ProfileExtensionOperations {
     private readonly store: ExtensionReceiptStore,
     private readonly executor: ExtensionExecutor,
     private readonly clock: { now(): number },
+    private readonly diagnostics?: HostDiagnostics,
   ) {}
 
   /**
@@ -450,17 +477,29 @@ export class ProfileExtensionOperations {
         : await this.executor.execute(plan.profileId, plan.payload, context)
       state = result.state; skillSource = result.skillSource
       if (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)) state = 'unknown'
-    } catch { state = 'unknown' }
+    } catch (error) {
+      this.diagnostics?.record({ event: 'control-session', method: 'profile.extensions', reason: extensionFailureReason(error) })
+      state = 'unknown'
+    }
     finish(state, state === 'unknown' ? 'executor_failed' : undefined)
   }
   private restoredBy(receipt: ExtensionReceipt): string | undefined {
     const target = receipt.restores ?? receipt.operationId
     return this.store.list(receipt.profileId).find(item => item.restores === target && item.state === 'succeeded')?.operationId
   }
+  private earlierDuplicatePackageInstall(item: ExtensionReceipt, target: ExtensionReceipt): boolean {
+    const left = item.pluginPackage, right = target.pluginPackage
+    if (!left || !right) return false
+    return item.createdAt < target.createdAt && left.action === 'install' && right.action === 'install'
+      && left.upgrade === undefined && right.upgrade === undefined && left.stage === 'command_completed'
+      && right.stage === 'command_completed' && JSON.stringify(left) === JSON.stringify(right)
+  }
   private blocked(profileId: string, restores?: string, excluding?: string): boolean {
+    const recoveryTarget = restores ? this.store.read(restores) : undefined
     return this.store.list(profileId).some((item) => {
       if (item.operationId === excluding || this.recover(item).state !== 'unknown' || this.restoredBy(item)) return false
       if (restores && (item.operationId === restores || item.restores === restores) && !this.jobs.has(item.operationId)) return false
+      if (recoveryTarget && this.earlierDuplicatePackageInstall(item, recoveryTarget)) return false
       return true
     })
   }

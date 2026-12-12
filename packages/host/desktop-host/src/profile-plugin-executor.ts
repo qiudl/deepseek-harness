@@ -194,7 +194,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     return createHash('sha256').update(JSON.stringify(values)).digest('hex')
   }
   /** @param profileId Selected Profile. @returns Declared bundle names with opaque IDs, without filesystem paths. */
-  inventory(profileId: string): Promise<{ id: string; name: string; transport: string; plugin_state?: 'enabled' | 'disabled' | 'mixed' | 'unsupported' }[]> {
+  inventory(profileId: string, versions = false): Promise<{ id: string; name: string; transport: string; plugin_version?: string; plugin_state?: 'enabled' | 'disabled' | 'mixed' | 'unsupported' }[]> {
     return Promise.resolve().then(() => {
       const manifest = this.manifest(profileId)
       const bundles: unknown = record(record(manifest.dsh).profile).bundles
@@ -212,10 +212,31 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
             state = !plan.previousDisabled.length ? 'enabled' : !plan.previousExpected.length ? 'disabled' : 'mixed'
           } catch { /* Unsupported composition is visible but cannot be toggled. */ }
         }
+        const version = versions ? this.installedVersion(profileId, name) : undefined
         return { id: createHash('sha256').update(name).digest('hex'), name, transport: 'bundle',
-          ...(state === undefined ? {} : { plugin_state: state }) }
+          ...(state === undefined ? {} : { plugin_state: state }),
+          ...(version === undefined ? {} : { plugin_version: version }) }
       })
     })
+  }
+  /** Read installed metadata only; neither the dependency spec nor a ledger proves loaded code. */
+  private installedVersion(profileId: string, name: string): string | undefined {
+    try {
+      const root = this.root(profileId)
+      let directory = join(root, 'profiles/web')
+      for (const part of ['node_modules', ...name.split('/')]) {
+        directory = join(directory, part)
+        if (this.options.windows) assertWindowsExtensionDirectory(this.options.windows, directory)
+        else {
+          const stat = lstatSync(directory)
+          if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== this.options.uid || (stat.mode & 0o022) !== 0) return undefined
+        }
+      }
+      const manifest = record(JSON.parse(this.read(root, `profiles/web/node_modules/${name}/package.json`) ?? 'null'))
+      return manifest.name === name && typeof manifest.version === 'string' && manifest.version.length <= 64
+        && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.test(manifest.version)
+        ? manifest.version : undefined
+    } catch { return undefined }
   }
   private async publishPatch(profileId: string, next: string | null, previous: string | null, expectedRevision: string,
     guard: () => void, relative = 'profiles/web/cordis.patch.yml'): Promise<string> {
