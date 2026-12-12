@@ -25,6 +25,24 @@ it('REQ-20261117-0005 permits additive reader defaults and revision growth while
   expect(() =>{  assertBotUpgradePreserved(inspectBotUpgradeState(bytes(old)), inspectBotUpgradeState(bytes(next))) }).not.toThrow()
 })
 
+it('REQ-20261212-0010 accepts a project role revision that follows the same roster revision', () => {
+  const old = { ...fixture(), slarkProjectRole: { revision: 2, homeBotId: 'bot', assignments: { bot: 'fixture-assignment' } } }
+  const next = { ...old, revision: 3, slarkProjectRole: { ...old.slarkProjectRole, revision: 3 } }
+  expect(() => assertBotUpgradePreserved(inspectBotUpgradeState(bytes(old)), inspectBotUpgradeState(bytes(next))))
+    .not.toThrow()
+})
+
+it('rejects a mismatched role revision and any change to an existing role assignment', () => {
+  const old = { ...fixture(), slarkProjectRole: { revision: 2, homeBotId: 'bot', assignments: { bot: 'fixture-assignment' } } }
+  for (const next of [
+    { ...old, revision: 3 },
+    { ...old, revision: 3, slarkProjectRole: { ...old.slarkProjectRole, revision: 4 } },
+    { ...old, revision: 1, slarkProjectRole: { ...old.slarkProjectRole, revision: 1 } },
+    { ...old, revision: 3, slarkProjectRole: { ...old.slarkProjectRole, revision: 3, assignments: { bot: 'another-assignment' } } },
+  ]) expect(() => assertBotUpgradePreserved(inspectBotUpgradeState(bytes(old)), inspectBotUpgradeState(bytes(next))))
+    .toThrow('bot_upgrade_data_loss')
+})
+
 it.each(['history', 'session', 'settings', 'attachment', 'pending', 'relay', 'unknown'])
 ('REQ-20261117-0005 rejects a target that loses or changes %s', (field) => {
   const old = { ...fixture(), futureExtension: { keep: 'opaque value' } }, next = structuredClone(old)
