@@ -480,7 +480,8 @@ describe('Desktop remote Session bridge', () => {
     const signal = new AbortController().signal
     await expect(executor.execute(send, signal)).resolves.toEqual(result)
     await expect(executor.execute(receipt, signal)).resolves.toEqual(result)
-    await expect(executor.execute({ ...send, request: { ...request, roomId: 'other-room' } }, signal))
+    const mismatched = parseHostBotRoomSubmission({ ...request, roomId: 'other-room' })
+    await expect(executor.execute({ ...send, request: mismatched }, signal))
       .rejects.toThrow('desktop Bot room: Session mismatch')
     expect(botRoom).toHaveBeenCalledTimes(2)
     expect(invoke).not.toHaveBeenCalled()
