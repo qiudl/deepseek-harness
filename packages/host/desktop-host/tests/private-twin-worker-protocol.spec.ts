@@ -153,6 +153,8 @@ it('keeps the original attestation failure reason in the closed Worker result', 
   expect(parsePrivateTwinWorkerResult(unavailable)).toEqual(unavailable)
   expect(() => parsePrivateTwinWorkerResult({ ...rejected, reason: 'unknown' }))
     .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerResult({ ...unavailable, code: 'twin_offline' }))
+    .toThrow('invalid_private_twin_worker_frame')
 })
 
 it('carries receipt recovery only on Worker replies to an opted-in claim', () => {
