@@ -59,10 +59,13 @@ describe('profile worker child process', () => {
   it('issues a private capability only to the managed Profile worker', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-private-twin-profile-'))
     const entry = join(root, 'worker.mjs')
+    const responseClosed = join(root, 'main-bot-response-closed')
     const ticket = Buffer.alloc(32, 72).toString('base64url')
     const cookie = `dsh-auth-${'a'.repeat(43)}=v1.${'b'.repeat(8)}.${'c'.repeat(43)}; Max-Age=60; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT; HttpOnly; SameSite=Strict`
     writeFileSync(entry, `
       import { createServer } from 'node:http'
+      import { writeFileSync } from 'node:fs'
+      let mainBotRequests = 0
       const server = createServer(async (req, res) => {
         if (req.url === '/?token=fixture') return res.writeHead(303, { location: '/', 'set-cookie': ${JSON.stringify(cookie)} }).end()
         if (req.url !== '/internal/slark-private-twin') return res.writeHead(req.headers.cookie ? 200 : 401).end()
@@ -80,7 +83,12 @@ describe('profile worker child process', () => {
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
             operation: 'read', ticket: ${JSON.stringify(ticket)}, receipt: ${JSON.stringify(ticket)}, botId: 'bot',
             sessionId: 'part', sourceMessageId: 'user', callId: 'call', rootCallId: 'call', receiptRecovery: true } }))
-        if (value.operation === 'main-bot') return res.writeHead(409).end()
+        if (value.operation === 'main-bot') {
+          if (++mainBotRequests === 1) return res.writeHead(409).end()
+          res.once('close', () => writeFileSync(${JSON.stringify(responseClosed)}, 'closed', { mode: 0o600 }))
+          res.writeHead(501).write('legacy Worker does not implement main-bot')
+          return
+        }
         if (value.operation === 'finish' && value.result.state === 'unavailable')
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
             completed: value.result.code === 'parent_rejected' && value.result.reason === 'main_bot_attestation_unavailable' }))
@@ -151,6 +159,8 @@ describe('profile worker child process', () => {
       request: { operation: 'read', ticket, receipt: ticket, receiptRecovery: true },
     })
     await expect(call({ operation: 'main-bot' }, signal)).resolves.toEqual({ unavailable: true })
+    await expect(call({ operation: 'main-bot' }, signal)).resolves.toEqual({ unavailable: true })
+    await vi.waitFor(() => { expect(readFileSync(responseClosed, 'utf8')).toBe('closed') })
     await expect(call({ operation: 'check', ticket }, signal)).resolves.toEqual({ current: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: '"'.repeat(131072) } }, signal))
       .resolves.toEqual({ completed: true })
