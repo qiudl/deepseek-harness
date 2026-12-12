@@ -120,6 +120,44 @@ it('reuses capacity after the original worker reports settlement while its liste
   await expect(peer()).resolves.toEqual({ state: 'verified' })
 })
 
+it('keeps an early Worker settlement when the original HTTP reply has no receipt', async () => {
+  const subscriptions = new Map<string, () => void>()
+  let completed = 0, settlementPolls = 0
+  const origin = await listener((req, res) => {
+    const prepared = req.headers['x-dsh-native-prepare']
+    if (typeof prepared === 'string') {
+      res.writeHead(204, { 'x-dsh-native-prepared': prepared }).end()
+      return
+    }
+    if (req.headers['x-dsh-native-settlement']) {
+      settlementPolls++
+      res.writeHead(409).end()
+      return
+    }
+    const nonce = req.headers['x-dsh-native-drain']
+    const settle = typeof nonce === 'string' ? subscriptions.get(nonce) : undefined
+    if (!settle) { res.writeHead(409).end(); return }
+    settle()
+    completed++
+    res.writeHead(200).end('{"state":"verified"}')
+  })
+  const exited = new AbortController(), drain = new NativeRoomDrain()
+  onTestFinished(() => { exited.abort() })
+  const worker = { origin, token, exited: exited.signal, stopped: () => false,
+    signal: new AbortController().signal, cancelUnsettledRequest: true,
+    subscribeSettlement: (nonce: string, callback: () => void) => {
+      subscriptions.set(nonce, callback)
+      return () => { subscriptions.delete(nonce) }
+    },
+  }
+  for (let index = 0; index < 9; index++) {
+    await expect(drain.run(worker, post => post('/operations', {}))).rejects.toMatchObject({ code: 'upgrade_required' })
+    expect(subscriptions.size).toBe(0)
+  }
+  expect(completed).toBe(9)
+  expect(settlementPolls).toBe(0)
+})
+
 async function fixture() {
   const releases: (() => void)[] = [], starts: (() => void)[] = []
   const tasks: Promise<void>[] = [], operations: Promise<unknown>[] = []
