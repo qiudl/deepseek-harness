@@ -353,7 +353,7 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
 
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
     expect(h.cloudCalls()).toBe(1)
-    expect(() => h.options.captureCurrentLease().assertCurrent()).not.toThrow()
+    expect(() => { h.options.captureCurrentLease().assertCurrent() }).not.toThrow()
     expect(directoryState(h.pluginHome)).toEqual(before)
     expect(h.journal.read(h.candidate.entryId)).toEqual(original)
   })
