@@ -171,7 +171,7 @@ it.each([
   expect(readRuntimeEntryFrontier(h.path).effectHead).toBe('2')
   h.journal.close()
 
-  const db = new DatabaseSync(h.path, { enableForeignKeyConstraints: false })
+  const db = new DatabaseSync(h.path, { enableForeignKeyConstraints: false, defensive: false })
   try {
     const readCatalog = () => db.prepare("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
     const catalog = readCatalog()
@@ -184,11 +184,7 @@ it.each([
     const row = db.prepare(`SELECT rowid FROM ${table} WHERE entry_id=?`).get(entryId)
     if (typeof row?.rowid !== 'number') throw Error('missing second fixture row')
 
-    // The release Node supports this method even when workspace types predate it.
-    const enableDefensive: unknown = Reflect.get(db, 'enableDefensive')
-    if (typeof enableDefensive !== 'function') throw Error('SQLite fixture requires enableDefensive')
     // Create an invalid storage class in the isolated fixture, then restore its complete catalog.
-    Reflect.apply(enableDefensive, db, [false])
     db.exec('PRAGMA writable_schema=ON')
     db.prepare('UPDATE sqlite_master SET sql=? WHERE name=?').run(definition.replace(/ STRICT$/, ''), table)
     db.exec(`PRAGMA writable_schema=RESET; BEGIN; DROP TRIGGER ${trigger}`)
@@ -197,7 +193,6 @@ it.each([
     db.exec('COMMIT; PRAGMA writable_schema=ON')
     db.prepare('UPDATE sqlite_master SET sql=? WHERE name=?').run(definition, table)
     db.exec('PRAGMA writable_schema=RESET')
-    Reflect.apply(enableDefensive, db, [true])
 
     expect(readCatalog()).toEqual(catalog)
     expect(db.prepare(`SELECT typeof(${column}) AS storage_class FROM ${table} WHERE rowid=?`).get(row.rowid)?.storage_class)
@@ -240,7 +235,7 @@ it('recognizes an incomplete earlier draft v2 without silently altering tables o
   expect(snapshot(h.root)).toEqual(before)
 })
 
-function publicationFixture() {
+function publicationFixture({ reserveBeforeEntry = false } = {}) {
   const h = harness(), now = Date.now()
   const g = { ...fixture.value.metadata.consumerGrantMetadata, grantIssuedAt: now - 1000, grantExpiresAt: now + 60000 }
   const keys = ['namespaceId', 'consumerCommandId', 'commandDigest', 'consumerAttemptId', 'consumerStepGrantId',
@@ -251,6 +246,7 @@ function publicationFixture() {
     grantExpiresAt: g.grantExpiresAt, consumerGrantDigest: g.consumerGrantDigest })
   const proof = { ...fixture.value, issuedAt: now, expiresAt: now + 60000,
     metadata: { ...fixture.value.metadata, binding, consumerGrantMetadata: g } }
+  if (reserveBeforeEntry) h.journal.retainMetadataAuthorization(proof, () => true)
   const original = h.journal.commitOriginalInvocationEntry(driverWrite(binding), () => true)
   const vector = JSON.parse(readFileSync(new URL('../../../host/control-protocol/tests/fixtures/project-operation-runtime-entry-v1.json', import.meta.url), 'utf8')) as { values: { observation: RuntimeEntryObservation; attribution: RuntimeEntryAttribution } }
   const observedAt = Date.now(), observation = parseRuntimeEntryObservation({ ...vector.values.observation,
@@ -267,6 +263,16 @@ function publicationFixture() {
     payloadDigest: mapping.payloadDigest })
   return { ...h, proof, original, pair: { observation, attribution } }
 }
+
+it('commits and publishes an original entry after reserving its metadata budget', () => {
+  const { journal, path, proof, original, pair } = publicationFixture({ reserveBeforeEntry: true })
+  const { entryId, binding } = original.receipt
+  expect(readRuntimeEntryMetadataAuthorization(path, binding.consumerCommandId)).toEqual(proof)
+  expect(journal.retainPublicationPair(entryId, pair, () => true)).toEqual(pair)
+  journal.close()
+  expect(readRuntimeEntryWitness(path, entryId)).toEqual(original)
+  expect(readRuntimeEntryPublicationPair(path, entryId)).toEqual(pair)
+})
 
 it('requires a budget reservation for the original pair and keeps it immutable through quota saturation and restart', () => {
   const h = publicationFixture()
