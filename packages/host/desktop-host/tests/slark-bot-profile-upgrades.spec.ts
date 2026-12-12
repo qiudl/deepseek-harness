@@ -26,7 +26,12 @@ const posixIt = it.skipIf(process.platform === 'win32') // These are the POSIX p
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 type Failure = 'none' | 'install' | 'after-activation' | 'after-selection' | 'rollback-interrupted' | 'store-loss' | 'preparation' | 'revoked'
 
-async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind: 'local-anonymous' | 'account' = 'local-anonymous', legacy = false) {
+async function fixture(
+  failure: Failure = 'none',
+  sourceVersion = '0.2.0',
+  kind: 'local-anonymous' | 'account' = 'local-anonymous',
+  legacy?: { location: 'default' | 'runtime'; manifestVersion?: string },
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bot-profile-upgrade-')))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const uid = process.getuid!(), profileRoot = join(root, 'profile'), control = join(root, 'control')
@@ -37,7 +42,10 @@ async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind:
   const source = async (version: string, target: boolean) => {
     const staging = join(root, `code-${version}`), pkg = join(staging, 'package')
     await mkdir(join(pkg, 'src/host'), { recursive: true, mode: 0o700 })
-    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'ds-bot', version, type: 'module', dsh: { bundle: { patch: 'cordis.patch.yml' } } }), { mode: 0o600 })
+    const manifestVersion = target ? version : legacy?.manifestVersion ?? version
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({
+      name: 'ds-bot', version: manifestVersion, type: 'module', dsh: { bundle: { patch: 'cordis.patch.yml' } },
+    }), { mode: 0o600 })
     await writeFile(join(pkg, 'cordis.patch.yml'), '- insert: [{id: bot, name: ds-bot}]\n', { mode: 0o600 })
     await writeFile(join(pkg, 'src/host/constants.js'), 'export const TEXT_KEPT=2000\n', { mode: 0o600 })
     await writeFile(join(pkg, 'src/host/store.js'), `import {readFile,writeFile} from 'node:fs/promises';
@@ -54,8 +62,8 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
     repository: 'https://example.com/fixture', sourceSha: '1'.repeat(40), entryIds: ['bot'] }
   const oldRow = { ...row, version: old.version, file: `ds-bot-${old.version}.tgz`, sha256: old.sha256 }
   const defaultResources = join(appResources, 'dsh-default-plugins')
-  const legacyArchive = join(defaultResources, oldRow.file)
-  if (legacy) {
+  const legacyArchive = legacy?.location === 'runtime' ? old.file : join(defaultResources, oldRow.file)
+  if (legacy?.location === 'default') {
     await mkdir(defaultResources, { mode: 0o700 })
     await cp(old.file, legacyArchive)
     await writeFile(join(defaultResources, 'catalog.v1.json'), JSON.stringify({ schemaVersion: 1, plugins: [oldRow] }), { mode: 0o600 })
@@ -220,8 +228,8 @@ await writeFile(rt.statePath,JSON.stringify(state));};rt.ctx.effect(()=>()=>Prom
     calls: () => ({ installCalls, rollbackCalls }), changeOwner: () => { profile = { ...profile, personIndex: 'another-owner' } }, id }
 }
 
-posixIt('requires explicit legacy upgrade intent and preserves the original account data', async () => {
-  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+posixIt.each(['default', 'runtime'] as const)('requires explicit legacy intent for the %s archive and keeps original account data', async (location) => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', { location })
   await expect(f.start()).rejects.toThrow('profile_upgrade_source_unsupported')
   await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
   const op = await f.start(true)
@@ -232,7 +240,7 @@ posixIt('requires explicit legacy upgrade intent and preserves the original acco
 })
 
 posixIt('refuses a legacy lockfile pointing at a different archive before any Profile write', async () => {
-  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+  const f = await fixture('none', '0.3.8-slark.0', 'account', { location: 'default' })
   const lock = join(f.web, 'pnpm-lock.yaml')
   const content = await readFile(lock, 'utf8')
   await writeFile(lock, content.replace(/version: .*$/mu, 'version: "file:elsewhere.tgz"'))
@@ -242,8 +250,19 @@ posixIt('refuses a legacy lockfile pointing at a different archive before any Pr
   await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
+posixIt('rejects a legacy archive whose package version disagrees with the catalog', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', {
+    location: 'runtime', manifestVersion: '0.3.8-slark.9',
+  })
+  await expect(f.start(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+  expect(f.journal.entries(f.id)).toEqual([])
+  expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
+  await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 posixIt('restores verified legacy code and source data before activation', async () => {
-  const f = await fixture('install', '0.3.8-slark.0', 'account', true)
+  const f = await fixture('install', '0.3.8-slark.0', 'account', { location: 'default' })
   const op = await f.start(true)
   expect(f.receipts.read(op)?.state).toBe('failed')
   expect(f.journal.read(f.id, op).phase).toBe('restored')
