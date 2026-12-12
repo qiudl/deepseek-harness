@@ -56,7 +56,9 @@ export class NativeRoomDrain {
               method: 'POST', redirect: 'error',
               headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-cancel': nonce },
               signal: AbortSignal.any([worker.exited, AbortSignal.timeout(3000)]),
-            }).catch(() => undefined)
+            }).then((result) => {
+              if (result.status !== 204) bodyCancellation.abort()
+            }, () => { bodyCancellation.abort() })
           }
           if (worker.cancelReceiver) {
             worker.signal.addEventListener('abort', cancelReceiver, { once: true })

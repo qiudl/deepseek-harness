@@ -114,7 +114,7 @@ dsh --profile web --no-open --host "$(hostname -i | awk '{print $1}')" --public-
 
 `/internal/desktop-native-room-operations` 使用同一私有 worker token 调用该服务有界的加入、消息分页、确认与离开操作。入口校验命令及响应的准确字段，每页最多返回三条消息。浏览器 Cookie 不能授权此入口。
 
-同一入口调用 `roomTurns` 和 `acknowledgeTurns` 读取和确认原生回合队列。协商后的转发页面可包含原始父回合。镜像评审需要可选的 `mirrorMembership` 成员名单 provider 和 `submitMirrorMembership` 提交 provider。提交操作接收绑定到原私有请求的 Profile 取消信号，Host 保留对 worker 终态回执的等待。
+同一入口调用 `roomTurns` 和 `acknowledgeTurns` 读取和确认原生回合队列。协商后的转发页面可包含原始父回合。镜像评审需要可选的 `mirrorMembership` 成员名单 provider 和 `submitMirrorMembership` 提交 provider。Profile 撤权会发出针对原私有请求的取消信号。取消投递失败时，Host 会关闭原请求，并保留执行名额，直到 worker 回报终态或退出。
 
 `/internal/desktop-native-room-operations` 还只通过 Host 专用的 `profile.native_agent_result` 能力接收有界的 `agent-result-chunk`。Host 在转发给 Profile 前检查当前 Account、Slark 签名结果票据及仍有效的 Slark 轮次。Profile 按轮次组装完整回复、验证摘要、保存一条房间结果，并发布一条群 Session 消息。重复分块返回已保存的回执。
 

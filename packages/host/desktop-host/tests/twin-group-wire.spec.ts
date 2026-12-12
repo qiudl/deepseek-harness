@@ -20,7 +20,7 @@ import { ProfileRegistry } from '../src/profile-registry.ts'
 import { HostControlAuthority, UnixHostClient } from '../src/unix-transport.ts'
 import { registryFileFixture } from './registry-file-fixture.ts'
 import { NativeRoomDrain } from '../src/native-room-drain.ts'
-import { handleDesktopNativeRoomOperationRequest } from '../../../bundle/web-app/src/desktop-native-room-operations.ts'
+import { createDesktopNativeRoomOperations } from '../../../bundle/web-app/src/desktop-native-room-operations.ts'
 
 async function fixture(supported = true) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-twin-groups-'))
@@ -488,8 +488,11 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const token = 'A'.repeat(43)
   const exited = new AbortController()
   const drain = new NativeRoomDrain()
+  const operations = createDesktopNativeRoomOperations()
+  let rejectCancellation = false
   const server = createServer((req, res) => {
-    void handleDesktopNativeRoomOperationRequest(req, res, token, (_command, signal) => {
+    if (rejectCancellation && req.headers['x-dsh-native-cancel']) { res.writeHead(503).end(); return }
+    void operations.handle(req, res, token, (_command, signal) => {
       workerSignal = signal
       return new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => { reject(Error('worker_cancelled')) }, { once: true })
@@ -498,6 +501,7 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   })
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   onTestFinished(async () => {
+    operations.dispose()
     exited.abort()
     server.closeAllConnections()
     await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
@@ -515,17 +519,28 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   expect(refused.status).toBe(422)
   expect(refused.headers.get('x-dsh-native-settled')).toBe(nonce)
   expect(workerSignal).toBeUndefined()
-  f.operate.mockImplementationOnce(async (_profile, target, signal) =>
+  f.operate.mockImplementation(async (_profile, target, signal) =>
     drain.run({ origin, token, signal, stopped: () => false, exited: exited.signal, cancelReceiver: true }, async (post) => {
       const response = await post(route, target)
       if (!response.ok) throw Error('worker_refused')
       return { state: 'verified' }
     }))
+  for (const unavailable of [false, true]) {
+    rejectCancellation = unavailable
+    workerSignal = undefined
+    const pending = f.client.operateNativeRoom({ ...f.input, command: submit })
+    const rejected = expect(pending).rejects.toMatchObject({ code: 'stale' })
+    await vi.waitFor(() => { expect(workerSignal).toBeInstanceOf(AbortSignal) })
+    expect(workerSignal?.aborted).toBe(false)
+    f.host.revokeProfile(f.profile.profileId)
+    await rejected
+    await vi.waitFor(() => { expect(workerSignal?.aborted).toBe(true) })
+  }
+  workerSignal = undefined
   const pending = f.client.operateNativeRoom({ ...f.input, command: submit })
-  const rejected = expect(pending).rejects.toMatchObject({ code: 'stale' })
+  const rejected = expect(pending).rejects.toMatchObject({ code: 'unavailable' })
   await vi.waitFor(() => { expect(workerSignal).toBeInstanceOf(AbortSignal) })
-  expect(workerSignal?.aborted).toBe(false)
-  f.host.revokeProfile(f.profile.profileId)
+  operations.dispose()
+  expect(workerSignal?.aborted).toBe(true)
   await rejected
-  await vi.waitFor(() => { expect(workerSignal?.aborted).toBe(true) })
 })
