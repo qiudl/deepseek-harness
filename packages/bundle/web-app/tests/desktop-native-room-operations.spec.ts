@@ -254,19 +254,19 @@ it.each([true, false])('closes unread native room requests on disposal (closed a
   if (alreadyClosed) lifetime.abort()
   const entered = Promise.withResolvers<IncomingMessage>()
   const run = vi.fn(async () => ({ state: 'verified' }))
+  const handlerErrors: unknown[] = []
   let handling = Promise.resolve()
   const server = createServer((req, res) => {
     handling = handleDesktopNativeRoomOperationRequest(req, res, token, run, lifetime.signal)
+      .catch((error: unknown) => { handlerErrors.push(error) })
     entered.resolve(req)
   })
   onTestFinished(async () => {
     lifetime.abort()
     server.closeAllConnections()
-    try {
-      await handling
-    } finally {
-      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
-    }
+    await handling
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    expect(handlerErrors).toEqual([])
   })
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`

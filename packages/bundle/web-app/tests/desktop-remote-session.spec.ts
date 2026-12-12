@@ -351,6 +351,15 @@ describe('Desktop remote Session bridge', () => {
       session_id: 'room-1', control: proof, request }
     const receipt = { operation: 'bot.room.receipt' as const, command_id: randomUUID() as never, request }
     const signal = new AbortController().signal
+    const otherRoom = parseHostBotRoomSubmission({ ...request, roomId: 'room-2' })
+    await expect(executor.execute({ ...send, request: otherRoom }, signal))
+      .rejects.toThrow('desktop Bot room: Session mismatch')
+    expect(botRoom).not.toHaveBeenCalled()
+
+    const withoutRoomProvider = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
+    await expect(withoutRoomProvider.execute(send, signal)).resolves.toBeNull()
+    await expect(withoutRoomProvider.execute(receipt, signal)).resolves.toBeNull()
+
     await expect(executor.execute(send, signal)).resolves.toEqual(result)
     await expect(executor.execute(receipt, signal)).resolves.toEqual(result)
     expect(botRoom).toHaveBeenCalledTimes(2)
