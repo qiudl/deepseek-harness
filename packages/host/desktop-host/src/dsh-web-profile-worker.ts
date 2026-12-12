@@ -596,7 +596,7 @@ export class DshWebProfileWorkerFactory {
     const active = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     try {
       return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited,
-        cancelUnsettledRequest, subscribeSettlement }, async (post) => {
+        cancelUnsettledRequest, ...(subscribeSettlement === undefined ? {} : { subscribeSettlement }) }, async (post) => {
         const response = await post(route, target)
         return this.readPrivateResponse(response, active, signal, stopped, maxBytes, parse, 'await')
       })
