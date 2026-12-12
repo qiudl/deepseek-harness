@@ -1,5 +1,6 @@
 /** Shared native execution slots survive caller cancellation and uncertain HTTP outcomes. */
 import { randomBytes } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import { HostAuthorityError } from './types.ts'
 
 interface NativeRoomWorker {
@@ -16,6 +17,22 @@ type NativeRoomPost = (route: string, target: unknown) => Promise<Response>
 
 function rejection(error: unknown): Error {
   return error instanceof Error ? error : new HostAuthorityError('unavailable')
+}
+
+async function readCancelledSettlement(worker: NativeRoomWorker, route: string, nonce: string): Promise<boolean> {
+  const signal = AbortSignal.any([worker.exited, AbortSignal.timeout(35_000)])
+  while (!signal.aborted) {
+    try {
+      const result = await fetch(`${worker.origin}${route}`, {
+        method: 'POST', redirect: 'error', signal,
+        headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-settlement': nonce },
+      })
+      if (result.status === 204 && result.headers.get('x-dsh-native-settled') === nonce) return true
+      await result.body?.cancel()
+    } catch { /* Retry with this same worker and nonce while the proof is live. */ }
+    try { await wait(250, undefined, { signal }) } catch { return false }
+  }
+  return false
 }
 
 /** Own one Host factory's eight unsettled native operations across all its workers. */
@@ -52,13 +69,25 @@ export class NativeRoomDrain {
           const body = JSON.stringify(target)
           const bodyCancellation = new AbortController()
           actual.pending = true
-          const response = await fetch(`${worker.origin}${route}`, {
-            method: 'POST', redirect: 'error',
-            headers: { authorization: `Bearer ${worker.token}`, 'content-type': 'application/json',
-              'x-dsh-native-drain': nonce }, body,
-            signal: AbortSignal.any([worker.exited, bodyCancellation.signal,
-              ...(worker.cancelUnsettledRequest ? [worker.signal] : [])]),
-          })
+          let response: Response
+          try {
+            response = await fetch(`${worker.origin}${route}`, {
+              method: 'POST', redirect: 'error',
+              headers: { authorization: `Bearer ${worker.token}`, 'content-type': 'application/json',
+                'x-dsh-native-drain': nonce }, body,
+              signal: AbortSignal.any([worker.exited, bodyCancellation.signal,
+                ...(worker.cancelUnsettledRequest ? [worker.signal] : [])]),
+            })
+          } catch (error) {
+            if (worker.cancelUnsettledRequest && worker.signal.aborted) {
+              // The closed original connection cannot carry the receipt. A
+              // separate authenticated read can prove this same nonce settled.
+              void readCancelledSettlement(worker, route, nonce).then((settled) => {
+                if (settled) release()
+              })
+            }
+            throw error
+          }
           if (response.headers.get('x-dsh-native-settled') !== nonce) {
             await response.body?.cancel()
             throw new HostAuthorityError('upgrade_required')

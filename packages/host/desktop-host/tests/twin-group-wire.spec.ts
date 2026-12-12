@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { parseHostNativeRoomPreparationTarget, parseHostNativeRoomPreparationProof, parseHostCollaborationSourceSnapshot, encodeHostNativeRoomPreparationProofPayload, type HostNativeRoomPreparationTarget, type HostNativeRoomPreparationWorkerRead } from '@deepseek-ai/dsh-host-control-protocol'
 import { verifyNativeRoomPreparationSignatures } from '../src/native-room-preparation-signing.ts'
 import { parseHostNativeRoomRetirementTarget, encodeHostNativeRoomRetirementProofPayload, type HostNativeRoomRetirementReply } from '@deepseek-ai/dsh-host-control-protocol'
-import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -490,9 +490,13 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const exited = new AbortController()
   const drain = new NativeRoomDrain()
   const operations = createDesktopNativeRoomOperations()
-  const releaseProvider = Promise.withResolvers<void>()
+  const releaseProvider = Promise.withResolvers<boolean>()
   let holdSettlement = false
+  let settlementReceipts = 0
   const server = createServer((req, res) => {
+    if (req.headers['x-dsh-native-settlement']) {
+      res.once('finish', () => { if (res.statusCode === 204) settlementReceipts += 1 })
+    }
     void operations.handle(req, res, token, (_command, signal) => {
       worker.signal = signal
       return new Promise((_resolve, reject) => {
@@ -506,7 +510,7 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   })
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   onTestFinished(async () => {
-    releaseProvider.resolve()
+    releaseProvider.resolve(true)
     exited.abort()
     server.closeAllConnections()
     await operations.dispose()
@@ -515,18 +519,35 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('expected worker listener')
   const origin = 'http://127.0.0.1:' + address.port
+  const route = '/internal/desktop-native-room-operations'
+  const nonce = randomBytes(32).toString('base64url')
+  const authorization = `Bearer ${token}`
+  const proof = await fetch(origin + route, { method: 'POST',
+    headers: { authorization, 'x-dsh-native-settlement': nonce } })
+  expect(proof.status).toBe(204)
+  expect(proof.headers.get('x-dsh-native-settled')).toBe(nonce)
+  const refused = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization, 'x-dsh-native-drain': nonce } })
+  expect(refused.status).toBe(422)
+  expect(workerSignal()).toBeUndefined()
   f.operate.mockImplementation(async (_profile, target, signal) =>
     drain.run({ origin, token, signal, stopped: () => false, exited: exited.signal, cancelUnsettledRequest: true }, async (post) => {
-      const response = await post('/internal/desktop-native-room-operations', target)
+      const response = await post(route, target)
       if (!response.ok) throw Error('worker_refused')
       return { state: 'verified' }
     }))
-  const revoked = expect(f.client.operateNativeRoom({ ...f.input, command: submit }))
-    .rejects.toMatchObject({ code: 'stale' })
-  await vi.waitFor(() => { expect(workerSignal()).toBeInstanceOf(AbortSignal) })
-  f.host.revokeProfile(f.profile.profileId)
-  await revoked
-  await vi.waitFor(() => { expect(workerSignal()?.aborted).toBe(true) })
+  for (let attempt = 0; attempt < 9; attempt += 1) {
+    worker.signal = undefined
+    const revoked = expect(f.client.operateNativeRoom({ ...f.input, command: submit }))
+      .rejects.toMatchObject({ code: 'stale' })
+    await vi.waitFor(() => { expect(workerSignal()).toBeInstanceOf(AbortSignal) })
+    f.host.revokeProfile(f.profile.profileId)
+    await revoked
+    await vi.waitFor(() => {
+      expect(workerSignal()?.aborted).toBe(true)
+      expect(settlementReceipts).toBeGreaterThanOrEqual(attempt + 2)
+    })
+  }
 
   worker.signal = undefined
   holdSettlement = true
@@ -538,7 +559,7 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   expect(workerSignal()?.aborted).toBe(true)
   await Promise.resolve()
   expect(disposed).toBe(false)
-  releaseProvider.resolve()
+  releaseProvider.resolve(true)
   await rejected
   await closing
   expect(disposed).toBe(true)

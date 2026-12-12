@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
  * @param token - Current worker's secret capability.
  * @returns Whether the request carries the exact bearer.
  */
-function isDesktopPrivatePost(req: IncomingMessage, token: string): boolean {
+export function isDesktopPrivatePost(req: IncomingMessage, token: string): boolean {
   const authorization = req.headers.authorization
   const actual = Buffer.from(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '')
   const expected = Buffer.from(token)
