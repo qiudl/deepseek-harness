@@ -125,6 +125,27 @@ it('only reserves a receipt on a negotiated send claim for its original account'
     .resolves.toEqual({ state: 'main-bot-unavailable', profile_id: originalProfile })
 })
 
+it('forwards an attestation failure only to a Worker that negotiated receipt recovery', async () => {
+  const { transfer, owner, operate } = fixture()
+  const failure = { state: 'unavailable', code: 'parent_rejected', reason: 'main_bot_attestation_unavailable' } as const
+  const bytes = Buffer.from(JSON.stringify(failure))
+  const finish = { ...complete, bytes: bytes.toString('base64url'), total_bytes: bytes.length,
+    digest: createHash('sha256').update(bytes).digest('hex') }
+  const workerFinish = { operation: 'finish', ticket, result: failure } as const
+  const recoveryClaim = { ...claim, receiptRecovery: true } as const
+
+  await transfer.execute(claim, owner)
+  await expect(transfer.execute(finish, owner)).rejects.toMatchObject({ code: 'stale' })
+  expect(operate.mock.calls.map(([command]) => command)).toEqual([claim, check])
+
+  operate.mockClear()
+  operate.mockResolvedValueOnce({ request: { ...request, receiptRecovery: true } })
+  await transfer.execute(recoveryClaim, owner)
+  await expect(transfer.execute(finish, owner)).resolves.toEqual({ state: 'completed', ticket })
+  expect(operate.mock.calls.map(([command]) => command)).toEqual([recoveryClaim, check, workerFinish])
+  await expect(transfer.execute(check, owner)).rejects.toMatchObject({ code: 'stale' })
+})
+
 it('keeps a claimed invocation while reading a project role and rejects a swapped Bot', async () => {
   const { transfer, owner, operate } = fixture()
   const role = { botId: 'bot', isHome: false, lastHomeAssignmentId: null }
