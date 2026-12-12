@@ -6,6 +6,9 @@ import {
   parseHostMirrorMembershipCommand,
   parseHostMirrorMembershipRoster,
 } from '../src/native-room-mirror-membership.ts'
+import { decodeHostControlFrame } from '../src/index.ts'
+import { parseHostNativeRoomAssertion } from '../src/native-room.ts'
+import { parseHostNativeRoomCommand } from '../src/native-room-operations.ts'
 
 const account = '11111111-1111-4111-8111-111111111111'
 const binding = '22222222-2222-4222-8222-222222222222'
@@ -132,5 +135,28 @@ describe('native room mirror membership proof', () => {
       { ...proof, issued_at: target.expires_at },
       { ...proof, target: { ...cursor, expires_at: authority.issued_at + 60_001 } },
     ])
+  })
+
+  it('requires one roster to match its signed Host reply and keeps plain binding proofs separate', () => {
+    const membership = parseHostMirrorMembershipAssertion({ ...authority, target: cursor, roster: tail })
+    const response = { version: 1, type: 'result', request_id: challenge,
+      method: 'profile.native_room_operation', result: { reply: tail, membership_assertion: membership } }
+    const decode = (frame: object) => decodeHostControlFrame(`${JSON.stringify(frame)}\n`)
+    expect(decode(response)).toEqual(response)
+    expect(() => decode({ ...response, result: { reply: tail } })).toThrow()
+    const otherTail = { ...tail, members: members.slice(1), members_digest: digest(members.slice(1)) }
+    expect(() => decode({ ...response, result: { ...response.result, reply: otherTail } }))
+      .toThrow(invalid)
+    expect(() => parseHostNativeRoomAssertion(membership)).toThrow('native_room_assertion_invalid')
+  })
+
+  it('requires an explicit actor and computer for roster verification', () => {
+    const request = { operation: 'mirror-membership-submit', actor_id: account, computer_id: event,
+      assertion: { ...authority, target: cursor, roster: tail } }
+    expect(parseHostNativeRoomCommand(request)).toEqual(request)
+    for (const candidate of [
+      { ...request, actor_id: [account] }, { ...request, actor_id: '' },
+      { ...request, computer_id: [event] }, { ...request, computer_id: '' },
+    ]) expect(() => parseHostNativeRoomCommand(candidate)).toThrow('native_room_operation_invalid')
   })
 })

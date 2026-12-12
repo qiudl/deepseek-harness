@@ -88,6 +88,15 @@ describe('Profile remote Session wire commands', () => {
       { ...command, request: { ...request, change: { kind: 'notice', value: 'ok', workDir: '/private' } } }])
       expect(() => decode(frame(bad))).toThrow()
   })
+  it('binds a group mirror decision to the claimed owner Session', () => {
+    const request = { kind: 'finish', roomId: `session-${randomUUID()}`, requestId: randomUUID() }
+    const command = { operation: 'bot.channel-mirror.mutate', command_id: randomUUID(),
+      session_id: request.roomId, control: { controller_id: randomUUID(), generation: randomUUID(), epoch: 1 }, request }
+    const input = frame(command)
+    expect(encodeHostControlFrame(decode(input))).toBe(`${JSON.stringify(input)}\n`)
+    expect(() => decode(frame({ ...command, session_id: `session-${randomUUID()}` }))).toThrow()
+    expect(() => decode(frame({ ...command, control: undefined }))).toThrow()
+  })
   it('binds a group reply send to the claimed room', () => {
     const request = { roomId: 'room-1', requestId: randomUUID(), replyToMessageId: 'origin', text: 'Reply' }
     const command = { operation: 'bot.room.reply.send', command_id: randomUUID(),

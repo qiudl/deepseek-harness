@@ -20,6 +20,13 @@ describe('owner group replies', () => {
     ]) expect(() => parseHostBotRoomReplyRequest(candidate)).toThrow()
   })
 
+  it('rejects malformed room reads and preserves unavailable worker results', () => {
+    for (const selector of [null, { ...room, workspace: 'other' }, { roomId: '..' }])
+      expect(() => parseHostBotRoomReplyTargetsRequest(selector)).toThrow('invalid_bot_room_reply')
+    expect(parseHostBotRoomReplyTargets(null, room)).toBeNull()
+    expect(parseHostBotRoomReplyReceipt(null, identity)).toBeNull()
+  })
+
   it('checks target list scope, uniqueness, exact fields and total size', () => {
     expect(parseHostBotRoomReplyTargets({ ...room, targets: [target] }, room)?.targets).toEqual([target])
     for (const value of [
