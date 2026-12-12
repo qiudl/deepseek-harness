@@ -348,7 +348,7 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
         symlinkSync(alias, wal)
       }
       const files = directoryState(pluginHome)
-      const sign = vi.fn(h.options.sign)
+      const sign = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
       const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome, sign })
       const snapshots = trackSnapshots()
       await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
