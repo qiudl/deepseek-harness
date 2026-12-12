@@ -189,6 +189,35 @@ describe('Windows Host client Worker transport', () => {
     expect(state.cancellation.close).toHaveBeenCalledWith(901n)
   })
 
+  it.each(['already aborted', 'later aborted'])('isolates an %s request timeout without closing the connection', async (timing) => {
+    const state = fixture()
+    const opening = startWindowsHostClientWorkerTransport(state.options)
+    state.starting(); state.ready()
+    const transport = await opening
+    const controller = new AbortController()
+    const reason = new Error('request timed out')
+    reason.name = 'TimeoutError'
+    if (timing === 'already aborted') controller.abort(reason)
+    const first = transport.call(request, controller.signal)
+    if (timing === 'later aborted') controller.abort(reason)
+    await expect(first).rejects.toBe(reason)
+    expect(transport.isConnected()).toBe(true)
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 1,
+      frame: encodeHostControlFrame(response),
+    })
+    const second = transport.call(request)
+    expect(state.worker.posted.at(-1)).toMatchObject({ type: 'request', sequence: 2 })
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 2,
+      frame: encodeHostControlFrame(response),
+    })
+    await expect(second).resolves.toEqual(response)
+    expect(transport.isConnected()).toBe(true)
+    transport.close()
+    state.worker.emit('exit', 0)
+  })
+
   it('preserves only the bounded missing-pipe state and rejects every other startup ambiguity', async () => {
     for (const code of ['trusted_host_not_running', 'host_unverified'] as const) {
       const state = fixture()
@@ -246,14 +275,82 @@ describe('Windows Host client Worker transport', () => {
     state.worker.emit('exit', 0)
   })
 
-  it('poisons an uncorrelated response and rejects concurrent calls', async () => {
+  it('queues a concurrent call behind the pipe and answers in arrival order', async () => {
+    const state = fixture()
+    const opening = startWindowsHostClientWorkerTransport(state.options)
+    state.starting(); state.ready()
+    const transport = await opening
+    const second = { ...request, request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3182' as never }
+    const secondResponse = { ...response, request_id: second.request_id }
+    const first = transport.call(request)
+    const queued = transport.call(second)
+    expect(state.worker.posted).toHaveLength(1)
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 1,
+      frame: encodeHostControlFrame(response),
+    })
+    await expect(first).resolves.toEqual(response)
+    expect(state.worker.posted.at(-1)).toMatchObject({ type: 'request', sequence: 2 })
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 2,
+      frame: encodeHostControlFrame(secondResponse),
+    })
+    await expect(queued).resolves.toEqual(secondResponse)
+    expect(transport.isConnected()).toBe(true)
+    transport.close()
+    state.worker.emit('exit', 0)
+  })
+
+  it('drops a waiting call that times out before the pipe admits it', async () => {
+    const state = fixture()
+    const opening = startWindowsHostClientWorkerTransport(state.options)
+    state.starting(); state.ready()
+    const transport = await opening
+    const second = { ...request, request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3182' as never }
+    const controller = new AbortController()
+    const reason = new Error('queued request timed out')
+    reason.name = 'TimeoutError'
+    const first = transport.call(request)
+    const queued = transport.call(second, controller.signal)
+    controller.abort(reason)
+    await expect(queued).rejects.toBe(reason)
+    expect(state.worker.posted).toHaveLength(1)
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 1,
+      frame: encodeHostControlFrame(response),
+    })
+    await expect(first).resolves.toEqual(response)
+    expect(state.worker.posted).toHaveLength(1)
+    expect(transport.isConnected()).toBe(true)
+    transport.close()
+    state.worker.emit('exit', 0)
+  })
+
+  it('bounds waiting calls and keeps the pipe available', async () => {
     const state = fixture()
     const opening = startWindowsHostClientWorkerTransport(state.options)
     state.starting(); state.ready()
     const transport = await opening
     const first = transport.call(request)
-    await expect(transport.call({ ...request, request_id: '018f0f4c-87f8-7e2d-a2f8-7b93d34e3182' as never }))
-      .rejects.toThrow('concurrent')
+    const waiting = Array.from({ length: 64 }, () => transport.call(request))
+    await expect(transport.call(request)).rejects.toThrow('queue exhausted')
+    state.worker.emit('message', {
+      version: 1, type: 'response', generation: 4, sequence: 1,
+      frame: encodeHostControlFrame(response),
+    })
+    await expect(first).resolves.toEqual(response)
+    expect(transport.isConnected()).toBe(true)
+    transport.close()
+    await Promise.allSettled(waiting)
+    state.worker.emit('exit', 0)
+  })
+
+  it('poisons an uncorrelated response', async () => {
+    const state = fixture()
+    const opening = startWindowsHostClientWorkerTransport(state.options)
+    state.starting(); state.ready()
+    const transport = await opening
+    const first = transport.call(request)
     state.worker.emit('message', {
       version: 1, type: 'response', generation: 4, sequence: 2,
       frame: encodeHostControlFrame(response),
