@@ -23,6 +23,7 @@ fi
 
 work="$(mktemp -d /tmp/dsh-joined-coverage.XXXXXXXX)"
 forwarder_pid=
+prior_background_pid=
 forwarder_starting=0
 cleanup() {
   local result=$?
@@ -32,6 +33,7 @@ cleanup() {
     set +u
     listener_pid=$!
     set -u
+    if [[ "$listener_pid" == "$prior_background_pid" ]]; then listener_pid=; fi
   fi
   if [[ -n "$listener_pid" ]]; then
     kill "$listener_pid" 2>/dev/null || true
@@ -108,6 +110,9 @@ run_logged pg-start "$pg_bin/pg_ctl" -D "$work/pg" -l "$work/pg.log" \
   -o "-h '' -k $work/socket -p $socket_port -c unix_socket_permissions=0700 -c max_locks_per_transaction=1024" -w start
 
 # Pinned Slark fixtures require loopback URLs. Keep the selected listener open for the entire run.
+set +u
+prior_background_pid=$!
+set -u
 forwarder_starting=1
 node --input-type=module - "$work/socket/.s.PGSQL.$socket_port" "$work/tcp-port" \
   > "$work/pg-forwarder.log" 2>&1 <<'NODE' &
