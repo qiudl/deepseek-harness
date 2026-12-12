@@ -1,4 +1,4 @@
-import { createServer, request } from 'node:http'
+import { createServer, request, type IncomingMessage } from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { setImmediate as nextTurn } from 'node:timers/promises'
@@ -252,17 +252,21 @@ it('accepts one bounded Agent result chunk only through the private worker token
 it.each([true, false])('closes unread native room requests on disposal (closed at entry: %s)', async (alreadyClosed) => {
   const lifetime = new AbortController()
   if (alreadyClosed) lifetime.abort()
-  const entered = Promise.withResolvers<undefined>(), finished = Promise.withResolvers<undefined>()
+  const entered = Promise.withResolvers<IncomingMessage>()
   const run = vi.fn(async () => ({ state: 'verified' }))
+  let handling = Promise.resolve()
   const server = createServer((req, res) => {
-    const pending = handleDesktopNativeRoomOperationRequest(req, res, token, run, lifetime.signal)
-    entered.resolve(undefined)
-    void pending.then(() => finished.resolve(undefined), finished.reject)
+    handling = handleDesktopNativeRoomOperationRequest(req, res, token, run, lifetime.signal)
+    entered.resolve(req)
   })
   onTestFinished(async () => {
     lifetime.abort()
     server.closeAllConnections()
-    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    try {
+      await handling
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
   })
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
@@ -280,9 +284,13 @@ it.each([true, false])('closes unread native room requests on disposal (closed a
     client.once('error', resolve)
     client.flushHeaders()
   })
-  await entered.promise
-  if (!alreadyClosed) lifetime.abort()
+  const inbound = await entered.promise
+  if (!alreadyClosed) {
+    expect(inbound.destroyed).toBe(false)
+    lifetime.abort()
+  }
+  expect(inbound.destroyed).toBe(true)
   await expect(disconnected).resolves.toMatchObject({ code: 'ECONNRESET' })
-  await finished.promise
+  await handling
   expect(run).not.toHaveBeenCalled()
 })
