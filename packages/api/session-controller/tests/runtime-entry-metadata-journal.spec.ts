@@ -171,7 +171,9 @@ it.each([
   expect(readRuntimeEntryFrontier(h.path).effectHead).toBe('2')
   h.journal.close()
 
-  const db = new DatabaseSync(h.path, { enableForeignKeyConstraints: false, defensive: false })
+  // The fixture temporarily changes its catalog, which newer SQLite bindings protect by default.
+  const fixtureOptions = { enableForeignKeyConstraints: false, defensive: false }
+  const db = new DatabaseSync(h.path, fixtureOptions)
   try {
     const readCatalog = () => db.prepare("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all()
     const catalog = readCatalog()

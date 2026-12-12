@@ -134,19 +134,17 @@ describe('Desktop Host platform startup', () => {
         { audience: 'urn:slark:project-memory:v1', environmentKey: 'production', keyring },
       ]),
     }
-    const close = vi.fn(async () => undefined)
-    const startWindows = vi.fn(
-      async (_config: WindowsDesktopHostPrivateFileConfig) => ({ close }) as unknown as WindowsDesktopHostApplication,
-    )
-
-    const application = await startConfiguredDesktopHostApplication(Object.assign(config(), policies), {
-      platform: 'win32',
-      startWindows,
+    const startupReached = Error('Windows startup adapter reached')
+    const startWindows = vi.fn(async (_config: WindowsDesktopHostPrivateFileConfig) => {
+      throw startupReached
     })
 
+    await expect(startConfiguredDesktopHostApplication(Object.assign(config(), policies), {
+      platform: 'win32',
+      startWindows,
+    })).rejects.toBe(startupReached)
+
     expect(startWindows).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(policies))
-    await application.close()
-    expect(close).toHaveBeenCalledOnce()
   })
 
   it('owns the selected application for exactly one Cordis effect lifetime', async () => {

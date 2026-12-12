@@ -4979,9 +4979,17 @@ export class UnixHostClient {
   async collaborationAnalysis(
     input: CollaborationAnalysisClientInput & { readonly command: { readonly action: 'task_coordination' } },
   ): Promise<Readonly<{ kind: 'task_coordination'; record: HostTaskCoordinationReply }>>
+  /** Read the project memory response from the current Host peer.
+   * @param input - Verified Account coordinates and the project memory command.
+   * @returns The validated project memory record.
+   */
   async collaborationAnalysis(
     input: CollaborationAnalysisClientInput & { readonly command: { readonly action: 'project_operation_memory' } },
   ): Promise<Readonly<{ kind: 'project_operation_memory'; record: HostRemoteSessionJson }>>
+  /** Run a collaboration analysis command against the current Host peer.
+   * @param input - Verified Account coordinates and the bounded command.
+   * @returns The validated result for that command.
+   */
   async collaborationAnalysis(input: CollaborationAnalysisClientInput): Promise<HostCollaborationAnalysisResult>
   async collaborationAnalysis(input: CollaborationAnalysisClientInput): Promise<HostCollaborationAnalysisResult> {
     const active = AbortSignal.any([...(input.signal ? [input.signal] : []), AbortSignal.timeout(35000)])
