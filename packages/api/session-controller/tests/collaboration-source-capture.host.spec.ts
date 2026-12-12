@@ -1,4 +1,4 @@
-import { createLiveSession, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, createUnpublishedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { generationLogPath as originLogPath } from '../../../session/session-persistence-jsonl/src/format.ts'
 /** REQ-20260930-0004: real Profile registry, model runtime and JSON Source persistence. */
 import { Context } from '@deepseek-ai/cordis'
@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { freshConsumerGrant } from './collaboration-consumption-fixture.ts'
 import { describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest'
-import { createSessionTestController, testSessionPersistence } from './test-remote.ts'
+import { createSessionTestController, mountLiveListFixture, testSessionPersistence } from './test-remote.ts'
 import { describeCollaborationSource, collaborationJournalDigest } from '../src/collaboration-source-journal.ts'
 import { parseCollaborationClarificationInput } from '../src/collaboration-clarification-input.ts'
 import type { CollaborationAnalysisManifest } from '../src/collaboration-analysis.ts'
@@ -74,8 +74,7 @@ async function harness(root?: string, existingCwd?: string, isolateDomain: boole
   ctx.provide('storageDomain', facility)
   ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: async () => [meta], inspect: async () => ({ meta, events }) }) as never)
   await ctx.plugin(SessionStore)
-  const fixtureCtx = ctx.isolate('sessionData')
-  await fixtureCtx.plugin(MemorySessionDataService)
+  const fixtureCtx = await mountLiveListFixture(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(LlmRuntime)
   const adapter = new SnapshotAdapter()

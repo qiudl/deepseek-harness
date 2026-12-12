@@ -279,9 +279,6 @@ describe('maintained repository reference policy', () => {
 
   it('accepts distinct organization names and excludes the frozen and vendored paths', () => {
     expect(findRepositoryReferences('source.md', `${organizationUrl}-tools/project`, new Set())).toEqual([])
-    const numericPrefix = ['634', '4383'].join('')
-    expect(findRepositoryReferences('python/sdk/uv.lock', `size = ${numericPrefix}`, new Set([numericPrefix]))).toEqual([])
-    expect(findRepositoryReferences('python/sdk/uv.lock', `revision = \"${numericPrefix}\"`, new Set([numericPrefix]))).toHaveLength(1)
     expect(findRepositoryReferences('vendor/project/source.md', organizationUrl, new Set())).toEqual([])
     expect(findRepositoryReferences('.agents/notes/archived/process/frozen.md', organizationUrl, new Set())).toEqual([])
     expect(findRepositoryReferences('.agents/notes/implemented/process/current.md', organizationUrl, new Set()))

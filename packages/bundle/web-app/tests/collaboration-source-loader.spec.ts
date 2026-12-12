@@ -1,4 +1,4 @@
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { nativePreparationLoaderChecks } from './native-room-preparation-loader.test-support.ts'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto'
@@ -40,7 +40,7 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { installSessionReadTestServices, testSessionPersistence } from '../../../api/session-controller/tests/test-remote.ts'
+import { installSessionReadTestServices, mountLiveListFixture, testSessionPersistence } from '../../../api/session-controller/tests/test-remote.ts'
 import { registryFileFixture } from '../../../host/desktop-host/tests/registry-file-fixture.ts'
 import * as WebApp from '../src/index.ts'
 
@@ -96,8 +96,7 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: async () => [header],
     inspect: async () => ({ meta: header, events: [] }) }) as never)
   await installSessionReadTestServices(ctx)
-  const fixtureCtx = ctx.isolate('sessionData')
-  await fixtureCtx.plugin(MemorySessionDataService)
+  const fixtureCtx = await mountLiveListFixture(ctx)
   const plugins = {
     ...(sourceOnly ? { commands: CommandRuntime, uploads: FileUploads } : {}),
     // #190 made the analysis owner inject 'tools' (which needs 'systemPrompt'); shipped bundles provide both.

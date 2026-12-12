@@ -75,7 +75,7 @@ Consumers that change request prefixes determine cache effects.
 - The editor does not save config edits to entries added by the home patch or a command-line overlay. A command-line overlay can also block an edit by overriding the value.
 - Every profile shares the home patch. Resetting a home-owned entry to its inherited value removes the home override for all profiles, and the form cannot change the active profile's own override for that entry.
 - A complete config override preserves ordinary fields but pins their current raw values at the written layer.
-- With `ownerSettingsPath`, active Host settings edits write to the Host-owned document.
+- With `ownerSettingsPath`, active Host settings edits write to the Host-owned document. The editor refuses `insert()`, `remove()`, and `editRow()` in this mode.
 - Only uniquely addressed entries owned by the profile’s root Include are editable.
 - `remove()` accepts only a row that an `insert` item of the profile patch lists directly. A row inside an inserted group, and a row that a bundle or a higher layer adds, cannot be removed. Removing an inserted group leaves the profile patch items that target its nested rows or insert rows into it; those items no longer apply.
 - `insert()` and `editRow()` cannot store a config for a row that waits for a service, because a written row that is switched on must be active afterwards.

@@ -297,7 +297,7 @@ describe('submitted attachments', () => {
     const b = await bench()
     try {
       const lexicon = { getSnapshot: () => new Map<'/' | '@', readonly string[]>(), subscribe: () => () => undefined }
-      const triggers = { adjudicate, lexicon, track: vi.fn() }
+      const triggers = { adjudicate, adjudicatesPlainText: () => true, lexicon, track: vi.fn() }
       b.runtime.ctx.provide('inputTriggers', { sessionOf: () => triggers } as never)
       b.behavior().uploadFile = vi.fn(() => Promise.resolve({ ok: true, value: uploadValue('notes.txt') }))
       const [draft] = b.root.createDrafts(sessionId(), [draftFile()], true)

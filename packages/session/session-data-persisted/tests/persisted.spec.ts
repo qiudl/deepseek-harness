@@ -230,6 +230,19 @@ describe('open for writing', () => {
     expect(handle.close).toHaveBeenCalledOnce()
   })
 
+  it('does not write a closer after the log fails surface replay', async () => {
+    const header = buildSessionHeader(id('invalid-interrupted'))
+    const events: SessionEvent[] = [
+      ...JSON.parse('[{"type":"fixture/unknown","seq":0,"time":0,"data":{},"surfaceOp":"append"}]') as SessionEvent[],
+      ...turn(1, false),
+    ]
+    const handle = stubHandle(header, () => Promise.resolve({ eventState: 'detached', events }))
+    const { data } = await service({ open: vi.fn(() => Promise.resolve(handle)) })
+    await expect(data.open(header.id, { mode: 'write' })).rejects.toMatchObject({ code: SESSION_DATA_CORRUPT })
+    expect(handle.appended).toEqual([])
+    expect(handle.close).toHaveBeenCalledOnce()
+  })
+
   it('releases the handle and keeps the open failure when reading fails', async () => {
     const header = buildSessionHeader(id('unreadable'))
     const failure = new Error('read failed')

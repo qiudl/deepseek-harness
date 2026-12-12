@@ -1425,7 +1425,10 @@ it('recovers the original Bot selection receipt after remount without a second b
   await waitFor(() => { expect(screen.getByText('Personal proxy status is uncertain. Try again.')).toBeTruthy() })
   first.unmount()
   show(host)
-  await waitFor(() => { expect(screen.getByLabelText('Bot ID').getAttribute('value')).toBe('my_bot') })
+  await waitFor(() => {
+    expect(screen.getByText('owner')).toBeTruthy()
+    expect(screen.getByLabelText('Bot ID').getAttribute('value')).toBe('my_bot')
+  })
   fireEvent.click(screen.getByRole('button', { name: 'Set as my proxy and join' }))
   await waitFor(() => { expect(keys).toHaveLength(2) })
   expect(keys[1]).toBe(keys[0])

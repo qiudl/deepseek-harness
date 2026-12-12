@@ -75,7 +75,7 @@ Host 模式只应用和编辑 volatile Config 字段。已存储的普通字段�
 - 对于由 home patch 或命令行 overlay 新增的条目，编辑器不保存配置更改。命令行 overlay 也可以通过覆盖配置值阻止编辑。
 - 所有 profile 共享 home patch。将 home 覆盖的条目重置为继承值会移除所有 profile 的 home 覆盖项，且表单无法修改当前 profile 对该条目的自有覆盖项。
 - 完整配置覆盖保留普通字段，但会在写入层固定其当前原始值。
-- 设置 `ownerSettingsPath` 后，活动的 Host 设置编辑写入 Host 自管文档。
+- 设置 `ownerSettingsPath` 后，活动的 Host 设置编辑写入 Host 自管文档。此模式拒绝 `insert()`、`remove()` 和 `editRow()`。
 - 仅可编辑 profile 根 Include 拥有且可唯一定位的条目。
 - `remove()` 只接受 profile patch 的 `insert` 项直接列出的行。位于被插入的 group 内的行，以及由组合包或更高层添加的行，无法移除。移除被插入的 group 时，profile patch 中以其嵌套行为目标、或向该 group 插入行的项会留在文件中，这些项不再生效。
 - `insert()` 与 `editRow()` 无法为等待服务的行保存配置，因为写入的行未停用时必须在写入后处于激活状态。

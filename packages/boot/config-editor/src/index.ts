@@ -222,6 +222,7 @@ export class ConfigEditor extends Service {
     entry: Entry,
     change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
   ): Promise<void> {
+    this.assertProfilePatchWritable()
     await this.replaceConfig(entry, change, false)
   }
 
@@ -233,6 +234,7 @@ export class ConfigEditor extends Service {
    * patches.
    */
   async insert(row: { id: string; name: string; config: Record<string, unknown> }): Promise<void> {
+    this.assertProfilePatchWritable()
     await this.exclusive(async () => {
       const beforePatches = readProfilePatches('dsh', this.ownerContext.profileContext)
       await this.reconcile(beforePatches)
@@ -258,6 +260,7 @@ export class ConfigEditor extends Service {
    * with the prior patches.
    */
   async remove(entry: Entry): Promise<void> {
+    this.assertProfilePatchWritable()
     await this.exclusive(async () => {
       const beforePatches = await this.synchronize(entry)
       const id = entry.options.id
@@ -277,6 +280,12 @@ export class ConfigEditor extends Service {
         if (!inserted) throw new Error(`Configuration entry "${id}" is not a row this profile adds`)
       })
     })
+  }
+
+  private assertProfilePatchWritable(): void {
+    if (this.options.ownerSettingsPath !== undefined) {
+      throw new Error('Profile patch edits are unavailable in a Host-owned profile')
+    }
   }
 
   private async replaceConfig(entry: Entry, change: Parameters<ConfigEditor['edit']>[1], requireActive: boolean): Promise<void> {

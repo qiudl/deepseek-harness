@@ -100,6 +100,21 @@ it('loads released owner settings, edits the live consumer, and retains changes 
   expect(restored.settings.describe().find(row => row.ns === 'first')!.value).toMatchObject({ count: 4, list: [{ name: 'edited-preset' }] })
 })
 
+it('refuses direct profile patch writes while preserving the owner and profile documents', async () => {
+  const { ctx, ownerSettingsPath, profile } = await configurationFixture({ ownerSettings: { first: { count: 5 } } })
+  const editor = ctx.configEditor
+  const first = editor.entries().find(entry => entry.options.id === 'first')!
+  const patch = readFileSync(profile.patchPath)
+  const owner = readFileSync(ownerSettingsPath)
+  const failure = 'Profile patch edits are unavailable in a Host-owned profile'
+  await expect(editor.insert({ id: 'unowned', name: first.options.name, config: {} })).rejects.toThrow(failure)
+  await expect(editor.remove(first)).rejects.toThrow(failure)
+  await expect(editor.editRow(first, () => ({ count: 9 }))).rejects.toThrow(failure)
+  expect(readFileSync(profile.patchPath)).toEqual(patch)
+  expect(readFileSync(ownerSettingsPath)).toEqual(owner)
+  expect(editor.entries().find(entry => entry.options.id === 'first')).toBe(first)
+})
+
 it('rejects invalid owner edits without changing the source or live settings', async () => {
   const { ctx, ownerSettingsPath } = await configurationFixture({ ownerSettings: { first: { count: 5 } } })
   const before = readFileSync(ownerSettingsPath, 'utf8')

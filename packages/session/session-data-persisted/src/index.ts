@@ -92,7 +92,15 @@ export class PersistedSessionDataService extends SessionDataService {
       const log = checkSessionLog(
         id, structuredClone(handle.header), [...read.events, ...closers], handle.inheritedEventCount, read.eventState,
       )
-      if (closers.length > 0) await handle.append(closers)
+      if (closers.length > 0) {
+        try {
+          validateSessionLog(log.header, log.events, log.inheritedEventCount, read.eventState, this.ctx.get('sessions')?.messageProjections)
+        } catch (error: unknown) {
+          throw new HarnessError(error instanceof Error ? error.message : 'unknown error', SESSION_DATA_CORRUPT, { cause: error })
+        }
+        signal?.throwIfAborted()
+        await handle.append(closers)
+      }
       return new PersistedSessionData(log, this, { handle, storedCount: log.events.length })
     } catch (error: unknown) {
       await handle.close().catch((_closeError: unknown) => {

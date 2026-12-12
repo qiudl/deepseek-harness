@@ -701,6 +701,9 @@ it('publishes the pinned desktop host-action contract with the Session controlle
     'lib/index.js',
     'protocol/dsh-host-actions-v1.schema.json',
     'lib/types/**/*.d.ts',
+    'lib/types/**/*.d.ts.map',
+    'lib/**/*.js.map',
+    'src',
   ])
 })
 

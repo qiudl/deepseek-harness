@@ -600,7 +600,7 @@ export function GroupMemberDock({ host, workspaceId, sessionId, groupId, t }: Pr
         onClick={() => { void rosterLoad.current?.('') }}>{t('group.chooseBot')}</button>
       <button type="button" disabled={busy || !!pending || !botIdPattern.test(botId)}
         onClick={add}>{t('group.addBot')}</button>
-      <button type="button" disabled={busy || proxyBusy || !!pending || !botIdPattern.test(botId)}
+      <button type="button" disabled={!snapshot || busy || proxyBusy || !!pending || !botIdPattern.test(botId)}
         onClick={() => { void proxySelect.current?.() }}>{t('group.makeProxy')}</button>
       <button type="button" disabled={busy || proxyBusy || !!pending}
         onClick={() => { void proxyUnbind.current?.() }}>{t('group.unbindProxy')}</button>

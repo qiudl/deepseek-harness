@@ -1,3 +1,4 @@
+import { sessionListMetadataDefinition } from '../../../session-query/session-query/src/list-metadata.ts'
 /** Test-only direct Remote face over the Session Controller's internal controllers. */
 
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -292,6 +293,17 @@ export async function attachStoredSession(ctx: Context, id: SessionId): Promise<
     yield () => data.close()
   }, 'test-remote.attachStoredSession()')
   return session
+}
+
+/** Mount a live test provider with the same list-state definition as the query provider.
+ * @param ctx - fixture context, whose real persistence remains available to the query.
+ * @returns The isolated context for creating live Sessions without a disk writer.
+ */
+export async function mountLiveListFixture(ctx: Context): Promise<Context> {
+  const fixture = ctx.isolate('sessionData')
+  await fixture.plugin(MemorySessionDataService)
+  await fixture.sessionData.register(sessionListMetadataDefinition)
+  return fixture
 }
 
 /** Concrete point-read query used by Session Controller tests that do not exercise search. */

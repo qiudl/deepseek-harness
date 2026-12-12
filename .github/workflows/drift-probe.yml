@@ -8,6 +8,9 @@ on:
         default: false
   schedule:
     - cron: '17 3 * * 1'
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+
 jobs:
   probe:
     runs-on: ubuntu-latest
