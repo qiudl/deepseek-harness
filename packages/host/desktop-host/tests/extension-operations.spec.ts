@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { DesktopHost } from '../src/desktop-host.ts'
 import { ProfileRegistry } from '../src/profile-registry.ts'
 import { FileExtensionReceipts, ProfileExtensionOperations, validateExtensionReceipt, type ExtensionReceipt } from '../src/extension-operations.ts'
+import { HostAuthorityError } from '../src/types.ts'
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const receiptRecord = (): Record<string, unknown> => ({
@@ -627,6 +628,28 @@ describe('Profile extension operations', () => {
     await owner.dispose()
     await expect(owner.prepare(f.authority, 'skill', 'next')).rejects.toThrow('unavailable')
     await f.operations.dispose()
+  })
+
+  it.each([
+    ['authority code', new HostAuthorityError('stale'), 'stale'],
+    ['abort', new DOMException('fixture stopped', 'AbortError'), 'aborted'],
+    ['timeout', new DOMException('fixture timed out', 'TimeoutError'), 'timeout'],
+    ['empty error', Error(''), 'executor_failed'],
+    ['untyped text', 'fixture-local detail', `error_${hash('fixture-local detail').slice(0, 16)}`],
+    ['untyped object', { detail: 'fixture-local detail' }, 'executor_failed'],
+  ] as const)('records a safe diagnostic for %s without changing the public receipt', async (_case, failure, reason) => {
+    const f = setup(), record = vi.fn()
+    const owner = new ProfileExtensionOperations(f.store, {
+      ...f.executor, execute: vi.fn().mockRejectedValue(failure),
+    }, { now: () => 1000 }, { record })
+    onTestFinished(async () => { await owner.dispose(); await f.operations.dispose() })
+    const plan = await owner.prepare(f.authority, 'skill', 'fixture')
+    const operationId = randomUUID()
+    owner.commit(f.authority, plan.planId, operationId)
+    await owner.settled()
+    expect(record).toHaveBeenCalledExactlyOnceWith({ event: 'control-session', method: 'profile.extensions', reason })
+    expect(owner.status(f.authority, operationId)).toMatchObject({ state: 'unknown', reason: 'executor_failed' })
+    expect(readFileSync(f.file, 'utf8')).toBe('before')
   })
 
   it('persists the verified source of a successful Skill operation', async () => {
