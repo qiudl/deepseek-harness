@@ -114,6 +114,8 @@ The five private native inventory, preparation, retirement and operation routes 
 
 `/internal/desktop-native-room-operations` uses the same private worker token to call that service's bounded join, message page, acknowledgement, and leave operations. It checks exact command and response fields and returns at most three message lines per page. Browser cookies cannot authorize this route.
 
+The same route calls `roomTurns` and `acknowledgeTurns` for native turn queues. A negotiated relay page can include an original parent turn. Mirror review requires the optional `mirrorMembership` roster provider and `submitMirrorMembership` submission provider. The submission receives Profile cancellation bound to the original private request while the Host waits for the worker's settlement receipt.
+
 `/internal/desktop-native-room-operations` also accepts a bounded `agent-result-chunk` only through the Host's dedicated `profile.native_agent_result` capability. The Host checks the current Account, Slark's signed result ticket, and the live Slark turn before forwarding the chunk to the Profile. The Profile assembles the complete reply, verifies its digest, saves one room result, and publishes one group Session message. A repeated chunk returns the saved receipt.
 
 `DSH_PROFILE_ARCHIVE_TRANSITION_TOKEN` enables a separate parent-only `/internal/desktop-collaboration-archive-transition` POST. It accepts an exact Account/environment/workspace/Session/token tuple and one bounded phase action, then uses the Workspace Registry's serialized durable write. A repeated `stage` returns the token's actual phase. The endpoint does not contact Slark or authorize a browser archive request; the Main or Daemon coordinator must reconcile uncertain writes against the same token.
@@ -131,6 +133,8 @@ The private `bot/rooms` read uses the same opt-in service for a page of owner-vi
 The private `bot.room.send` and `bot.room.receipt` Session commands use only the installed Bot service under the existing remote Session control proof. The worker checks the exact room request and correlated receipt; a missing provider returns null. No generic plugin command is reachable through this lane.
 
 The private `bot/room-history` read uses the fixed `readLocalBotRoomHistory` plugin service for at most 20 retained messages in one room. The worker validates author identities, sequence order, the revision and retained-window boundary before returning the page. A missing provider returns null. This read has no group send, management or settings authority.
+
+Quoted room replies use the fixed `sendLocalBotRoomReply`, `readLocalBotRoomReplyTargets` and `readLocalBotRoomReplyReceipt` methods on the optional Bot provider. The send requires the selected room's Session control proof. The reads are scoped to the room and, for receipts, the original request. A missing provider returns null.
 
 The private Session bridge also exposes fixed Bot send and receipt commands through the opt-in Bot service. A send holds the expected Session's existing control claim; a receipt can be read without taking over that claim. Stable submission IDs survive transport requests and part rollover. Neither command falls back to a generic Session prompt when the Bot provider is missing. Replies are correlated and validated before leaving the worker; authentication, cancellation and plugin disposal retain their existing owners.
 

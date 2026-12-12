@@ -54,6 +54,8 @@ kind: "package-reference"
 
 `profile.remote_ui_read.bot_room_history` 单独发布 `bot/room-history`。请求仅包含群 ID、序号游标和 1–20 的页大小。响应包含修订号、已保留序号窗口、裁剪标记以及带真实作者身份的展示用消息字段。严格解析拒绝多余字段、被替换的群、无效作者和乱序消息。已签名的能力声明与本地 SDK 标志必须同时存在。
 
+`profile.remote_session.bot_room_reply` 发布 `bot.room.reply.send`。发送要求持有同一房间的控制证明，并绑定引用的消息、请求 UUID 和回复正文。`profile.remote_ui_read.bot_room_reply` 发布两个读取入口。`bot/room-reply-targets` 列出单个房间内长度受限的消息摘录，`bot/room-reply-receipt` 查询同一房间和请求 UUID 的处理结果。只有已记录回执包含新消息 ID。
+
 `profile.remote_ui_read.bot_memory` 单独发布已有 Bot 的 `bot/memory` 读取。精确参数包含 Bot 身份、稳定页游标、1–20 的页大小，以及是否启动摘要。插件仅返回有界的条目字段、摘要状态和范围用量；每页小于 60 KiB，以适配 64 KiB Host 控制帧。记忆摘要指纹变化会使游标过期。提供者缺失、记忆关闭与 Bot 不存在保持不同语义。此读取不授予记忆写入；消费方同时要求已签名的能力声明和本地 SDK 标志。
 
 `profile.remote_ui_read.bot_room_memory` 单独发布已有群的 `bot/room-memory` 读取。它使用精确群选择器和相同上限的稳定分页游标，回包只暴露群记忆条目与群用量。Bot 记忆能力不授予群记忆读取权限。

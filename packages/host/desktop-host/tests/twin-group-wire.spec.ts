@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs'
 import { parseHostNativeRoomPreparationTarget, parseHostNativeRoomPreparationProof, parseHostCollaborationSourceSnapshot, encodeHostNativeRoomPreparationProofPayload, type HostNativeRoomPreparationTarget, type HostNativeRoomPreparationWorkerRead } from '@deepseek-ai/dsh-host-control-protocol'
 import { verifyNativeRoomPreparationSignatures } from '../src/native-room-preparation-signing.ts'
 import { parseHostNativeRoomRetirementTarget, encodeHostNativeRoomRetirementProofPayload, type HostNativeRoomRetirementReply } from '@deepseek-ai/dsh-host-control-protocol'
-import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +19,8 @@ import { DesktopHost } from '../src/desktop-host.ts'
 import { ProfileRegistry } from '../src/profile-registry.ts'
 import { HostControlAuthority, UnixHostClient } from '../src/unix-transport.ts'
 import { registryFileFixture } from './registry-file-fixture.ts'
+import { NativeRoomDrain } from '../src/native-room-drain.ts'
+import { handleDesktopNativeRoomOperationRequest } from '../../../bundle/web-app/src/desktop-native-room-operations.ts'
 
 async function fixture(supported = true) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-twin-groups-'))
@@ -482,17 +485,47 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
   f.time.value = 1000
   let workerSignal: AbortSignal | undefined
-  f.operate.mockImplementationOnce(async (_profile, _command, signal) => {
-    workerSignal = signal
-    return new Promise((_resolve, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  const token = 'A'.repeat(43)
+  const exited = new AbortController()
+  const drain = new NativeRoomDrain()
+  const server = createServer((req, res) => {
+    void handleDesktopNativeRoomOperationRequest(req, res, token, (_command, signal) => {
+      workerSignal = signal
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => { reject(Error('worker_cancelled')) }, { once: true })
+      })
     })
   })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  onTestFinished(async () => {
+    exited.abort()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('expected worker listener')
+  const origin = `http://127.0.0.1:${address.port}`
+  const route = '/internal/desktop-native-room-operations'
+  const endpoint = origin + route
+  const nonce = randomBytes(32).toString('base64url')
+  const cancelHeaders = { authorization: `Bearer ${token}`, 'x-dsh-native-cancel': nonce }
+  expect((await fetch(endpoint, { method: 'POST', headers: cancelHeaders })).status).toBe(204)
+  const refused = await fetch(endpoint, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization: `Bearer ${token}`, 'x-dsh-native-drain': nonce } })
+  expect(refused.status).toBe(422)
+  expect(refused.headers.get('x-dsh-native-settled')).toBe(nonce)
+  expect(workerSignal).toBeUndefined()
+  f.operate.mockImplementationOnce(async (_profile, target, signal) =>
+    drain.run({ origin, token, signal, stopped: () => false, exited: exited.signal, cancelReceiver: true }, async (post) => {
+      const response = await post(route, target)
+      if (!response.ok) throw Error('worker_refused')
+      return { state: 'verified' }
+    }))
   const pending = f.client.operateNativeRoom({ ...f.input, command: submit })
   const rejected = expect(pending).rejects.toMatchObject({ code: 'stale' })
-  await vi.waitFor(() => expect(workerSignal).toBeInstanceOf(AbortSignal))
+  await vi.waitFor(() => { expect(workerSignal).toBeInstanceOf(AbortSignal) })
   expect(workerSignal?.aborted).toBe(false)
   f.host.revokeProfile(f.profile.profileId)
-  expect(workerSignal?.aborted).toBe(true)
   await rejected
+  await vi.waitFor(() => { expect(workerSignal?.aborted).toBe(true) })
 })

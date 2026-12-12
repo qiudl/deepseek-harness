@@ -2,6 +2,19 @@
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
+/** Authenticate a worker-only POST before reading its payload or changing request state.
+ * @param req - Incoming private request.
+ * @param token - Current worker's secret capability.
+ * @returns Whether the request carries the exact bearer.
+ */
+export function isDesktopPrivatePost(req: IncomingMessage, token: string): boolean {
+  const authorization = req.headers.authorization
+  const actual = Buffer.from(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '')
+  const expected = Buffer.from(token)
+  return req.method === 'POST' && /^[A-Za-z0-9_-]{43}$/u.test(token) &&
+    actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
 /**
  * Own one authenticated operation while each route retains its target and result validators.
  * @param req - Parent Host POST request whose target JSON uses the route's explicit byte limit.
@@ -27,15 +40,7 @@ export async function handleDesktopPrivateRequest<Target, Result>(
   timeoutMs: 10_000 | 30_000 | 60_000 = 10_000,
   nativeDrain = false,
 ): Promise<void> {
-  const authorization = req.headers.authorization
-  const actual = Buffer.from(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '')
-  const expected = Buffer.from(token)
-  if (
-    req.method !== 'POST' ||
-    !/^[A-Za-z0-9_-]{43}$/u.test(token) ||
-    actual.length !== expected.length ||
-    !timingSafeEqual(actual, expected)
-  ) {
+  if (!isDesktopPrivatePost(req, token)) {
     res.writeHead(403).end()
     return
   }

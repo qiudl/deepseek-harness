@@ -9,6 +9,7 @@ interface NativeRoomWorker {
   /** Aborts only after the captured child process actually exits. */
   readonly exited: AbortSignal
   readonly stopped: () => boolean
+  readonly cancelReceiver?: boolean
 }
 
 type NativeRoomPost = (route: string, target: unknown) => Promise<Response>
@@ -50,6 +51,17 @@ export class NativeRoomDrain {
           const nonce = randomBytes(32).toString('base64url')
           const body = JSON.stringify(target)
           const bodyCancellation = new AbortController()
+          const cancelReceiver = () => {
+            void fetch(`${worker.origin}${route}`, {
+              method: 'POST', redirect: 'error',
+              headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-cancel': nonce },
+              signal: AbortSignal.any([worker.exited, AbortSignal.timeout(3000)]),
+            }).catch(() => undefined)
+          }
+          if (worker.cancelReceiver) {
+            worker.signal.addEventListener('abort', cancelReceiver, { once: true })
+            cancellations.push(() => { worker.signal.removeEventListener('abort', cancelReceiver) })
+          }
           actual.pending = true
           const response = await fetch(`${worker.origin}${route}`, {
             method: 'POST', redirect: 'error',
@@ -57,6 +69,7 @@ export class NativeRoomDrain {
               'x-dsh-native-drain': nonce }, body,
             signal: AbortSignal.any([worker.exited, bodyCancellation.signal]),
           })
+          worker.signal.removeEventListener('abort', cancelReceiver)
           if (response.headers.get('x-dsh-native-settled') !== nonce) {
             await response.body?.cancel()
             throw new HostAuthorityError('upgrade_required')

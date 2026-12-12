@@ -114,6 +114,8 @@ dsh --profile web --no-open --host "$(hostname -i | awk '{print $1}')" --public-
 
 `/internal/desktop-native-room-operations` 使用同一私有 worker token 调用该服务有界的加入、消息分页、确认与离开操作。入口校验命令及响应的准确字段，每页最多返回三条消息。浏览器 Cookie 不能授权此入口。
 
+同一入口调用 `roomTurns` 和 `acknowledgeTurns` 读取和确认原生回合队列。协商后的转发页面可包含原始父回合。镜像评审需要可选的 `mirrorMembership` 成员名单 provider 和 `submitMirrorMembership` 提交 provider。提交操作接收绑定到原私有请求的 Profile 取消信号，Host 保留对 worker 终态回执的等待。
+
 `/internal/desktop-native-room-operations` 还只通过 Host 专用的 `profile.native_agent_result` 能力接收有界的 `agent-result-chunk`。Host 在转发给 Profile 前检查当前 Account、Slark 签名结果票据及仍有效的 Slark 轮次。Profile 按轮次组装完整回复、验证摘要、保存一条房间结果，并发布一条群 Session 消息。重复分块返回已保存的回执。
 
 `DSH_PROFILE_ARCHIVE_TRANSITION_TOKEN` 单独启用仅供父 Host 调用的 `/internal/desktop-collaboration-archive-transition` POST。入口接受精确的账号、环境、工作区、Session、token 组合及一个有界阶段动作，再通过 Workspace Registry 串行化的持久写入执行。重复 `stage` 返回 token 的实际阶段。此入口不调用 Slark，也不授权浏览器归档请求；Main 或 Daemon 协调器必须按同一 token 对账不确定的写入结果。
@@ -131,6 +133,8 @@ dsh --profile web --no-open --host "$(hostname -i | awk '{print $1}')" --public-
 私有 `bot.room.send` 和 `bot.room.receipt` Session 命令只在既有远程 Session 控制权凭据下调用已安装的 Bot 服务。worker 校验精确群请求与关联回执；缺少提供者时返回 null。该通道不开放通用插件命令。
 
 私有 `bot/room-history` 读取通过固定的 `readLocalBotRoomHistory` 插件服务取得单个群最多 20 条已保留消息。worker 在返回前验证作者身份、序号顺序、修订号及保留窗口边界。缺少提供者时返回 null。该读取不授予群发送、管理或设置权限。
+
+群引用回复使用可选 Bot provider 上固定的 `sendLocalBotRoomReply`、`readLocalBotRoomReplyTargets` 和 `readLocalBotRoomReplyReceipt` 方法。发送需要所选房间的 Session 控制证明。读取以房间为范围，回执查询还绑定原请求。缺少 provider 时返回 null。
 
 私有 Session 桥还通过显式启用的 Bot 服务提供固定的发送与回执命令。发送持有预期 Session 的既有控制权；核对回执无需接管控制权。稳定 submission ID 跨网络请求与会话换段保留。Bot 提供者缺失时，两种命令均不退化为通用 Session prompt。响应离开 worker 前核对目标并验证；认证、取消和插件释放继续由既有层负责。
 

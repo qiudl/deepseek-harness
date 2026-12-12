@@ -576,10 +576,11 @@ export class DshWebProfileWorkerFactory {
     viewOrigin: string, token: string, route: string, target: unknown,
     timeoutMs: number, maxBytes: number, signal: AbortSignal, stopped: () => boolean, exited: AbortSignal,
     parse: (bytes: Buffer) => T,
+    cancelReceiver = false,
   ): Promise<T> {
     const active = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     try {
-      return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited }, async (post) => {
+      return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited, cancelReceiver }, async (post) => {
         const response = await post(route, target)
         return this.readPrivateResponse(response, active, signal, stopped, maxBytes, parse, 'await')
       })
@@ -713,7 +714,7 @@ export class DshWebProfileWorkerFactory {
         const reply = parseHostNativeRoomReply(JSON.parse(bytes.toString('utf8')))
         if (!matchesHostNativeRoomReply(reply, target)) throw new HostAuthorityError('profile_mismatch')
         return reply
-      })
+      }, target.operation === 'mirror-membership-submit')
   }
 
   private async inspectCollaborationArchiveIntent(

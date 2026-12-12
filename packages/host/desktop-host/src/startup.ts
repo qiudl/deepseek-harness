@@ -798,7 +798,8 @@ export async function startDesktopHostApplication(
         return join(root, 'profiles', profileId)
       },
       ...(bundledCatalog === undefined ? {} : {
-        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true) => {
+        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string,
+          originalDependency: string, repairLegacySource?: true) => {
           const requested = parseBundledPluginSpec(spec)
           const policy = botPolicies?.target(spec)
           if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
