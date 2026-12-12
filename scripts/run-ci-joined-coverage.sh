@@ -23,11 +23,19 @@ fi
 
 work="$(mktemp -d /tmp/dsh-joined-coverage.XXXXXXXX)"
 forwarder_pid=
+forwarder_starting=0
 cleanup() {
   local result=$?
-  if [[ -n "$forwarder_pid" ]]; then
-    kill "$forwarder_pid" 2>/dev/null || true
-    wait "$forwarder_pid" 2>/dev/null || true
+  local listener_pid="$forwarder_pid"
+  if [[ -z "$listener_pid" && "$forwarder_starting" == 1 ]]; then
+    # A signal can arrive after the launch but before the PID assignment.
+    set +u
+    listener_pid=$!
+    set -u
+  fi
+  if [[ -n "$listener_pid" ]]; then
+    kill "$listener_pid" 2>/dev/null || true
+    wait "$listener_pid" 2>/dev/null || true
   fi
   if [[ -f "$work/pg/postmaster.pid" ]]; then
     "$pg_bin/pg_ctl" -D "$work/pg" -m fast -w stop || exit 1
@@ -100,6 +108,7 @@ run_logged pg-start "$pg_bin/pg_ctl" -D "$work/pg" -l "$work/pg.log" \
   -o "-h '' -k $work/socket -p $socket_port -c unix_socket_permissions=0700 -c max_locks_per_transaction=1024" -w start
 
 # Pinned Slark fixtures require loopback URLs. Keep the selected listener open for the entire run.
+forwarder_starting=1
 node --input-type=module - "$work/socket/.s.PGSQL.$socket_port" "$work/tcp-port" \
   > "$work/pg-forwarder.log" 2>&1 <<'NODE' &
 import { writeFileSync } from 'node:fs'
@@ -119,6 +128,7 @@ server.listen(0, '127.0.0.1', () => {
 })
 NODE
 forwarder_pid=$!
+forwarder_starting=0
 for ((attempt = 0; attempt < 100; attempt++)); do
   [[ ! -s "$work/tcp-port" ]] || break
   kill -0 "$forwarder_pid" 2>/dev/null || break
