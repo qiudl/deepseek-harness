@@ -491,6 +491,7 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const drain = new NativeRoomDrain()
   const operations = createDesktopNativeRoomOperations()
   const releaseProvider = Promise.withResolvers<boolean>()
+  let completeNormally = true
   let holdSettlement = false
   let settlementReceipts = 0
   const server = createServer((req, res) => {
@@ -498,6 +499,7 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
       res.once('finish', () => { if (res.statusCode === 204) settlementReceipts += 1 })
     }
     void operations.handle(req, res, token, (_command, signal) => {
+      if (completeNormally) return Promise.resolve({ state: 'verified' })
       worker.signal = signal
       return new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => {
@@ -522,6 +524,13 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const route = '/internal/desktop-native-room-operations'
   const nonce = randomBytes(32).toString('base64url')
   const authorization = `Bearer ${token}`
+  for (let attempt = 0; attempt < 70; attempt += 1) {
+    const response = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+      headers: { authorization, 'x-dsh-native-drain': randomBytes(32).toString('base64url') } })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ state: 'verified' })
+  }
+  completeNormally = false
   const proof = await fetch(origin + route, { method: 'POST',
     headers: { authorization, 'x-dsh-native-settlement': nonce } })
   expect(proof.status).toBe(204)

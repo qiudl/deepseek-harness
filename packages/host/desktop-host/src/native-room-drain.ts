@@ -20,9 +20,10 @@ function rejection(error: unknown): Error {
 }
 
 async function readCancelledSettlement(worker: NativeRoomWorker, route: string, nonce: string): Promise<boolean> {
-  const signal = AbortSignal.any([worker.exited, AbortSignal.timeout(35_000)])
-  while (!signal.aborted) {
+  const fastUntil = performance.now() + 35_000
+  while (!worker.exited.aborted) {
     try {
+      const signal = AbortSignal.any([worker.exited, AbortSignal.timeout(3_000)])
       const result = await fetch(`${worker.origin}${route}`, {
         method: 'POST', redirect: 'error', signal,
         headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-settlement': nonce },
@@ -30,7 +31,8 @@ async function readCancelledSettlement(worker: NativeRoomWorker, route: string, 
       if (result.status === 204 && result.headers.get('x-dsh-native-settled') === nonce) return true
       await result.body?.cancel()
     } catch { /* Retry with this same worker and nonce while the proof is live. */ }
-    try { await wait(250, undefined, { signal }) } catch { return false }
+    try { await wait(performance.now() < fastUntil ? 250 : 1_000, undefined, { signal: worker.exited }) }
+    catch { return false }
   }
   return false
 }

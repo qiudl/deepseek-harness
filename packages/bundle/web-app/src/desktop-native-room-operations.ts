@@ -5,22 +5,26 @@ import { matchesHostNativeRoomReply, parseHostNativeRoomCommand,
 import { handleDesktopPrivateRequest, isDesktopPrivatePost } from './desktop-private-read.ts'
 
 type NativeRoomOperation = (command: HostNativeRoomCommand, signal: AbortSignal) => Promise<unknown>
+interface DesktopNativeRoomOperations {
+  handle(req: IncomingMessage, res: ServerResponse, token: string, run: NativeRoomOperation): Promise<void>
+  dispose(): Promise<void>
+}
 const validNonce = (value: unknown): value is string => typeof value === 'string' &&
   /^[A-Za-z0-9_-]{43}$/u.test(value) && Buffer.from(value, 'base64url').toString('base64url') === value
 
 /** Own the private worker route and stop admitted work before unregistering it.
  * @returns The route handler and a disposer that waits for original request settlement.
  */
-export function createDesktopNativeRoomOperations() {
+export function createDesktopNativeRoomOperations(): DesktopNativeRoomOperations {
   const lifetime = new AbortController()
   const active = new Set<Promise<void>>()
-  // Infinity marks a provider still running. Finite deadlines cover completed
-  // requests and polls which arrived before the original POST could start.
-  const receipts = new Map<string, number>()
-  const allowReceipt = (nonce: string): boolean => {
-    const now = Date.now()
-    for (const [id, expiresAt] of receipts) if (expiresAt <= now) receipts.delete(id)
-    return receipts.has(nonce) || receipts.size < 64
+  const submissions = new Set<string>()
+  // A cancellation proof can arrive before the original POST. Retain that
+  // cancellation until the original request's admission deadline has passed.
+  const cancelled = new Map<string, number>()
+  const pruneCancellations = (): void => {
+    const now = performance.now()
+    for (const [id, expiresAt] of cancelled) if (expiresAt <= now) cancelled.delete(id)
   }
   return {
     handle: async (req: IncomingMessage, res: ServerResponse, token: string, run: NativeRoomOperation) => {
@@ -28,9 +32,12 @@ export function createDesktopNativeRoomOperations() {
       if (settlement !== undefined) {
         if (!isDesktopPrivatePost(req, token)) { res.writeHead(403).end(); return }
         if (!validNonce(settlement) || req.headers['x-dsh-native-drain'] !== undefined) { res.writeHead(400).end(); return }
-        if (!allowReceipt(settlement)) { res.writeHead(429).end(); return }
-        if (receipts.get(settlement) === Infinity) { res.writeHead(202).end(); return }
-        if (!receipts.has(settlement)) receipts.set(settlement, Date.now() + 60_000)
+        if (submissions.has(settlement)) { res.writeHead(202).end(); return }
+        pruneCancellations()
+        if (!cancelled.has(settlement)) {
+          if (cancelled.size >= 64) { res.writeHead(429).end(); return }
+          cancelled.set(settlement, performance.now() + 60_000)
+        }
         res.writeHead(204, { 'x-dsh-native-settled': settlement, 'cache-control': 'no-store' }).end()
         return
       }
@@ -38,11 +45,12 @@ export function createDesktopNativeRoomOperations() {
       const result = handleDesktopNativeRoomOperationRequest(req, res, token, async (command, signal) => {
         if (command.operation !== 'mirror-membership-submit') return run(command, signal)
         const nonce = req.headers['x-dsh-native-drain']
-        if (!validNonce(nonce) || !allowReceipt(nonce) || receipts.has(nonce))
+        pruneCancellations()
+        if (!validNonce(nonce) || submissions.has(nonce) || cancelled.has(nonce))
           throw Error('native_room_submission_cancelled')
-        receipts.set(nonce, Infinity)
+        submissions.add(nonce)
         try { return await run(command, signal) }
-        finally { receipts.set(nonce, Date.now() + 60_000) }
+        finally { submissions.delete(nonce) }
       }, lifetime.signal)
       active.add(result)
       try { await result } finally { active.delete(result) }
