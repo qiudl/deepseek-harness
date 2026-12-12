@@ -120,8 +120,15 @@ async function harness(selectionRedirect?: string, archiveStagePhase = 'staged',
         server.closeAllConnections(); server.close(() => process.exit(0)); return
       }
       if (url.pathname === '/__fixture/settle-mirror' && request.headers.cookie === cookieName + '=' + cookieValue) {
-        const nonce = pendingMirrorNonces.shift()
+        const includeUnrelatedMessages = url.searchParams.has('unrelated')
+        const nonce = includeUnrelatedMessages ? pendingMirrorNonces.splice(1, 1)[0] : pendingMirrorNonces.shift()
         if (!nonce || !process.send) { response.writeHead(409).end(); return }
+        if (includeUnrelatedMessages) {
+          process.send('not-an-envelope')
+          process.send({ type: 'unrelated', nonce: pendingMirrorNonces[0] })
+          process.send({ type: 'dsh-native-room-settled', nonce: 42 })
+          process.send({ type: 'dsh-native-room-settled', nonce: 'unrelated-reservation' })
+        }
         process.send({ type: 'dsh-native-room-settled', nonce }, error => {
           response.writeHead(error ? 500 : 204).end()
         })
@@ -312,6 +319,8 @@ it('uses the private Profile token for native room Source and exact operation re
 
 it('releases an uncertain mirror submission slot when the original worker settles over IPC', async () => {
   const h = await harness(), signal = new AbortController().signal
+  const workerFetch = vi.spyOn(globalThis, 'fetch')
+  onTestFinished(() => { workerFetch.mockRestore() })
   const id = randomUUID(), issuedAt = Date.now(), keys = generateKeyPairSync('ed25519')
   const publicKey = keys.publicKey.export({ format: 'jwk' }).x
   if (!publicKey) throw Error('missing fixture public key')
@@ -332,20 +341,34 @@ it('releases an uncertain mirror submission slot when the original worker settle
   for (let index = 0; index < 8; index++) {
     await expect(h.operateNativeRoom(submission, signal)).rejects.toMatchObject({ code: 'upgrade_required' })
   }
+  const originalNonces = workerFetch.mock.calls
+    .map(([, init]) => new Headers(init?.headers).get('x-dsh-native-drain'))
+    .filter((nonce): nonce is string => nonce !== null)
+  expect(new Set(originalNonces).size).toBe(8)
+  const secondNonce = originalNonces[1]
   const read = () => h.operateNativeRoom(command, signal)
   await expect(read()).rejects.toMatchObject({ code: 'busy' })
   const { bootstrapCookie, viewOrigin } = h.worker
   if (!bootstrapCookie || !viewOrigin) throw Error('missing fixture worker bootstrap')
-  const response = await fetch(new URL('/__fixture/settle-mirror', viewOrigin), {
+  const settle = (path: string) => fetch(new URL(path, viewOrigin), {
     method: 'POST', headers: { cookie: `${bootstrapCookie.name}=${bootstrapCookie.value}` },
   })
-  expect(response.status).toBe(204)
-  await expect.poll(async () => {
+  const pollRead = () => expect.poll(async () => {
     try { return await read() }
     catch (error) { expect(error).toMatchObject({ code: 'busy' }); return undefined }
   }).toEqual(roster)
+  expect((await settle('/__fixture/settle-mirror?unrelated')).status).toBe(204)
+  await pollRead()
+  const afterSecondReceipt = workerFetch.mock.calls.length
+  await expect.poll(() => {
+    const laterPolls = new Set(workerFetch.mock.calls.slice(afterSecondReceipt)
+      .map(([, init]) => new Headers(init?.headers).get('x-dsh-native-settlement')))
+    return originalNonces.filter(nonce => laterPolls.has(nonce))
+  }).toEqual(originalNonces.filter(nonce => nonce !== secondNonce))
   await expect(h.operateNativeRoom(submission, signal)).rejects.toMatchObject({ code: 'upgrade_required' })
   await expect(read()).rejects.toMatchObject({ code: 'busy' })
+  expect((await settle('/__fixture/settle-mirror')).status).toBe(204)
+  await pollRead()
 })
 
 it('uses the private Bot group token, validates the receipt and fences a stopped worker', async () => {
