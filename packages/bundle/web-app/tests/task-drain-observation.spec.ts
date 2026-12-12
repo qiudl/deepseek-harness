@@ -21,8 +21,11 @@ it.each(['durable', 'undurable', 'ignored_abort', 'expired_ignored_abort', 'exec
     const { f, rt, scope, operate } = h
     onTestFinished(() => { finish.resolve(undefined) })
     if (mode === 'undurable') {
-      const original = rt.ctx.sessions.flush.bind(rt.ctx.sessions)
-      vi.spyOn(rt.ctx.sessions, 'flush').mockImplementation((...args) => denyFlush ? Promise.resolve(false) : original(...args))
+      const flush = rt.writeHandle.flush.bind(rt.writeHandle)
+      vi.spyOn(rt.writeHandle, 'flush').mockImplementation(async (...args) => {
+        if (denyFlush) throw new Error('fixture durability barrier unavailable')
+        await flush(...args)
+      })
     }
     const signal = new AbortController().signal
     const work = rt.controller.collaborationRootConsumption(rt.start, signal)

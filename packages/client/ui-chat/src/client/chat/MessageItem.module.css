@@ -330,7 +330,7 @@
 
 @media (hover: hover) {
   .fileSave:hover:not(:disabled) {
-    background: var(--dsw-alias-bg-hover, rgba(0, 0, 0, 0.04));
+    background: var(--dsw-alias-bg-hover);
   }
 }
 

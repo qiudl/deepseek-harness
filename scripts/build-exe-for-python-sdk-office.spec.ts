@@ -169,6 +169,6 @@ it('takes npm integrity from the workspace lock without querying registry metada
 })
 
 it('locks the tslib archive used by the Python runtime Office closure', async () => {
-  const archive = await runtimeNpmArchive('tslib', '2.9.1')
+  const archive = await runtimeNpmArchive('tslib', '2.8.1')
   expect(archive.integrity).toMatch(/^sha512-/u)
 })

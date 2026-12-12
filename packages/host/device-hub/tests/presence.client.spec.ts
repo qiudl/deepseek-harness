@@ -80,11 +80,15 @@ it('reopens presence at the Host interval until the replacement Hub is available
   const report = vi.fn()
   const presence = followPresence(create, open, report)
   try {
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       await vi.advanceTimersByTimeAsync(349)
       expect(open).toHaveBeenCalledTimes(attempt)
       await vi.advanceTimersByTimeAsync(1)
     }
+    // Gateway retries a temporarily unavailable service inside the stream.
+    await vi.advanceTimersByTimeAsync(99)
+    expect(open).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(1)
     expect(open).toHaveBeenCalledTimes(5)
     expect(vi.getTimerCount()).toBe(0)
     expect(report).not.toHaveBeenCalled()
@@ -99,10 +103,13 @@ it.each([
   const open = vi.fn((): never => { throw failure })
   const presence = followPresence(create, open, vi.fn())
   try {
+    // The Gateway consumes its five short retries before the Hub backoff.
+    const retries = failure.code === 'gateway/service-unavailable' ? [100, 200, 400, 800, 1600] : []
+    for (const timeout of retries) await vi.advanceTimersByTimeAsync(timeout)
     await vi.advanceTimersByTimeAsync(pollInterval.default - 1)
-    expect(open).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledTimes(retries.length + 1)
     await vi.advanceTimersByTimeAsync(1)
-    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledTimes(retries.length + 2)
   } finally { await presence.dispose() }
   expect(vi.getTimerCount()).toBe(0)
 })

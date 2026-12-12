@@ -3,6 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import Tools from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -10,6 +11,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 it('returns the actual inherited and scoped identity without invoking it, and never bypasses an unloaded scope', async () => {
   const ctx = new Context(), presetKey = {}, agentKey = {}, scopes: { preset?: Scope; agent?: Scope; replacement?: Scope } = {}
   onTestFinished(async () => { await ctx.fiber.dispose() })
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)

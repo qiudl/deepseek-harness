@@ -11,6 +11,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import SessionController, { collaborationJournalDigest } from '@deepseek-ai/dsh-api-session-controller'
@@ -129,7 +130,18 @@ export async function actualTaskLoader(options: { profileId: string
   ctx.effect(() => ctx.tools.register(defineTool({ name: 'task_fixture_effect', description: 'Perform the isolated task effect',
     parameters: {}, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute: () => options.body() })))
+  const persistence = ctx.sessionPersistence
+  const create = persistence.create.bind(persistence)
+  const handles: SessionHandle[] = []
+  const spy = vi.spyOn(persistence, 'create').mockImplementation(async (...args) => {
+    const handle = await create(...args)
+    handles.push(handle)
+    return handle
+  })
   const agent = await ctx.agentLoop.create(SessionId('actual-original-task'), { provider: 'fixture', model: 'selected' }, { cwd })
+    .finally(() => { spy.mockRestore() })
+  const writeHandle = handles[0]
+  if (writeHandle === undefined) throw Error('missing original task write handle')
   const workspace = await ctx.workspaceRegistry.create(cwd); await workspace.attachSession(agent.id)
   ctx.provide('dsBotSlarkExternalGroup', { describeLocalBotSession: ({ sessionId }: { sessionId: string }) =>
     sessionId === agent.id ? { sessionId, botId: 'fixture-bot' } : null })
@@ -183,6 +195,6 @@ export async function actualTaskLoader(options: { profileId: string
   const grant = { ...wire, command_digest: collaborationJournalDigest(business), consumer_attempt_id: randomUUID(),
     consumer_step_id: randomUUID(), issued_at: new Date(Date.now() - 1000).toISOString(),
     expires_at: new Date(Date.now() + 60000).toISOString(), dispatch_granted: true }
-  return { ctx, controller, agent, workspace, root, target, selection, execution, record, adapter, directory,
+  return { ctx, controller, agent, writeHandle, workspace, root, target, selection, execution, record, adapter, directory,
     start: { ...query, action: 'consumer_start', grant }, execute }
 }
