@@ -92,8 +92,8 @@ describe('native room mirror membership proof', () => {
     expectRejected(parseHostMirrorMembershipRoster, [
       { ...roster, state: 'verified' }, { ...roster, members: account }, { ...roster, members: [] },
       { ...roster, members: Array.from({ length: 1001 }, () => 'bot:helper') },
-      { ...roster, members: ['bot:helper'] }, { ...roster, members: [...members].reverse() },
-      { ...roster, members: ['bot:helper', ...members] }, { ...roster, members: oversized },
+      ...[['bot:helper'], [...members].reverse(), ['bot:helper', ...members], oversized]
+        .map(values => ({ ...roster, members: values, members_digest: digest(values) })),
       { ...roster, members_digest: digest([...members].reverse()) },
       { ...roster, group_tail_seq: '7' }, { ...roster, group_tail_seq: 7.5 },
       { ...roster, group_tail_seq: -1 },
@@ -124,6 +124,9 @@ describe('native room mirror membership proof', () => {
     expect(bytes).toEqual(encodeHostMirrorMembershipAssertion({ ...proof, signature: 'B'.repeat(86) }))
     expect(bytes).not.toEqual(encodeHostMirrorMembershipAssertion({
       ...proof, target: { ...cursor, challenge_id: event },
+    }))
+    expect(bytes).not.toEqual(encodeHostMirrorMembershipAssertion({
+      ...proof, roster: { ...tail, group_backlog: [{ ...backlog[0], event_id: challenge }, ...backlog.slice(1)] },
     }))
     expectRejected(parseHostMirrorMembershipAssertion, [
       { ...proof, purpose: 'native_room_source' }, { ...proof, target: { ...cursor, room_id: 'other' } },

@@ -1,10 +1,12 @@
 import { createServer } from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopNativeRoomOperations, type handleDesktopNativeRoomOperationRequest } from '../src/desktop-native-room-operations.ts'
 
 const token = 'A'.repeat(43)
+const staleToken = 'B'.repeat(43)
 const member = '22222222-2222-4222-8222-222222222222'
 const command = { operation: 'messages', room_id: 'room_1', member_id: member,
   cycle: 1, after_seq: 5, limit: 2 }
@@ -100,6 +102,8 @@ it('submits a large valid mirror roster only through its prepared worker request
     return provider.promise
   })
   const f = await fixture(run, notifySettled)
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(1_000_000_000n)
+  onTestFinished(() => { clock.mockRestore() })
   const nonce = randomBytes(32).toString('base64url')
   const drain = { 'x-dsh-native-drain': nonce }
   const compactMembers = members.slice(-1)
@@ -111,7 +115,7 @@ it('submits a large valid mirror roster only through its prepared worker request
   expect((await f.post(submission, token, drain)).status).toBe(400)
   expect((await f.post({}, token, { 'x-dsh-native-prepare': nonce,
     'x-dsh-native-prepare-until': (process.hrtime.bigint() + 5_000_000_000n).toString() })).status).toBe(204)
-  expect((await f.post(submission, 'wrong', drain)).status).toBe(403)
+  expect((await f.post(submission, staleToken, drain)).status).toBe(403)
   expect(run).not.toHaveBeenCalled()
   const active = f.post(submission, token, drain)
   try {
@@ -144,6 +148,7 @@ it('submits a large valid mirror roster only through its prepared worker request
     const dispose = f.dispose()
     expect(signal.aborted).toBe(true)
     expect(notifySettled).toHaveBeenCalledTimes(1)
+    expect(await Promise.race([dispose.then(() => 'disposed'), nextTurn('pending')])).toBe('pending')
     stopped.resolve({ state: 'verified' })
     expect((await stillActive).status).toBe(422)
     await dispose
@@ -158,11 +163,13 @@ it('keeps reservations authenticated, bounded, and disposable independently of c
   const notifySettled = vi.fn<(nonce: string) => void>()
   const run = vi.fn(async () => ({ state: 'verified' }))
   const f = await fixture(run, notifySettled)
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(1_000_000_000n)
+  onTestFinished(() => { clock.mockRestore() })
   const nonce = randomBytes(32).toString('base64url')
   const deadline = process.hrtime.bigint() + 5_000_000_000n
   const prepare = { 'x-dsh-native-prepare': nonce, 'x-dsh-native-prepare-until': deadline.toString() }
   const settle = { 'x-dsh-native-settlement': nonce }
-  expect((await f.post({}, 'wrong', prepare)).status).toBe(403)
+  expect((await f.post({}, staleToken, prepare)).status).toBe(403)
   expect((await f.post({}, token, { ...prepare, ...settle })).status).toBe(400)
   expect((await f.post({}, token, { ...prepare, 'x-dsh-native-drain': nonce })).status).toBe(400)
   expect((await f.post({}, token, { ...prepare, 'x-dsh-native-prepare': 'invalid' })).status).toBe(400)
@@ -193,7 +200,7 @@ it('keeps reservations authenticated, bounded, and disposable independently of c
   const afterDispose = await f.post(command, token, { 'x-dsh-native-drain': reserved })
   expect(afterDispose.status).toBe(503)
   expect(afterDispose.headers.get('x-dsh-native-settled')).toBe(reserved)
-  expect((await f.post(command, 'wrong', { 'x-dsh-native-drain': reserved })).headers
+  expect((await f.post(command, staleToken, { 'x-dsh-native-drain': reserved })).headers
     .get('x-dsh-native-settled')).toBeNull()
   expect(run).not.toHaveBeenCalled()
 })
