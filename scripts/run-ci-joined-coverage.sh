@@ -36,7 +36,8 @@ cleanup() {
     if [[ "$listener_pid" == "$prior_background_pid" ]]; then listener_pid=; fi
   fi
   if [[ -n "$listener_pid" ]]; then
-    kill "$listener_pid" 2>/dev/null || true
+    # The forwarder holds no durable state. Stop it even before Node installs signal handling.
+    kill -KILL "$listener_pid" 2>/dev/null || true
     wait "$listener_pid" 2>/dev/null || true
   fi
   if [[ -f "$work/pg/postmaster.pid" ]]; then
