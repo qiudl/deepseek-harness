@@ -707,7 +707,7 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
       accountSubject: d.accountSubject, accountBindingId: d.accountBindingId,
       accountBindingVersion: d.accountBindingVersion, hostProfileId: binding.hostProfileId, botId: binding.botId,
     }
-    const signObservation = (value: Parameters<typeof encodeRuntimeEntryObservation>[0]) => ({
+    const signObservation = (value: ReturnType<typeof parseRuntimeEntryObservation>) => ({
       ...value, signature: f.signer(Buffer.from(encodeRuntimeEntryObservation(value))),
     })
     const originalObservation = signObservation(parseRuntimeEntryObservation({
