@@ -5,8 +5,9 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createHash, generateKeyPairSync, sign, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -22,7 +23,7 @@ const fixture = JSON.parse(readFileSync(new URL('../../../host/control-protocol/
 const fields = ['namespaceId', 'consumerCommandId', 'commandDigest', 'consumerAttemptId', 'consumerStepGrantId',
   'rootTaskId', 'rootTraceId', 'executionCommandId', 'terminalDeliveryId', 'terminalResultDigest', 'messageId', 'sessionId',
   'expectedEventCount', 'expectedLogDigest', 'hostEpoch', 'grantIssuedAt', 'grantExpiresAt'] as const
-async function harness() {
+async function harness({ isolateArtifacts = false } = {}) {
   if (!dsBotRoot) throw Error('explicit reviewed DSBot source required')
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'native-worker-bootstrap-'))), ctx = new Context()
   vi.stubEnv('DSH_HOME', root); vi.stubEnv('DSH_PROFILE_ID', fixture.value.metadata.binding.hostProfileId)
@@ -37,7 +38,9 @@ async function harness() {
     keys: [{ kid: fixture.value.keyId, publicKeyPem: keys.publicKey.export({ format: 'pem', type: 'spki' }).toString(),
       validFrom: now - 60000, validUntil: now + 600000 }] }
   const pins = ['project-operation-native-entry.js', 'project-operation-journal.js'].map((name) => {
-    const path = join(dsBotRoot, 'src/host', name)
+    const original = join(dsBotRoot, 'src/host', name)
+    const path = isolateArtifacts ? join(root, name) : original
+    if (isolateArtifacts) copyFileSync(original, path)
     return { path, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') }
   })
   const lifetime = new AbortController(), workerId = randomUUID()
@@ -92,7 +95,8 @@ async function harness() {
   const account = { authorityEnvironmentId: proof.authorityEnvironmentId, accountIssuer: proof.accountIssuer,
       accountSubject: proof.accountSubject, accountBindingId: proof.accountBindingId, accountBindingVersion: proof.accountBindingVersion,
       hostProfileId: b.hostProfileId }, peer = proof.peer, signal = new AbortController().signal
-  return { root, ctx, agent, host, proof, grant, account, peer, signal, lifetime, rt, disposeProducer: () => child.dispose(),
+  return { root, ctx, agent, host, proof, grant, account, peer, signal, lifetime, rt, pins,
+    disposeProducer: () => child.dispose(),
     signMetadata: (value: RuntimeEntryMetadataAuthorization) => parseRuntimeEntryMetadataAuthorization({ ...value,
       signature: sign(null, Buffer.from(encodeRuntimeEntryMetadataAuthorization(value)), keys.privateKey).toString('base64url') }) }
 }
@@ -154,5 +158,64 @@ it.skipIf(!dsBotRoot)('loses the actual producer lease after its original metada
     await expect(h.host.service.prepareEntry(h.agent, h.grant.command_id, active)).rejects.toThrow('unavailable')
   })
   expect(h.agent.session.seq).toBe(before)
+  expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
+})
+
+it.skipIf(!dsBotRoot).each(['artifact content changes', 'worker stops'] as const)(
+  'revokes an existing original metadata context when %s', async (cause) => {
+    const h = await harness({ isolateArtifacts: cause === 'artifact content changes' })
+    const originalSeq = h.agent.session.seq
+    expect(h.host.service.supports(h.agent)).toBe(true)
+    await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
+      const original = await h.host.service.readOriginal(h.grant.command_id, active)
+      expect(original.metadata.isCurrent()).toBe(true)
+      if (cause === 'artifact content changes') {
+        const pin = h.pins[0]
+        if (!pin) throw Error('missing owned artifact pin')
+        writeFileSync(pin.path, '\n// Changed fixture copy\n', { flag: 'a' })
+      } else {
+        h.lifetime.abort()
+        expect(active.aborted).toBe(true)
+      }
+      expect(h.host.service.supports(h.agent)).toBe(false)
+      await expect(h.host.service.readOriginal(h.grant.command_id, active)).rejects.toThrow('unavailable')
+      await expect(h.host.service.prepareEntry(h.agent, h.grant.command_id, active)).resolves.toMatchObject({ kind: 'unsupported' })
+    })
+    expect(h.agent.session.seq).toBe(originalSeq)
+    expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
+  },
+)
+
+it.skipIf(!dsBotRoot)('preserves the active original context when the same command starts again', async () => {
+  const h = await harness(), duplicate = vi.fn(async () => 'unexpected duplicate')
+  await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
+    const original = await h.host.service.readOriginal(h.grant.command_id, active)
+    await expect(h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, duplicate))
+      .rejects.toThrow('unavailable')
+    expect(duplicate).not.toHaveBeenCalled()
+    expect((await h.host.service.readOriginal(h.grant.command_id, active)).metadata).toBe(original.metadata)
+  })
+  await expect(h.host.service.readOriginal(h.grant.command_id, h.signal)).rejects.toThrow('unavailable')
+  expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
+})
+
+it.skipIf(!dsBotRoot)('invalidates the original context when the current tool registry changes', async () => {
+  const h = await harness(), originalSeq = h.agent.session.seq
+  await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
+    const original = await h.host.service.readOriginal(h.grant.command_id, active)
+    const unregister = h.ctx.tools.register(defineTool({
+      name: 'change_registry_fixture', description: 'Fixture tool registered after retaining the original metadata',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+      execute: async () => { throw Error('a stale context must never invoke this tool') },
+    }))
+    try {
+      expect(original.metadata.isCurrent()).toBe(false)
+      expect(h.host.service.supports(h.agent)).toBe(true)
+      await expect(h.host.service.readOriginal(h.grant.command_id, active)).rejects.toThrow('unavailable')
+      await expect(h.host.service.prepareEntry(h.agent, h.grant.command_id, active)).rejects.toThrow('unavailable')
+    } finally { unregister() }
+  })
+  expect(h.agent.session.seq).toBe(originalSeq)
   expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
 })
