@@ -726,6 +726,42 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
       observation, originalPair: { observation, attribution: { ...originalClaim, signature: signature.toString('base64url') } },
       assertCurrent: () => {},
     }
+
+    const beforeQualification = f.database.usage()
+    const missingMapping = parseRuntimeEntryObservation({ ...observation, sourceEventMapping: null })
+    const unmappedWitness = {
+      ...witness,
+      observation: {
+        ...missingMapping,
+        signature: f.signer(Buffer.from(encodeRuntimeEntryObservation(missingMapping))),
+      },
+    }
+    expect(() => f.source.qualifyRuntimeEntry(unmappedWitness, event, d, cut, [f.policy], 2000))
+      .toThrow('unavailable')
+    expect(() => f.source.qualifyRuntimeEntry(witness, event, d, cut, [f.policy], observation.expiresAt))
+      .toThrow('unavailable')
+
+    const unavailableSigningKey = parseHostProjectMemoryEnvironment({
+      ...f.policy,
+      keyring: {
+        ...f.policy.keyring,
+        keys: f.policy.keyring.keys.map(key => ({ ...key, validFrom: originalClaim.issuedAt + 1 })),
+      },
+    })
+    expect(() => f.source.qualifyRuntimeEntry(witness, event, d, cut, [unavailableSigningKey], 2000))
+      .toThrow('unavailable')
+    expect(() => f.source.qualifyRuntimeEntry(witness, event, d, { ...cut, journalEpoch: randomUUID() }, [f.policy], 2000))
+      .toThrow('unavailable')
+
+    const historicalRead = parseHostProjectMemoryDirective({ ...d, operation: 'history_page' })
+    expect(event.occurredAt).toBeGreaterThan(historicalRead.scope.historyTo)
+    expect(() => f.source.qualifyRuntimeEntry(witness, event, historicalRead, cut, [f.policy], 2000))
+      .toThrow('unavailable')
+    const cutAtOriginalEntry = { ...cut, effectHead: receipt.entryEffectSeq }
+    expect(() => f.source.qualifyRuntimeEntry(witness, event, d, cutAtOriginalEntry, [f.policy], 2000))
+      .toThrow('unavailable')
+    expect(f.database.usage()).toEqual(beforeQualification)
+
     const pin = f.source.qualifyRuntimeEntry(witness, event, d, cut, [f.policy], 2000)
     const { command, publication, result } = f.preparePage([event], hostProjectMemoryDirectiveDigest(d))
     const publish = (pins: readonly (typeof pin)[]) => {
