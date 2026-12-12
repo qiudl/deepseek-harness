@@ -317,6 +317,39 @@ describe('Windows Desktop Host startup', () => {
     }
   })
 
+  it('passes the explicitly pinned Bot Group environments to the Profile worker factory', async () => {
+    const state = fixture(), keys = generateKeyPairSync('ed25519')
+    const key = { kid: 'dsh-assertion-bot-group-test', publicKeyPem: keys.publicKey.export({ format: 'pem', type: 'spki' }).toString(),
+      validFrom: 1, validUntil: 2_000_000_000_000 }
+    const keyrings = [randomUUID(), randomUUID()].map(environmentId => ({ version: 1, environmentId, issuer, keys: [key] }))
+    const app = await startWindowsDesktopHostApplication({ ...state.options,
+      botGroupPublicKeyringsJson: JSON.stringify(keyrings),
+    }, undefined, state.dependencies)
+    onTestFinished(async () => { await app.close() })
+    expect(state.createProfileWorkerFactory).toHaveBeenCalledOnce()
+    expect(state.createProfileWorkerFactory).toHaveBeenCalledWith(expect.objectContaining({ operationOriginKeyrings: keyrings }))
+  })
+
+  it('rejects unusable Bot Group envelopes before opening a Profile worker or transport', async () => {
+    const keys = generateKeyPairSync('ed25519')
+    const keyring = { version: 1 as const, environmentId: randomUUID(), issuer, keys: [{ kid: 'dsh-assertion-bot-group-test',
+      publicKeyPem: keys.publicKey.export({ format: 'pem', type: 'spki' }).toString(), validFrom: 1, validUntil: 2_000_000_000_000 }],
+    }
+    for (const input of [
+      { botGroupPublicKeyringsJson: '[]', operationOriginKeyrings: [keyring] },
+      { botGroupPublicKeyringsJson: ' '.repeat(32_769) },
+      { botGroupPublicKeyringsJson: '{}' },
+      { botGroupPublicKeyringsJson: JSON.stringify(Array.from({ length: 5 }, () => ({ ...keyring, environmentId: randomUUID() }))) },
+      { botGroupPublicKeyringsJson: JSON.stringify([keyring, keyring]) },
+    ]) {
+      const state = fixture()
+      await expect(startWindowsDesktopHostApplication({ ...state.options, ...input }, undefined, state.dependencies))
+        .rejects.toMatchObject({ code: 'invalid_input' })
+      expect(state.startTransport).not.toHaveBeenCalled()
+      expect(state.createProfileWorkerFactory).not.toHaveBeenCalled()
+    }
+  })
+
   it('composes twin receipt storage only for a registry-resolved Profile and a fixed native private path', async () => {
     const Original = hostControl.HostControlAuthority
     let captured: ConstructorParameters<typeof Original>[0] | undefined
