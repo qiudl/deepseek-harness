@@ -1,9 +1,33 @@
 /** Actual framed Host client/authority; controlled enrollment, worker source selection and signers. */
 import { randomUUID } from 'node:crypto'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { decodeHostControlFrame, encodeHostControlFrame } from '@deepseek-ai/dsh-host-control-protocol'
 import { HostControlAuthority, UnixHostClient } from '../src/unix-transport.ts'
 import { taskFixture } from './task-coordination.test-support.ts'
+import { openUnixAccountSocket } from './unix-account-socket.test-support.ts'
+
+it.skipIf(process.platform === 'win32')('reads the original signed task receipt over the owner Unix socket', async () => {
+  const f = await taskFixture()
+  const { installationId, publicKey, hostInstanceId, processNonce } = f.peer
+  const receiver = vi.fn(() => f.options.receiver())
+  const client = await openUnixAccountSocket({ host: f.host, now: f.options.now, profilePersistenceGeneration: () => 1,
+    identity: { installationId, installationPublicKey: publicKey, installationPrivateKey: f.installation.privateKey,
+      hostInstanceId, processNonce, executableSignatureDigest: 'f'.repeat(64), runtimeGeneration: 1, schemaGeneration: 1 },
+    collaborationAnalysis: async () => { throw Error('task receipts must use the dedicated Worker receiver') },
+    taskCoordinationEnvironments: [f.environment], taskCoordinationReceiver: receiver,
+  })
+  const transferRequestId = randomUUID()
+  const receipt = () => client.operateTaskCoordination({ ...f.account,
+    request: f.create({ operation: 'receipt', transferRequestId }) })
+  await expect(receipt()).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(receiver).not.toHaveBeenCalled()
+  const account = await client.ensureAccountProfile({ ...f.account, accountAccessToken: 'synthetic-account-token' })
+  expect(account.profileId).toBe(f.profile.profileId)
+  const closed = await f.operate(f.create({ operation: 'fence', transferRequestId, payloadDigest: 'd'.repeat(64) }))
+  if (!closed.ok || closed.record.status !== 'closed') throw Error('missing original stop acknowledgment')
+  await expect(receipt()).resolves.toMatchObject({ ok: true, record: { status: 'found', fenceAck: closed.record.fenceAck } })
+  expect(receiver).toHaveBeenCalledExactlyOnceWith(f.profile.profileId)
+})
 
 it('carries a real signed stop Ack and current observation through the actual private Account/frame dispatcher', async () => {
   const f = await taskFixture(), lifetime = new AbortController()

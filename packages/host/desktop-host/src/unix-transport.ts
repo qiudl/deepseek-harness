@@ -3556,6 +3556,16 @@ interface HandshakeState {
   readonly processNonce: HostControlNonce
 }
 
+interface CollaborationAnalysisClientInput {
+  readonly authorityEnvironmentId: string
+  readonly accountBindingHandle: string
+  readonly authorityBindingVersion: number
+  readonly issuer: string
+  readonly subject: string
+  readonly command: HostCollaborationAnalysisCommand
+  readonly signal?: AbortSignal
+}
+
 /** Validate a Bot delivery before Main sends it to the Host. */
 function botGroupClientDelivery(input: { readonly computerId: string
   readonly slarkAudience: string
@@ -4964,17 +4974,24 @@ export class UnixHostClient {
 
   /** Prepare or dispatch analysis using the current Account and Host peer.
    * @param input - Verified Account coordinates and bounded command.
-   * @returns Preparation or original saved output.
+   * @returns The validated result kind for the command's action.
    */
-  async collaborationAnalysis(input: {
-    readonly authorityEnvironmentId: string
-    readonly accountBindingHandle: string
-    readonly authorityBindingVersion: number
-    readonly issuer: string
-    readonly subject: string
-    readonly command: HostCollaborationAnalysisCommand
-    readonly signal?: AbortSignal
-  }): Promise<HostCollaborationAnalysisResult> {
+  async collaborationAnalysis(
+    input: CollaborationAnalysisClientInput & { readonly command: { readonly action: 'task_coordination' } },
+  ): Promise<Readonly<{ kind: 'task_coordination'; record: HostTaskCoordinationReply }>>
+  /** Read the project memory response from the current Host peer.
+   * @param input - Verified Account coordinates and the project memory command.
+   * @returns The validated project memory record.
+   */
+  async collaborationAnalysis(
+    input: CollaborationAnalysisClientInput & { readonly command: { readonly action: 'project_operation_memory' } },
+  ): Promise<Readonly<{ kind: 'project_operation_memory'; record: HostRemoteSessionJson }>>
+  /** Run a collaboration analysis command against the current Host peer.
+   * @param input - Verified Account coordinates and the bounded command.
+   * @returns The validated result for that command.
+   */
+  async collaborationAnalysis(input: CollaborationAnalysisClientInput): Promise<HostCollaborationAnalysisResult>
+  async collaborationAnalysis(input: CollaborationAnalysisClientInput): Promise<HostCollaborationAnalysisResult> {
     const active = AbortSignal.any([...(input.signal ? [input.signal] : []), AbortSignal.timeout(35000)])
     active.throwIfAborted()
     const command = parseHostCollaborationAnalysisCommand(input.command)
@@ -5424,7 +5441,6 @@ export class UnixHostClient {
       || d.peer.processNonce !== this.inspection.process_nonce) throw new HostAuthorityError('profile_mismatch')
     const response = await this.collaborationAnalysis({ ...input, command: { action: 'task_coordination', request } })
     input.signal?.throwIfAborted(); this.requireCurrentPeer(peer)
-    if (response.kind !== 'task_coordination') throw new HostAuthorityError('unavailable')
     const result = parseHostTaskCoordinationReply(response.record)
     if (!result.ok) return result
     if (result.peer.installationId !== String(this.inspection.installation_id)
@@ -5493,7 +5509,6 @@ export class UnixHostClient {
     })
     input.signal?.throwIfAborted()
     this.requireCurrentPeer(peer)
-    if (response.kind !== 'project_operation_memory') throw new HostAuthorityError('unavailable')
     const record = parseHostProjectMemoryResponse(response.record)
     const command = original.commandBody
     const recipientDigest = createHash('sha256')

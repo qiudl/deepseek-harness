@@ -1,5 +1,7 @@
 /** Actual driver + private SQLite effects. Origin-reader inputs here are controlled metadata, not a whole-chain positive. */
+import type { OriginalInvocationEntryOccurrence, OriginalInvocationEntryRuntime } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -14,6 +16,7 @@ import { parseRuntimeEntryBinding, type RuntimeEntryBinding } from '@deepseek-ai
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { RuntimeEntryJournal, readRuntimeEntryWitness, type RuntimeEntryDriverWrite } from '../src/runtime-entry-journal.ts'
 import { RuntimeEntryFactory, type RuntimeEntryFactoryOptions } from '../src/runtime-entry.ts'
+import type { ReactLoopInbox } from '../../../core/agent-loop/src/inbox.ts'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { SessionWriteLease } from '../../../session/session-persistence-jsonl/src/lease.ts'
 
@@ -102,14 +105,19 @@ describe('private runtime entry journal', () => {
     } finally { sql.close() }
   })
 
-  it('fresh independent readback after writer close retains original IDs/time even after the original grant expires', () => {
+  it('retains the original witness across writer close, grant expiry, and reopening', () => {
     const { journal, path } = storage()
     const original = journal.commitOriginalInvocationEntry(write(), () => true)
     journal.close()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(original.receipt.binding.grantExpiresAt + 1)
     try { expect(readRuntimeEntryWitness(path, original.receipt.entryId)).toEqual(original) } finally { clock.mockRestore() }
     const reopened = new RuntimeEntryJournal(path)
-    try { expect(reopened.byAttempt(original.receipt.binding.consumerAttemptId)).toEqual(original) } finally { reopened.close() }
+    try {
+      journal.close()
+      expect(() => journal.read(original.receipt.entryId)).toThrow('closed')
+      expect(reopened.byAttempt(original.receipt.binding.consumerAttemptId)).toEqual(original)
+      expect(() => { new RuntimeEntryJournal(path).close() }).toThrow(expect.objectContaining({ code: 'EEXIST' }))
+    } finally { reopened.close() }
   })
 
   it('final fence rollback leaves no event, manifest or head hole; retries never synthesize a historical entry', () => {
@@ -120,6 +128,25 @@ describe('private runtime entry journal', () => {
     const receipt = journal.commitOriginalInvocationEntry(write(), () => true).receipt
     expect(receipt.entryEffectSeq).toBe('1')
     expect(journal.byAttempt(receipt.binding.consumerAttemptId)?.receipt).toEqual(receipt)
+  })
+
+  it('retries a contended SQLite commit without losing an original entry or its next sequence', () => {
+    const { journal, path } = storage()
+    const first = journal.commitOriginalInvocationEntry(write(), () => true)
+    const second = write(parseRuntimeEntryBinding({ ...binding(), consumerAttemptId: randomUUID() }))
+    const reader = new DatabaseSync(path, { readOnly: true })
+    try {
+      reader.exec('BEGIN')
+      expect(reader.prepare('SELECT sequence FROM runtime_entry_head').get()?.sequence).toBe('1')
+      expect(() => journal.commitOriginalInvocationEntry(second, () => true)).toThrow(/database is locked/)
+      expect(journal.count()).toBe(1)
+      expect(journal.byAttempt(second.binding.consumerAttemptId)).toBeUndefined()
+    } finally { reader.close() }
+
+    const committed = journal.commitOriginalInvocationEntry(second, () => true)
+    expect(committed.receipt.journalCommitSequence).toBe('2')
+    expect(readRuntimeEntryWitness(path, first.receipt.entryId)).toEqual(first)
+    expect(readRuntimeEntryWitness(path, committed.receipt.entryId)).toEqual(committed)
   })
 
   it('rejects expired grants, duplicate writers, wrong database purpose and unknown catalog without rewriting them', () => {
@@ -202,6 +229,41 @@ describe('actual original-feedback runtime writer', () => {
     expect(h.counts().materializeCount).toBe(1)
   })
 
+  it('refuses to read original metadata after cancellation or worker close', async () => {
+    const h = await harness()
+    const commandId = h.b.consumerCommandId
+    await expect(h.factory.prepare(h.agent, commandId, AbortSignal.abort())).resolves.toEqual({ kind: 'unsupported' })
+    h.factory.close()
+    await expect(h.factory.prepare(h.agent, commandId, new AbortController().signal))
+      .resolves.toEqual({ kind: 'unsupported' })
+    expect(h.counts()).toEqual({ metadataCount: 0, materializeCount: 0 })
+    expect(h.journal.count()).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
+  it('rejects a different original binding for the same committed attempt', async () => {
+    const h = await harness()
+    const original = h.journal.commitOriginalInvocationEntry(write(h.b), () => true)
+    const signal = new AbortController().signal
+    const commandId = h.b.consumerCommandId
+    await expect(h.factory.prepare(h.agent, commandId, signal)).resolves.toEqual({ kind: 'historical', witness: original })
+
+    const changedBinding = parseRuntimeEntryBinding({ ...h.b, rootTraceId: 'c'.repeat(32) })
+    expect(changedBinding.rootTraceId).not.toBe(h.b.rootTraceId)
+    const changed = new RuntimeEntryFactory({ ...h.options, async readOriginalMetadata(...args) {
+      const metadata = await h.options.readOriginalMetadata(...args)
+      if (!metadata) throw new Error('missing original metadata fixture')
+      return { ...metadata, binding: changedBinding }
+    } })
+    onTestFinished(() => { changed.close() })
+
+    await expect(changed.prepare(h.agent, commandId, signal)).rejects.toThrow('runtime_entry_original_conflict')
+    expect(h.journal.count()).toBe(1)
+    expect(h.journal.byAttempt(h.b.consumerAttemptId)).toEqual(original)
+    expect(h.counts().materializeCount).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
   it('unknown/restricted/import-derived metadata and body getter dependence never create a native receipt', async () => {
     const h = await harness()
     for (const sourceKind of ['unknown', 'restricted', 'live_reference'] as const) {
@@ -248,6 +310,97 @@ describe('actual original-feedback runtime writer', () => {
     if (preparation.kind !== 'prepared') throw new Error('missing preparation')
     expect((await preparation.start(h.materialize)).kind).toBe('entered')
     expect(h.journal.count()).toBe(1); expect(h.counts().materializeCount).toBe(0); expect(h.adapter.requests).toHaveLength(0)
+  })
+
+  it('preserves the existing queue reservation when the real driver declines a second opaque entry', async () => {
+    const h = await harness()
+    const inbox = h.agent.inbox as ReactLoopInbox
+    const enter = vi.fn()
+    const reserved: OriginalInvocationEntryOccurrence = {
+      occurrenceId: brandString<OriginalInvocationEntryOccurrence['occurrenceId']>('already-reserved'),
+      enter,
+      materialize: h.materialize,
+    }
+    const generation = inbox.reserveOpaque(reserved)
+    if (generation === undefined) throw new Error('missing fixture queue reservation')
+    try {
+      const preparation = await h.factory.prepare(h.agent, h.b.consumerCommandId, new AbortController().signal)
+      if (preparation.kind !== 'prepared') throw new Error('missing preparation')
+      await expect(preparation.start(h.materialize)).resolves.toEqual({ kind: 'gap', reason: 'fence_lost' })
+      expect(inbox.isOpaqueHead(reserved, generation)).toBe(true)
+      expect(enter).not.toHaveBeenCalled()
+      expect(h.agent.status).toBe('idle')
+      expect(h.journal.count()).toBe(0)
+      expect(h.counts().materializeCount).toBe(0)
+      expect(h.adapter.requests).toHaveLength(0)
+    } finally { inbox.discardOpaque(reserved) }
+  })
+
+  it('returns a gap when original authority is lost after driver selection and before the journal write', async () => {
+    const h = await harness()
+    const runtime = h.agent as OriginalInvocationEntryRuntime
+    const startDriver = runtime.startOriginalInvocationEntry.bind(runtime)
+    vi.spyOn(runtime, 'startOriginalInvocationEntry').mockImplementationOnce(occurrence => startDriver({
+      ...occurrence,
+      enter(driver) {
+        h.setAuthorityCurrent(false)
+        occurrence.enter(driver)
+      },
+    }))
+    const commit = vi.spyOn(h.journal, 'commitOriginalInvocationEntry')
+    const preparation = await h.factory.prepare(h.agent, h.b.consumerCommandId, new AbortController().signal)
+    if (preparation.kind !== 'prepared') throw new Error('missing preparation')
+    await expect(preparation.start(h.materialize)).resolves.toEqual({ kind: 'gap', reason: 'fence_lost' })
+    expect(commit).not.toHaveBeenCalled()
+    expect(h.journal.count()).toBe(0)
+    expect(h.counts().materializeCount).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
+  it('rejects a deferred driver and its late entry callback without a receipt or feedback read', async () => {
+    const h = await harness()
+    const runtime = h.agent as OriginalInvocationEntryRuntime
+    const startDriver = runtime.startOriginalInvocationEntry.bind(runtime)
+    const report = vi.fn()
+    h.ctx.on('agent/error', ({ error }) => { report(error) })
+    let startLate: (() => boolean) | undefined
+    vi.spyOn(runtime, 'startOriginalInvocationEntry').mockImplementationOnce((occurrence) => {
+      startLate = () => startDriver(occurrence)
+      return true
+    })
+    const preparation = await h.factory.prepare(h.agent, h.b.consumerCommandId, new AbortController().signal)
+    if (preparation.kind !== 'prepared') throw new Error('missing preparation')
+    await expect(preparation.start(h.materialize)).rejects.toThrow('runtime_entry_driver_not_synchronous')
+    expect(startLate?.()).toBe(true)
+    await h.agent.whenIdle()
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'runtime_entry_claim_invalid' }))
+    expect(h.journal.count()).toBe(0)
+    expect(h.counts().materializeCount).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
+  it('checks the driver signal at the feedback boundary after the real entry is committed', async () => {
+    const h = await harness()
+    const runtime = h.agent as OriginalInvocationEntryRuntime
+    const startDriver = runtime.startOriginalInvocationEntry.bind(runtime)
+    const report = vi.fn()
+    h.ctx.on('agent/error', ({ error }) => { report(error) })
+    vi.spyOn(runtime, 'startOriginalInvocationEntry').mockImplementationOnce(occurrence => startDriver({
+      ...occurrence,
+      materialize(signal) {
+        h.agent.cancel({ kind: 'hook', reason: 'driver cancelled at feedback boundary' })
+        return occurrence.materialize(signal)
+      },
+    }))
+    const consumer = new AbortController()
+    const preparation = await h.factory.prepare(h.agent, h.b.consumerCommandId, consumer.signal)
+    if (preparation.kind !== 'prepared') throw new Error('missing preparation')
+    expect((await preparation.start(h.materialize)).kind).toBe('entered')
+    expect(consumer.signal.aborted).toBe(false)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'runtime_entry_cancelled' }))
+    expect(h.journal.count()).toBe(1)
+    expect(h.counts().materializeCount).toBe(0)
+    expect(h.adapter.requests).toHaveLength(0)
   })
 
   it('concurrent preparation reserves an original attempt once without a second body or wake', async () => {

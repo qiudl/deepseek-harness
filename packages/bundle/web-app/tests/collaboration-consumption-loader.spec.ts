@@ -90,6 +90,19 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
   const install = generateKeyPairSync('ed25519'), cloud = generateKeyPairSync('ed25519'), hostProfileId = randomUUID(), environmentId = randomUUID()
   const issuer = 'https://cloud.test', keyId = 'dsh-assertion-loader', now = Date.now()
   vi.stubEnv('DSH_PROFILE_ID', hostProfileId)
+  vi.stubEnv('DSH_PROFILE_RUNTIME_ENTRY_ORIGINS', undefined)
+  if (mode === 'origin') {
+    vi.stubEnv('DSH_HOME', cwd)
+    vi.stubEnv('DSH_PROFILE_WORKER_ID', randomUUID())
+    const artifactPins = await Promise.all(['project-operation-native-entry.js', 'project-operation-journal.js'].map(async (name) => {
+      const path = join(cwd, name), contents = 'export {}\n'
+      await writeFile(path, contents, { flag: 'wx' })
+      return { path, sha256: createHash('sha256').update(contents).digest('hex') }
+    }))
+    vi.stubEnv('DSH_PROFILE_RUNTIME_ENTRY_ORIGINS', JSON.stringify({
+      schemaVersion: 1, implementationDigest: '1'.repeat(64), compositionDigest: '2'.repeat(64), artifactPins,
+    }))
+  }
   vi.stubEnv('DSH_PROFILE_OPERATION_ORIGIN_KEYRINGS', JSON.stringify([{ version: 1, environmentId, issuer, keys: [{ kid: keyId,
     publicKeyPem: cloud.publicKey.export({ format: 'pem', type: 'spki' }).toString(), validFrom: now - 1000, validUntil: now + 240000 }] }]))
   ctx.provide('webServer', { host: '127.0.0.1', port: 0, register(route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) {
@@ -278,8 +291,11 @@ it.each(['success', 'checkpoint_failure', 'checkpoint_false', 'cancel', 'origin'
     let captured: object | undefined
     ctx.on('project-operation/origin', async (token, signal) => {
       captured = token; signal.throwIfAborted()
-      expect(ctx.get('projectOperationOrigins')?.read(token)).toMatchObject([{ botId: 'original-bot', ownerUserId: 'original-root-owner',
+      const reader = ctx.get('projectOperationOrigins')
+      expect(ctx.get('runtimeEntryConsumerHost')).toBeDefined()
+      expect(reader?.read(token)).toMatchObject([{ botId: 'original-bot', ownerUserId: 'original-root-owner',
         projectId: '212', toolName: 'read_origin_fixture', rootRef: binding.rootTaskId }])
+      expect(reader?.readRuntimeEntry?.(token)).toBeNull()
       return actualDsBot ? undefined : true
     }, { prepend: true })
     const bound = await origin({ ...query, action: 'bind', observation, attribution: { ...attribution,

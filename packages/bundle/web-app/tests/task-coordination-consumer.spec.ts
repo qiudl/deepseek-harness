@@ -1,12 +1,88 @@
 /** Actual original consumer/Account/Main/frame/HTTP/Loader/native/JSONL; source enrollment, model and permits are controlled. */
 import { randomUUID } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { parseHostRemoteSessionJson, decodeHostControlFrame, encodeHostControlFrame } from '@deepseek-ai/dsh-host-control-protocol'
+import { collaborationJournalDigest } from '@deepseek-ai/dsh-api-session-controller'
+import { parseHostRemoteSessionJson, decodeHostControlFrame, encodeHostControlFrame,
+  parseRuntimeEntryAnalysisCommand, parseRuntimeEntryOriginCommand } from '@deepseek-ai/dsh-host-control-protocol'
 import { HostControlAuthority, UnixHostClient } from '../../../host/desktop-host/src/unix-transport.ts'
 import { ProfileWorkerSupervisor } from '../../../host/desktop-host/src/worker-supervisor.ts'
 import { taskFixture } from '../../../host/desktop-host/tests/task-coordination.test-support.ts'
 import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
 import { actualTaskLoader } from './task-coordination-loader.test-support.ts'
+
+it.each(['complete', 'missing-profile', 'missing-worker'] as const)('preserves the original with %s Worker identity', async (identity) => {
+  const f = await taskFixture(), signal = new AbortController().signal
+  const rt = await actualTaskLoader({
+    profileId: identity === 'missing-profile' ? undefined : f.profile.profileId,
+    workerId: identity === 'missing-worker' ? undefined : f.workerId, environment: f.environment,
+    ...(identity === 'complete' ? {} : { runtimeEntryKeyring: f.environment.keyring }),
+    body: async () => { throw Error('read or fence must not execute a tool') } })
+  const actualAccount = { authorityEnvironmentId: f.account.authorityEnvironmentId, accountIssuer: f.account.issuer,
+    accountSubject: f.account.subject, hostProfileId: f.profile.profileId,
+    accountBindingId: f.account.accountBindingHandle, accountBindingVersion: f.account.authorityBindingVersion }
+  const { installationId, publicKey, hostInstanceId, processNonce } = f.peer
+  const actualPeer = { installationId, publicKey, hostInstanceId, processNonce }
+  const authorization = { binding_key: 'b'.repeat(64), actualAccount, actualPeer }
+  const query = { target: rt.target, selection: rt.selection, delivery_id: rt.start.delivery_id }
+  const executionRead = { action: 'read', target: rt.target, selection: rt.selection }
+  const nativeRead = parseRuntimeEntryAnalysisCommand({ action: 'root_execution_journal', purpose: 'runtime_entry',
+    operation: { action: 'read', ...query } })
+  expect(rt.ctx.get('runtimeEntryConsumerHost')).toBeUndefined()
+  await expect(rt.execute({ action: 'root_execution_journal', operation: executionRead,
+    binding_key: authorization.binding_key }, signal)).resolves.toEqual(rt.execution)
+  if (identity !== 'complete')
+    await expect(stat(join(rt.directory, 'runtime-entry.sqlite'))).rejects.toMatchObject({ code: 'ENOENT' })
+  const unsupported = await rt.post({ ...nativeRead, ...authorization, actualWorkerId: f.workerId }, signal)
+  if (identity === 'missing-worker') {
+    expect(unsupported.status).toBe(422)
+    expect(await unsupported.json()).toEqual({ error: 'unavailable' })
+  } else {
+    expect(unsupported.status).toBe(200)
+    expect(await unsupported.json()).toEqual({ supported: false, record: null })
+  }
+
+  const operation = parseRuntimeEntryOriginCommand({ purpose: 'runtime_entry_observe', ...query })
+  const nativePrepare = parseRuntimeEntryAnalysisCommand({ action: 'root_feedback', purpose: 'runtime_entry',
+    operation: { action: 'consumer_prepare', ...query, expected_event_count: rt.record.command.expected_event_count,
+      expected_log_digest: rt.record.command.expected_log_digest } })
+  for (const command of [{ ...nativeRead, actualWorkerId: randomUUID() },
+    { ...nativePrepare, actualWorkerId: f.workerId },
+    { action: 'runtime_entry_locate', operation, actualWorkerId: f.workerId }]) {
+    const refused = await rt.post({ ...command, ...authorization }, signal)
+    expect(refused.status).toBe(422)
+    expect(refused.headers.get('cache-control')).toBe('no-store')
+    expect(await refused.json()).toEqual({ error: 'unavailable' })
+  }
+
+  const canonical = { namespace_id: rt.root.namespace_id, root_task_id: rt.root.root_task_id, root_trace_id: rt.root.root_trace_id }
+  const transferRequestId = randomUUID(), payloadDigest = collaborationJournalDigest(canonical)
+  const fence = f.create({ operation: 'fence', transferRequestId, payloadDigest },
+    { ...f.scope, canonicalRef: { kind: 'dsh_root', ...canonical } })
+  const command = { action: 'task_coordination', request: fence, ...authorization }
+  const journal = await rt.controller.openCollaborationTaskCoordinationJournal()
+  const denial = (errorCode: string) => ({ kind: 'task_coordination', record: { ok: false, errorCode } })
+  await expect(rt.execute({ ...command, actualAccount: { ...actualAccount, accountSubject: randomUUID() } }, signal))
+    .resolves.toEqual(denial('unauthorized'))
+  await expect(rt.execute({ ...command, request: null }, signal)).resolves.toEqual(denial('unavailable'))
+  expect(journal.request(transferRequestId)).toBeUndefined()
+  if (identity === 'complete') {
+    await expect(rt.execute(command, signal)).resolves.toMatchObject({
+      kind: 'task_coordination', record: { ok: true, record: { status: 'closed' } },
+    })
+    const retained = journal.request(transferRequestId)
+    expect(retained).toMatchObject({ canonicalDigest: payloadDigest })
+    await expect(rt.execute(command, signal)).resolves.toEqual(denial('replayed'))
+    expect(journal.request(transferRequestId)).toEqual(retained)
+  } else {
+    await expect(rt.execute(command, signal)).resolves.toEqual(denial('unauthorized'))
+    expect(journal.request(transferRequestId)).toBeUndefined()
+  }
+  expect(await rt.controller.collaborationRootConsumption({ action: 'consumer_read', ...query }, signal))
+    .toMatchObject({ record: rt.record, observation: { status: 'not_enqueued' } })
+  expect(rt.adapter.requests).toHaveLength(0)
+})
 
 it.each(['attached_fence', 'legacy_fence', 'late_attach', 'legacy_before_start', 'prepared_inventory', 'account_revoke', 'ignored_abort', 'clock_expired', 'flush_denied', 'scoped_native_allowed', 'scoped_native_fence', 'replaced_before_batch', 'unsupported_pregrant', 'allowed'] as const)(
   'retains the actual original consumer and final body fence through %s', async (mode) => {
