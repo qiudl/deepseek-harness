@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { generateKeyPairSync } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
   startConfiguredDesktopHostApplication,
@@ -100,6 +101,52 @@ describe('Desktop Host platform startup', () => {
       .rejects.toMatchObject({ code: 'unavailable' })
     await expect(startConfiguredDesktopHostApplication(input, { platform: 'darwin' })).rejects.toBeDefined()
     await expect(startConfiguredDesktopHostApplication(input)).rejects.toBeDefined()
+  })
+
+  it('passes configured runtime policies to the Windows startup adapter without changing the JSON', async () => {
+    const { publicKey } = generateKeyPairSync('ed25519')
+    const keyring = {
+      version: 1,
+      environmentId: '11111111-1111-4111-8111-111111111112',
+      issuer: 'https://slark.example.test',
+      keys: [{
+        kid: 'dsh-assertion-startup-fixture',
+        publicKeyPem: publicKey.export({ format: 'pem', type: 'spki' }),
+        validFrom: 1,
+        validUntil: 2_000_000_000_000,
+      }],
+    }
+    const policies = {
+      runtimeEntryOriginsJson: JSON.stringify({
+        schemaVersion: 1,
+        implementationDigest: '5'.repeat(64),
+        compositionDigest: '6'.repeat(64),
+        artifactPins: [
+          { path: `${root}\\runtime-entry.js`, sha256: '5'.repeat(64) },
+          { path: `${root}\\runtime-entry-journal.js`, sha256: '6'.repeat(64) },
+        ],
+      }),
+      botGroupPublicKeyringsJson: JSON.stringify([keyring]),
+      taskCoordinationEnvironmentsJson: JSON.stringify([
+        { audience: 'urn:slark:task-coordination:v1', environmentKey: 'production', keyring },
+      ]),
+      projectOperationMemoryEnvironmentsJson: JSON.stringify([
+        { audience: 'urn:slark:project-memory:v1', environmentKey: 'production', keyring },
+      ]),
+    }
+    const close = vi.fn(async () => undefined)
+    const startWindows = vi.fn(
+      async (_config: WindowsDesktopHostPrivateFileConfig) => ({ close }) as unknown as WindowsDesktopHostApplication,
+    )
+
+    const application = await startConfiguredDesktopHostApplication(Object.assign(config(), policies), {
+      platform: 'win32',
+      startWindows,
+    })
+
+    expect(startWindows).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(policies))
+    await application.close()
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it('owns the selected application for exactly one Cordis effect lifetime', async () => {
