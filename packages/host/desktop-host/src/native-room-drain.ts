@@ -91,7 +91,9 @@ export class NativeRoomDrain {
               const prepared = await fetch(`${worker.origin}${route}`, {
                 method: 'POST', redirect: 'error',
                 headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-prepare': nonce },
-                signal: AbortSignal.any([worker.exited, worker.signal, AbortSignal.timeout(3_000)]),
+                // Let the worker acknowledge preparation even if the caller has
+                // already left, so cleanup cannot overtake the original POST.
+                signal: AbortSignal.any([worker.exited, AbortSignal.timeout(3_000)]),
               })
               if (prepared.status !== 204 || prepared.headers.get('x-dsh-native-prepared') !== nonce) {
                 await prepared.body?.cancel()

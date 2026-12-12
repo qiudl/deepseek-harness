@@ -32,6 +32,48 @@ async function readJson(response: Response): Promise<unknown> {
   return value
 }
 
+it('clears an acknowledged preparation after caller cancellation without submitting it', async () => {
+  const preparation = Promise.withResolvers<string>()
+  const acknowledge = Promise.withResolvers<boolean>()
+  const cleared = Promise.withResolvers<string>()
+  let submitted = false
+  const server = createServer((req, res) => {
+    const prepare = req.headers['x-dsh-native-prepare']
+    const settle = req.headers['x-dsh-native-settlement']
+    if (typeof prepare === 'string') {
+      preparation.resolve(prepare)
+      void acknowledge.promise.then(() => res.writeHead(204, { 'x-dsh-native-prepared': prepare }).end())
+    } else if (typeof settle === 'string') {
+      cleared.resolve(settle)
+      res.writeHead(204, { 'x-dsh-native-settled': settle }).end()
+    } else {
+      submitted = true
+      res.writeHead(500).end()
+    }
+  })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('missing owned listener')
+  const exited = new AbortController()
+  const caller = new AbortController()
+  onTestFinished(async () => {
+    acknowledge.resolve(true)
+    exited.abort()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  })
+  const drain = new NativeRoomDrain()
+  const result = drain.run({ origin: `http://127.0.0.1:${address.port}`, token,
+    signal: caller.signal, exited: exited.signal, stopped: () => false, cancelUnsettledRequest: true },
+  post => post('/operations', {}))
+  const nonce = await preparation.promise
+  caller.abort()
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+  acknowledge.resolve(true)
+  expect(await cleared.promise).toBe(nonce)
+  expect(submitted).toBe(false)
+})
+
 it('reuses capacity after the original worker reports settlement while its listener is gone', async () => {
   const subscriptions = new Map<string, () => void>()
   const server = createServer((req, res) => {
