@@ -230,7 +230,9 @@ describe('Windows Desktop Host startup', () => {
     }, undefined, state.dependencies)
     onTestFinished(async () => { await app.close() })
 
-    expect(state.createProfileWorkerFactory.mock.calls[0]?.[0].enablePrivateTwin).toBe(enabled ? true : undefined)
+    expect(state.createProfileWorkerFactory).toHaveBeenCalledWith(enabled
+      ? expect.objectContaining({ enablePrivateTwin: true })
+      : expect.not.objectContaining({ enablePrivateTwin: expect.anything() }))
     expect(captured).toBeDefined()
     expect(typeof captured?.privateTwinWorkerReceiver).toBe(enabled ? 'function' : 'undefined')
   })
