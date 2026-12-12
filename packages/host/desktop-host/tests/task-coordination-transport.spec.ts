@@ -30,6 +30,30 @@ it.skipIf(process.platform === 'win32')('reads the original signed task receipt 
   expect(receiver.mock.calls).toEqual([[f.profile.profileId], [f.profile.profileId]])
 })
 
+it.skipIf(process.platform === 'win32').each([
+  { missing: 'receiver', code: 'unavailable' },
+  { missing: 'environment', code: 'unauthorized' },
+] as const)('rejects an enrolled Account receipt when its task coordination $missing is absent', async ({ missing, code }) => {
+  const f = await taskFixture()
+  const { installationId, publicKey, hostInstanceId, processNonce } = f.peer
+  const receiver = vi.fn(() => f.options.receiver())
+  const collaborationAnalysis = vi.fn(async () => { throw Error('task receipts require their dedicated Worker') })
+  const client = await openUnixAccountSocket({ host: f.host, now: f.options.now, profilePersistenceGeneration: () => 1,
+    identity: { installationId, installationPublicKey: publicKey, installationPrivateKey: f.installation.privateKey,
+      hostInstanceId, processNonce, executableSignatureDigest: 'f'.repeat(64), runtimeGeneration: 1, schemaGeneration: 1 },
+    collaborationAnalysis,
+    ...(missing === 'receiver'
+      ? { taskCoordinationEnvironments: [f.environment] }
+      : { taskCoordinationReceiver: receiver }),
+  })
+  const account = await client.ensureAccountProfile({ ...f.account, accountAccessToken: 'synthetic-account-token' })
+  expect(account.profileId).toBe(f.profile.profileId)
+  await expect(client.operateTaskCoordination({ ...f.account,
+    request: f.create({ operation: 'receipt', transferRequestId: randomUUID() }) })).rejects.toMatchObject({ code })
+  expect(receiver).not.toHaveBeenCalled()
+  expect(collaborationAnalysis).not.toHaveBeenCalled()
+})
+
 it('carries a real signed stop Ack and current observation through the actual private Account/frame dispatcher', async () => {
   const f = await taskFixture(), lifetime = new AbortController()
   const identity = { installationId: f.peer.installationId, installationPublicKey: f.peer.publicKey,
