@@ -524,13 +524,20 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const route = '/internal/desktop-native-room-operations'
   const nonce = randomBytes(32).toString('base64url')
   const authorization = `Bearer ${token}`
+  const prepare = (identity: string) => fetch(origin + route, { method: 'POST',
+    headers: { authorization, 'x-dsh-native-prepare': identity } })
   for (let attempt = 0; attempt < 70; attempt += 1) {
+    const identity = randomBytes(32).toString('base64url')
+    const prepared = await prepare(identity)
+    expect(prepared.status).toBe(204)
+    expect(prepared.headers.get('x-dsh-native-prepared')).toBe(identity)
     const response = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
-      headers: { authorization, 'x-dsh-native-drain': randomBytes(32).toString('base64url') } })
+      headers: { authorization, 'x-dsh-native-drain': identity } })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ state: 'verified' })
   }
   completeNormally = false
+  expect((await prepare(nonce)).status).toBe(204)
   const proof = await fetch(origin + route, { method: 'POST',
     headers: { authorization, 'x-dsh-native-settlement': nonce } })
   expect(proof.status).toBe(204)

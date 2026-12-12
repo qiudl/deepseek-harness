@@ -19,7 +19,9 @@ function rejection(error: unknown): Error {
   return error instanceof Error ? error : new HostAuthorityError('unavailable')
 }
 
-async function readCancelledSettlement(worker: NativeRoomWorker, route: string, nonce: string): Promise<boolean> {
+async function readCancelledSettlement(
+  worker: NativeRoomWorker, route: string, nonce: string, poll = true,
+): Promise<boolean> {
   const fastUntil = performance.now() + 35_000
   while (!worker.exited.aborted) {
     try {
@@ -31,6 +33,7 @@ async function readCancelledSettlement(worker: NativeRoomWorker, route: string, 
       if (result.status === 204 && result.headers.get('x-dsh-native-settled') === nonce) return true
       await result.body?.cancel()
     } catch { /* Retry with this same worker and nonce while the proof is live. */ }
+    if (!poll) return false
     try { await wait(performance.now() < fastUntil ? 250 : 1_000, undefined, { signal: worker.exited }) }
     catch { return false }
   }
@@ -70,6 +73,23 @@ export class NativeRoomDrain {
           const nonce = randomBytes(32).toString('base64url')
           const body = JSON.stringify(target)
           const bodyCancellation = new AbortController()
+          if (worker.cancelUnsettledRequest) {
+            try {
+              const prepared = await fetch(`${worker.origin}${route}`, {
+                method: 'POST', redirect: 'error',
+                headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-prepare': nonce },
+                signal: AbortSignal.any([worker.exited, worker.signal, AbortSignal.timeout(3_000)]),
+              })
+              if (prepared.status !== 204 || prepared.headers.get('x-dsh-native-prepared') !== nonce) {
+                await prepared.body?.cancel()
+                throw new HostAuthorityError(prepared.status === 429 ? 'busy' : 'upgrade_required')
+              }
+              worker.signal.throwIfAborted()
+            } catch (error) {
+              void readCancelledSettlement(worker, route, nonce, false)
+              throw error
+            }
+          }
           actual.pending = true
           let response: Response
           try {
@@ -81,7 +101,7 @@ export class NativeRoomDrain {
                 ...(worker.cancelUnsettledRequest ? [worker.signal] : [])]),
             })
           } catch (error) {
-            if (worker.cancelUnsettledRequest && worker.signal.aborted) {
+            if (worker.cancelUnsettledRequest) {
               // The closed original connection cannot carry the receipt. A
               // separate authenticated read can prove this same nonce settled.
               void readCancelledSettlement(worker, route, nonce).then((settled) => {
