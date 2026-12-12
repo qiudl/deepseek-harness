@@ -426,44 +426,50 @@ it('recovers capacity only after the captured worker returns the original settle
 it('ends slow settlement polling when the original Worker reports its receipt', async () => {
   const subscriptions = new Map<string, () => void>()
   const polls: string[] = []
+  const exited = new AbortController()
   let elapsed = 0
+  const origin = await listener((req, res) => {
+    const prepare = req.headers['x-dsh-native-prepare']
+    const receipt = req.headers['x-dsh-native-settlement']
+    if (typeof prepare === 'string') {
+      res.writeHead(204, { 'x-dsh-native-prepared': prepare }).end()
+    } else if (typeof receipt === 'string') {
+      polls.push(receipt)
+      elapsed = 36_000
+      res.writeHead(409).end()
+    } else {
+      res.destroy()
+    }
+  })
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
-  try {
-    const origin = await listener((req, res) => {
-      const prepare = req.headers['x-dsh-native-prepare']
-      const receipt = req.headers['x-dsh-native-settlement']
-      if (typeof prepare === 'string') {
-        res.writeHead(204, { 'x-dsh-native-prepared': prepare }).end()
-      } else if (typeof receipt === 'string') {
-        polls.push(receipt)
-        elapsed = 36_000
-        res.writeHead(409).end()
-      } else {
-        res.destroy()
-      }
-    })
-    const exited = new AbortController(), drain = new NativeRoomDrain()
-    try {
-      await expect(drain.run({
-        origin, token, exited: exited.signal, signal: new AbortController().signal, stopped: () => false,
-        cancelUnsettledRequest: true, subscribeSettlement: (nonce, settled) => {
-          subscriptions.set(nonce, settled)
-          return () => { subscriptions.delete(nonce) }
-        },
-      }, post => post('/lost', {}))).rejects.toMatchObject({ code: 'unavailable' })
-      await vi.waitFor(() => {
-        expect(polls).toHaveLength(1)
-        expect(getEventListeners(exited.signal, 'abort')).toHaveLength(2)
-      })
-      const receipt = subscriptions.get(polls[0]!)
-      expect(receipt).toBeTypeOf('function')
-      receipt!()
-      expect(subscriptions.size).toBe(0)
-      await vi.waitFor(() => { expect(getEventListeners(exited.signal, 'abort')).toEqual([]) }, { timeout: 3_000 })
-      expect(polls).toHaveLength(1)
-      expect(exited.signal.aborted).toBe(false)
-    } finally { exited.abort() }
-  } finally { clock.mockRestore() }
+  const requests = vi.spyOn(globalThis, 'fetch')
+  const drain = new NativeRoomDrain()
+  const attempt = drain.run({
+    origin, token, exited: exited.signal, signal: new AbortController().signal, stopped: () => false,
+    cancelUnsettledRequest: true, subscribeSettlement: (nonce, settled) => {
+      subscriptions.set(nonce, settled)
+      return () => { subscriptions.delete(nonce) }
+    },
+  }, post => post('/lost', {})).catch((error: unknown) => error)
+  onTestFinished(async () => {
+    exited.abort()
+    requests.mockRestore()
+    clock.mockRestore()
+    await attempt
+  })
+  expect(await attempt).toMatchObject({ code: 'unavailable' })
+  await vi.waitFor(() => {
+    expect(polls).toHaveLength(1)
+    expect(getEventListeners(exited.signal, 'abort')).toHaveLength(2)
+  })
+  const receipt = subscriptions.get(polls[0]!)
+  expect(receipt).toBeTypeOf('function')
+  receipt!()
+  expect(subscriptions.size).toBe(0)
+  await vi.waitFor(() => { expect(getEventListeners(exited.signal, 'abort')).toEqual([]) }, { timeout: 3_000 })
+  expect(requests.mock.calls.filter(([, init]) => new Headers(init?.headers).has('x-dsh-native-settlement'))).toHaveLength(1)
+  expect(polls).toHaveLength(1)
+  expect(exited.signal.aborted).toBe(false)
 })
 
 it('retains missing, wrong and disconnected receipts until the original worker exits', async () => {
