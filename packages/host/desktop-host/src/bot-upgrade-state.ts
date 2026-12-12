@@ -67,14 +67,23 @@ export function inspectBotUpgradeState(bytes: Uint8Array | undefined): BotUpgrad
 export function assertBotUpgradePreserved(source: BotUpgradeState, converted: BotUpgradeState): void {
   if (source.schema === 'empty') return
   if (converted.schema !== 'v1' || !source.value || !converted.value) throw new ProfileUpgradeFailure('bot_upgrade_data_loss')
+  const sourceRoster = source.value, convertedRoster = converted.value
   const preserves = (before: unknown, after: unknown, path: readonly string[]): boolean => {
     if (Array.isArray(before)) return Array.isArray(after) && before.length === after.length
       && before.every((entry, index) => preserves(entry, after[index], [...path, String(index)]))
-    if (object(before)) return object(after) && Object.entries(before).every(([key, value]) =>
-      Object.hasOwn(after, key) && (path.length === 0 && key === 'revision'
-        ? Number.isSafeInteger(after[key]) && (after[key] as number) >= (value as number)
-        : preserves(value, after[key], [...path, key])))
+    if (object(before)) return object(after) && Object.entries(before).every(([key, value]) => {
+      if (!Object.hasOwn(after, key)) return false
+      if (key === 'revision' && path.length === 0) {
+        return Number.isSafeInteger(after[key]) && (after[key] as number) >= (value as number)
+      }
+      // DS Bot mirrors the roster revision in its committed project role on every save.
+      if (key === 'revision' && path.length === 1 && path[0] === 'slarkProjectRole'
+        && Number.isSafeInteger(value) && value === sourceRoster.revision) {
+        return after[key] === convertedRoster.revision
+      }
+      return preserves(value, after[key], [...path, key])
+    })
     return before === after
   }
-  if (!preserves(source.value, converted.value, [])) throw new ProfileUpgradeFailure('bot_upgrade_data_loss')
+  if (!preserves(sourceRoster, convertedRoster, [])) throw new ProfileUpgradeFailure('bot_upgrade_data_loss')
 }
