@@ -16,7 +16,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { RuntimeEntryFactory } from '@deepseek-ai/dsh-api-session-controller/src/runtime-entry.ts'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { RuntimeEntryJournal } from '@deepseek-ai/dsh-api-session-controller/src/runtime-entry-journal.ts'
+import { readRuntimeEntryWitness, RuntimeEntryJournal } from '@deepseek-ai/dsh-api-session-controller/src/runtime-entry-journal.ts'
 import { parseRuntimeEntryBinding, parseRuntimeEntryObservation, parseRuntimeEntryAttribution,
   encodeRuntimeEntryAttribution, runtimeEntryObservationDigest, runtimeEntryReceiptDigest,
   type RuntimeEntryObservation } from '@deepseek-ai/dsh-host-control-protocol'
@@ -377,6 +377,23 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
       expect(h.cloudCalls()).toBe(0)
     },
   )
+  it('requires the real Bot source to be inside the original Profile directory', async () => {
+    const h = await harness(), profileRoot = join(h.directory, 'current-profile')
+    mkdirSync(profileRoot, { mode: 0o700 })
+    const entryJournalPath = join(profileRoot, 'entry.sqlite')
+    copyFileSync(h.options.entryJournalPath, entryJournalPath)
+    expect(readRuntimeEntryWitness(entryJournalPath, h.candidate.entryId)?.receipt.entryId).toBe(h.candidate.entryId)
+    const files = directoryState(h.pluginHome)
+    const snapshots = trackSnapshots()
+    const sign = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, profileRoot, entryJournalPath, sign })
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(snapshots).toEqual([])
+    expect(directoryState(h.pluginHome)).toEqual(files)
+    expect(sign).not.toHaveBeenCalled()
+    expect(h.cloudCalls()).toBe(0)
+  })
   it('rejects an Account from another environment before signing or calling Cloud', async () => {
     const h = await harness(), capture = h.options.captureCurrentLease.bind(h.options)
     const main = new AccountRuntimeEntryOrigin({ ...h.options, captureCurrentLease: () => {
