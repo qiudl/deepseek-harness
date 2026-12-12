@@ -248,7 +248,10 @@ export class FileExtensionReceipts implements ExtensionReceiptStore {
   }
 }
 
-/** Target-bound operation owner. Call dispose and await it before releasing the Host process lock. */
+/**
+ * Target-bound operation owner. Call dispose and await it before releasing the Host process lock;
+ * a transport whose connection ends while the Host keeps serving must call quiesce instead.
+ */
 export class ProfileExtensionOperations {
   private readonly plans = new Map<string, Plan>()
   private readonly jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
@@ -542,6 +545,18 @@ export class ProfileExtensionOperations {
   }
   /** @returns Completion of all accepted work, including executor quiescence. */
   async settled(): Promise<void> { await Promise.all(this.tails.values()) }
+  /**
+   * Abort owned work and drop unusable plans while the Host keeps serving this Profile, so a later
+   * connection can still prepare operations. Unlike dispose this never makes the owner unusable:
+   * the extension surface is injected into the transport once per Host process, so closing one
+   * connection must not retire it for the rest of the process.
+   * @returns Quiescence of every aborted job.
+   */
+  async quiesce(): Promise<void> {
+    for (const job of this.jobs.values()) job.controller.abort()
+    await Promise.allSettled([...this.jobs.values()].map(job => job.done))
+    this.plans.clear()
+  }
   /** Abort owned work and await all effects before disposal. @returns Quiescence. */
   async dispose(): Promise<void> {
     this.closed = true
