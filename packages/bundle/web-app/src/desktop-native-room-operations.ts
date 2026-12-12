@@ -49,7 +49,15 @@ export function createDesktopNativeRoomOperations(): DesktopNativeRoomOperations
         res.writeHead(204, { 'x-dsh-native-settled': settlement, 'cache-control': 'no-store' }).end()
         return
       }
-      if (lifetime.signal.aborted) { res.writeHead(503).end(); return }
+      if (lifetime.signal.aborted) {
+        const nonce = req.headers['x-dsh-native-drain']
+        if (isDesktopPrivatePost(req, token) && validNonce(nonce) && submissions.get(nonce) !== Infinity) {
+          submissions.delete(nonce)
+          res.setHeader('x-dsh-native-settled', nonce)
+        }
+        res.writeHead(503).end()
+        return
+      }
       const result = handleDesktopNativeRoomOperationRequest(req, res, token, async (command, signal) => {
         if (command.operation !== 'mirror-membership-submit') return run(command, signal)
         const nonce = req.headers['x-dsh-native-drain']

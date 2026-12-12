@@ -91,6 +91,14 @@ export class NativeRoomDrain {
             }
           }
           actual.pending = true
+          const recoverSettlement = () => {
+            if (!worker.cancelUnsettledRequest) return
+            // Original responses can be lost while the captured worker is still
+            // alive. Only that worker's authenticated receipt frees this slot.
+            void readCancelledSettlement(worker, route, nonce).then((settled) => {
+              if (settled) release()
+            })
+          }
           let response: Response
           try {
             response = await fetch(`${worker.origin}${route}`, {
@@ -101,17 +109,12 @@ export class NativeRoomDrain {
                 ...(worker.cancelUnsettledRequest ? [worker.signal] : [])]),
             })
           } catch (error) {
-            if (worker.cancelUnsettledRequest) {
-              // The closed original connection cannot carry the receipt. A
-              // separate authenticated read can prove this same nonce settled.
-              void readCancelledSettlement(worker, route, nonce).then((settled) => {
-                if (settled) release()
-              })
-            }
+            recoverSettlement()
             throw error
           }
           if (response.headers.get('x-dsh-native-settled') !== nonce) {
             await response.body?.cancel()
+            recoverSettlement()
             throw new HostAuthorityError('upgrade_required')
           }
           actual.pending = false

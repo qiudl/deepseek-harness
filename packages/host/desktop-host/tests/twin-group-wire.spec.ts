@@ -570,9 +570,15 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   const rejected = expect(f.client.operateNativeRoom({ ...f.input, command: submit }))
     .rejects.toMatchObject({ code: 'unavailable' })
   await vi.waitFor(() => { expect(workerSignal()).toBeInstanceOf(AbortSignal) })
+  const preparedBeforeDispose = randomBytes(32).toString('base64url')
+  expect((await prepare(preparedBeforeDispose)).status).toBe(204)
   let disposed = false
   const closing = operations.dispose().then(() => { disposed = true })
   expect(workerSignal()?.aborted).toBe(true)
+  const refusedAfterDispose = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization, 'x-dsh-native-drain': preparedBeforeDispose } })
+  expect(refusedAfterDispose.status).toBe(503)
+  expect(refusedAfterDispose.headers.get('x-dsh-native-settled')).toBe(preparedBeforeDispose)
   await Promise.resolve()
   expect(disposed).toBe(false)
   releaseProvider.resolve(true)
