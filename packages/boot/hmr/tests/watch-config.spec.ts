@@ -105,7 +105,10 @@ describe('HMR exact config paths', () => {
       return watcher.add(paths)
     }
     const observed: string[] = []
-    await watchConfig(ctx, filename, {}, () => { observed.push(readFileSync(filename, 'utf8')) })
+    // Keep stabilization longer than Chokidar's change throttle so both native events
+    // reach the callback within the test budget.
+    await watchConfig(ctx, filename, { awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 50 } },
+      () => { observed.push(readFileSync(filename, 'utf8')) })
     const watchedEntries = () => Object.values(watcher.getWatched()).flat()
     expect(watchedEntries()).not.toContain('package.json.lock')
     expect(watchedEntries()).not.toContain('unrelated')

@@ -707,34 +707,39 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
       accountSubject: d.accountSubject, accountBindingId: d.accountBindingId,
       accountBindingVersion: d.accountBindingVersion, hostProfileId: binding.hostProfileId, botId: binding.botId,
     }
-    const observed = parseRuntimeEntryObservation({
-      ...codec.observation, ...account, issuer: d.accountIssuer, keyId: f.base.installationId,
-      peer: d.peer, issuedAt: 1100, expiresAt: 4000, receipt, sourceEventMapping,
-      readbackDigest,
+    const signObservation = (value: Parameters<typeof encodeRuntimeEntryObservation>[0]) => ({
+      ...value, signature: f.signer(Buffer.from(encodeRuntimeEntryObservation(value))),
     })
-    const observation = { ...observed, signature: f.signer(Buffer.from(encodeRuntimeEntryObservation(observed))) }
+    const originalObservation = signObservation(parseRuntimeEntryObservation({
+      ...codec.observation, ...account, issuer: d.accountIssuer, keyId: f.base.installationId,
+      peer: d.peer, issuedAt: 1100, expiresAt: 1500, receipt, sourceEventMapping,
+      readbackDigest,
+    }))
+    const observation = signObservation(parseRuntimeEntryObservation({
+      ...originalObservation, requestId: randomUUID(), issuedAt: 1700, expiresAt: 4000,
+    }))
     const originalClaim = parseRuntimeEntryAttribution({
       ...codec.attribution, ...account, issuer: d.issuer, keyId: 'dsh-assertion-memory-test',
-      installationId: f.base.installationId, publicKey: f.base.publicKey, requestId: observation.requestId,
-      issuedAt: 1200, expiresAt: 4000, observationDigest: runtimeEntryObservationDigest(observation),
+      installationId: f.base.installationId, publicKey: f.base.publicKey, requestId: originalObservation.requestId,
+      issuedAt: 1200, expiresAt: 4000, observationDigest: runtimeEntryObservationDigest(originalObservation),
       binding, projectId: d.scope.projectId, entryId: receipt.entryId,
       entryReceiptDigest: sourceEventMapping.entryReceiptDigest, manifestDigest: receipt.manifestDigest,
       sourceEventId: event.sourceEventId, sourceRevision: event.sourceRevision, payloadDigest: event.payloadDigest,
     })
     const signature = sign(null, Buffer.from(encodeRuntimeEntryAttribution(originalClaim)), f.cloud.privateKey)
     const witness = {
-      observation, originalPair: { observation, attribution: { ...originalClaim, signature: signature.toString('base64url') } },
+      observation,
+      originalPair: {
+        observation: originalObservation,
+        attribution: { ...originalClaim, signature: signature.toString('base64url') },
+      },
       assertCurrent: () => {},
     }
 
     const beforeQualification = f.database.usage()
-    const missingMapping = parseRuntimeEntryObservation({ ...observation, sourceEventMapping: null })
     const unmappedWitness = {
       ...witness,
-      observation: {
-        ...missingMapping,
-        signature: f.signer(Buffer.from(encodeRuntimeEntryObservation(missingMapping))),
-      },
+      observation: signObservation(parseRuntimeEntryObservation({ ...observation, sourceEventMapping: null })),
     }
     expect(() => f.source.qualifyRuntimeEntry(unmappedWitness, event, d, cut, [f.policy], 2000))
       .toThrow('unavailable')
@@ -750,7 +755,10 @@ describe.skipIf(process.platform === 'win32')('native source cut and original me
     })
     expect(() => f.source.qualifyRuntimeEntry(witness, event, d, cut, [unavailableSigningKey], 2000))
       .toThrow('unavailable')
-    expect(() => f.source.qualifyRuntimeEntry(witness, event, d, { ...cut, journalEpoch: randomUUID() }, [f.policy], 2000))
+    const differentEpoch = parseNativeActivationCut({
+      ...cut, journalEpoch: String(BigInt(cut.journalEpoch) + 1n),
+    })
+    expect(() => f.source.qualifyRuntimeEntry(witness, event, d, differentEpoch, [f.policy], 2000))
       .toThrow('unavailable')
 
     const historicalRead = parseHostProjectMemoryDirective({ ...d, operation: 'history_page' })
