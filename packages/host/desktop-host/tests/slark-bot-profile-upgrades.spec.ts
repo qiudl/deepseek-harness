@@ -251,6 +251,30 @@ posixIt.each([
   await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
+posixIt('reads the catalog-owned legacy archive and refuses an identical copy at another path', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+  const archive = await readFile(f.old.file)
+  const catalog = f.options.catalog
+  const ownedSource = `file:${relative(f.web, f.old.file)}`
+  const owned = catalog.legacyBotArchive(ownedSource, f.web)
+  expect(owned?.plugin).toMatchObject({ name: 'ds-bot', version: f.old.version, sha256: f.old.sha256 })
+  expect(owned?.bytes).toEqual(archive)
+
+  const foreignCopy = join(f.root, 'ds-bot-' + f.old.version + '.tgz')
+  await cp(f.old.file, foreignCopy)
+  expect(await readFile(foreignCopy)).toEqual(archive)
+  for (const source of [
+    `file:${foreignCopy}`,
+    `file:${f.old.file}missing`,
+    `ds-bot@${f.old.version}`,
+    `file:${f.old.file}\0`,
+  ]) {
+    expect(catalog.legacyBotArchive(source, f.web)).toBeUndefined()
+  }
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+  await expect(readFile(join(f.originalHome, 'state.json'), 'utf8')).resolves.toBe(f.original)
+})
+
 posixIt('refuses a legacy embedding whose catalog digest disagrees with the current catalog', async () => {
   const f = await fixture('none', '0.3.8-slark.0', 'account', true)
   const path = join(f.root, 'Slark.app/Contents/Resources/dsh-default-plugins/catalog.v1.json')
