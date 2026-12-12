@@ -794,7 +794,10 @@ async function startWindowsDesktopHostApplicationWithTrust(
       return state.authority.openSession(ownerId, signal)
     },
     quiesceOwnedResources: async () => {
-      try { await state?.extensionOperations?.dispose() } finally { await workers.disposeAll() }
+      // A completed connection is not the end of the Host process: the transport injects this
+      // extension surface once, so disposing it here would reject every later install, update or
+      // toggle with `unavailable` while inventory kept working (REQ-20261212-0007).
+      try { await state?.extensionOperations?.quiesce() } finally { await workers.disposeAll() }
       await memoryDatabases?.close()
     },
   }, { loadCancellation, loadCurrentUserSid, loadRegistrationFileBindings })
