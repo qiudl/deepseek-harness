@@ -433,8 +433,8 @@ describe('workspaceFiles.changes — backends and access', () => {
 
     watch.mockRestore()
     const path = join(harness.outside, 'created.txt')
-    const staging = join(harness.outside, 'staged.txt')
-    // Publish complete bytes so an early watcher stat cannot observe a partial write.
+    const staging = join(harness.workspace, 'staged.txt')
+    // Publish complete bytes with the rename's destination as the only entry in the watched directory.
     mark('staging')
     await writeFile(staging, 'new file contents')
     const service = harness.endpoint()
