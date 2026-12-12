@@ -7,7 +7,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createHash, generateKeyPairSync, sign, randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -135,6 +135,25 @@ it.skipIf(!dsBotRoot)('rejects a fresh proof under another actual Account before
   expect(readRuntimeEntryMetadataAuthorization(join(h.root, 'runtime-entry.sqlite'), h.grant.command_id)).toBeUndefined()
 })
 
+it.skipIf(!dsBotRoot)('retains no Original metadata for expired proofs, invalid signatures, or a different command', async () => {
+  const h = await harness(), now = Date.now(), work = vi.fn(async () => undefined)
+  const expired = h.signMetadata({ ...h.proof, issuedAt: now - 2_000, expiresAt: now - 1_000 })
+  const invalidSignature = { ...h.proof, signature: Buffer.alloc(64, 7).toString('base64url') }
+  for (const proof of [expired, invalidSignature]) {
+    await expect(h.host.withStart(proof, h.grant, h.account, h.peer, h.signal, work))
+      .rejects.toThrow('runtime_entry_unavailable')
+  }
+  const otherCommandId = randomUUID()
+  await expect(h.host.withStart(h.proof, { ...h.grant, command_id: otherCommandId }, h.account, h.peer, h.signal, work))
+    .rejects.toThrow('runtime_entry_unavailable')
+  await expect(h.host.analyze({ actualWorkerId: randomUUID() }, h.signal)).rejects.toThrow('runtime_entry_unavailable')
+  expect(work).not.toHaveBeenCalled()
+  const journal = join(h.root, 'runtime-entry.sqlite')
+  expect(readRuntimeEntryMetadataAuthorization(journal, h.grant.command_id)).toBeUndefined()
+  expect(readRuntimeEntryMetadataAuthorization(journal, otherCommandId)).toBeUndefined()
+  expect(readRuntimeEntryFrontier(journal).effectHead).toBe('0')
+})
+
 it.skipIf(!dsBotRoot)('cancels an actual queued original request at the signed proof deadline without entering a body', async () => {
   const h = await harness(), now = Date.now(), proof = h.signMetadata({ ...h.proof, issuedAt: now, expiresAt: now + 100 })
   let bodies = 0
@@ -161,18 +180,24 @@ it.skipIf(!dsBotRoot)('loses the actual producer lease after its original metada
   expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
 })
 
-it.skipIf(!dsBotRoot).each(['artifact content changes', 'worker stops'] as const)(
+it.skipIf(!dsBotRoot).each(['artifact content changes', 'artifact becomes a symlink', 'worker stops'] as const)(
   'revokes an existing original metadata context when %s', async (cause) => {
-    const h = await harness({ isolateArtifacts: cause === 'artifact content changes' })
+    const h = await harness({ isolateArtifacts: cause !== 'worker stops' })
     const originalSeq = h.agent.session.seq
     expect(h.host.service.supports(h.agent)).toBe(true)
     await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
       const original = await h.host.service.readOriginal(h.grant.command_id, active)
       expect(original.metadata.isCurrent()).toBe(true)
-      if (cause === 'artifact content changes') {
+      if (cause !== 'worker stops') {
         const pin = h.pins[0]
         if (!pin) throw Error('missing owned artifact pin')
-        writeFileSync(pin.path, '\n// Changed fixture copy\n', { flag: 'a' })
+        if (cause === 'artifact content changes') {
+          writeFileSync(pin.path, '\n// Changed fixture copy\n', { flag: 'a' })
+        } else {
+          const moved = `${pin.path}.saved`
+          renameSync(pin.path, moved)
+          symlinkSync(moved, pin.path)
+        }
       } else {
         h.lifetime.abort()
         expect(active.aborted).toBe(true)
