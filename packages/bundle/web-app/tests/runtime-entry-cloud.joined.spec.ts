@@ -877,20 +877,40 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
         : null
     if (!local || typeof local !== 'object' || !('command' in local))
       throw Error('actual native consumer command missing')
+    const journal = join(root, 'runtime-entry.sqlite')
+    const beforeStart = readRuntimeEntryFrontier(journal)
+    expect(
+      await client.collaborationAnalysis({
+        ...account,
+        command: {
+          action: 'root_operation_origin',
+          operation: parseHostRemoteSessionJson(
+            parseRuntimeEntryOriginCommand({ ...query, purpose: 'runtime_entry_observe' }),
+          ),
+        },
+      }),
+    ).toMatchObject({ kind: 'root_operation_origin', record: { observation: null } })
     const granted = await call<{ consumerGrant: unknown; metadataAuthorization: unknown }>('runtime_prepare', {
       command: local.command,
     })
     const proof = parseRuntimeEntryMetadataAuthorization(granted.metadataAuthorization)
     const grant = parseRuntimeEntryConsumerGrant(granted.consumerGrant)
-    await client.collaborationAnalysis({
+    const startNative = (candidateGrant = grant) => client.collaborationAnalysis({
       ...account,
       command: parseRuntimeEntryAnalysisCommand({
         action: 'root_feedback',
         purpose: 'runtime_entry',
-        operation: { action: 'consumer_start', ...query, grant },
+        operation: { action: 'consumer_start', ...query, grant: candidateGrant },
         metadataAuthorization: proof,
       }),
     })
+    await expect(startNative({ ...grant, expected_event_count: grant.expected_event_count + 1 }))
+      .rejects.toMatchObject({ code: 'unavailable' })
+    expect(readRuntimeEntryFrontier(journal)).toEqual(beforeStart)
+    expect(agent.session.seq).toBe(snapshot.logOffset)
+    expect(executions).toBe(0)
+    expect(model.requests).toHaveLength(0)
+    await startNative()
     await agent.whenIdle()
     await observer.settled()
     expect(readRuntimeEntryFrontier(join(root, 'runtime-entry.sqlite')).effectHead).toBe('1')
