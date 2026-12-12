@@ -1,9 +1,9 @@
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { createDesktopNativeRoomOperations, type handleDesktopNativeRoomOperationRequest } from '../src/desktop-native-room-operations.ts'
+import { createDesktopNativeRoomOperations, handleDesktopNativeRoomOperationRequest } from '../src/desktop-native-room-operations.ts'
 
 const token = 'A'.repeat(43)
 const staleToken = 'B'.repeat(43)
@@ -247,4 +247,42 @@ it('accepts one bounded Agent result chunk only through the private worker token
   expect((await f.post(chunk)).status).toBe(200)
   expect(run).toHaveBeenCalledWith(chunk, expect.any(AbortSignal))
   expect((await f.post({ ...chunk, chunk_text: '中'.repeat(5000) })).status).toBe(400)
+})
+
+it.each([true, false])('closes unread native room requests on disposal (closed at entry: %s)', async (alreadyClosed) => {
+  const lifetime = new AbortController()
+  if (alreadyClosed) lifetime.abort()
+  const entered = Promise.withResolvers<undefined>(), finished = Promise.withResolvers<undefined>()
+  const run = vi.fn(async () => ({ state: 'verified' }))
+  const server = createServer((req, res) => {
+    const pending = handleDesktopNativeRoomOperationRequest(req, res, token, run, lifetime.signal)
+    entered.resolve(undefined)
+    void pending.then(() => finished.resolve(undefined), finished.reject)
+  })
+  onTestFinished(async () => {
+    lifetime.abort()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
+  const disconnected = new Promise((resolve) => {
+    const client = request(url, { method: 'POST', headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(JSON.stringify(command)),
+      'x-dsh-native-drain': randomBytes(32).toString('base64url'),
+    } })
+    client.once('response', (response) => {
+      response.resume()
+      resolve({ status: response.statusCode })
+    })
+    client.once('error', resolve)
+    client.flushHeaders()
+  })
+  await entered.promise
+  if (!alreadyClosed) lifetime.abort()
+  await expect(disconnected).resolves.toMatchObject({ code: 'ECONNRESET' })
+  await finished.promise
+  expect(run).not.toHaveBeenCalled()
 })

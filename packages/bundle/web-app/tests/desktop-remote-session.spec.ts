@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import type { TypertGateway } from '@deepseek-ai/dsh-api-gateway'
 
-import { parseHostBotChatSubmission, parseHostBotAttachmentSubmission, parseHostBotRoomSubmission,
+import { parseHostBotChatSubmission, parseHostBotAttachmentSubmission, parseHostBotRoomSubmission, parseHostBotRoomReplyRequest,
   encodeHostControlFrame, HOST_CONTROL_MAX_FRAME_BYTES,
   type HostRemoteSessionControlProof } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotRoomUpdateRequest, parseHostBotSettingsUpdateRequest } from '@deepseek-ai/dsh-host-control-protocol'
@@ -30,10 +30,11 @@ describe('Desktop remote Session bridge', () => {
     const roomId = 'room-1'
     const requestId = randomUUID()
     const proof = remoteProof(control, roomId)
-    const request = { roomId: roomId as never, requestId, text: 'Reply', replyToMessageId: 'origin' }
+    const request = parseHostBotRoomReplyRequest({ roomId, requestId, text: 'Reply', replyToMessageId: 'origin' })
     const result = { roomId, requestId, state: 'pending' }
     const send = vi.fn(async (): Promise<unknown> => result)
-    const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke: vi.fn() }),
+    const invoke = vi.fn(() => { throw Error('no generic Session prompt') })
+    const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }),
       undefined, control, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, send)
@@ -42,7 +43,14 @@ describe('Desktop remote Session bridge', () => {
     const signal = new AbortController().signal
     await expect(executor.execute({ ...command, control: { ...proof, generation: randomUUID() } }, signal))
       .rejects.toThrow()
+    const foreignReply = parseHostBotRoomReplyRequest({ ...request, roomId: 'room-2' })
+    await expect(executor.execute({ ...command, request: foreignReply }, signal))
+      .rejects.toThrow('desktop Bot room reply: Session mismatch')
     expect(send).not.toHaveBeenCalled()
+
+    const withoutReply = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
+    await expect(withoutReply.execute(command, signal)).resolves.toBeNull()
+    expect(invoke).not.toHaveBeenCalled()
     await expect(executor.execute(command, signal)).resolves.toEqual(result)
     expect(send).toHaveBeenCalledWith(request, signal)
     send.mockResolvedValueOnce({ ...result, roomId: 'other' })
@@ -343,15 +351,6 @@ describe('Desktop remote Session bridge', () => {
       session_id: 'room-1', control: proof, request }
     const receipt = { operation: 'bot.room.receipt' as const, command_id: randomUUID() as never, request }
     const signal = new AbortController().signal
-    const otherRoom = parseHostBotRoomSubmission({ ...request, roomId: 'room-2' })
-    await expect(executor.execute({ ...send, request: otherRoom }, signal))
-      .rejects.toThrow('desktop Bot room: Session mismatch')
-    expect(botRoom).not.toHaveBeenCalled()
-
-    const unavailable = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
-    await expect(unavailable.execute(send, signal)).resolves.toBeNull()
-    await expect(unavailable.execute(receipt, signal)).resolves.toBeNull()
-
     await expect(executor.execute(send, signal)).resolves.toEqual(result)
     await expect(executor.execute(receipt, signal)).resolves.toEqual(result)
     expect(botRoom).toHaveBeenCalledTimes(2)
