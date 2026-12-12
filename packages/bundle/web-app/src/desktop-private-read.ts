@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
  * @param token - Current worker's secret capability.
  * @returns Whether the request carries the exact bearer.
  */
-export function isDesktopPrivatePost(req: IncomingMessage, token: string): boolean {
+function isDesktopPrivatePost(req: IncomingMessage, token: string): boolean {
   const authorization = req.headers.authorization
   const actual = Buffer.from(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '')
   const expected = Buffer.from(token)
@@ -27,6 +27,7 @@ export function isDesktopPrivatePost(req: IncomingMessage, token: string): boole
  * @param requestBytes - Protocol-specific request limit supplied by the owning route.
  * @param timeoutMs - Cancellation deadline; an admitted drain request can settle later.
  * @param nativeDrain - Permit correlated native receipts after actual operation settlement.
+ * @param lifetime - Route registration lifetime for admitted work and unread request bodies.
  */
 export async function handleDesktopPrivateRequest<Target, Result>(
   req: IncomingMessage,
@@ -39,6 +40,7 @@ export async function handleDesktopPrivateRequest<Target, Result>(
   requestBytes: 2048 | 32768 | 49152 | 131072,
   timeoutMs: 10_000 | 30_000 | 60_000 = 10_000,
   nativeDrain = false,
+  lifetime?: AbortSignal,
 ): Promise<void> {
   if (!isDesktopPrivatePost(req, token)) {
     res.writeHead(403).end()
@@ -53,6 +55,12 @@ export async function handleDesktopPrivateRequest<Target, Result>(
   const controller = new AbortController()
   let admitted = false
   const close = () => { controller.abort() }
+  const dispose = () => {
+    controller.abort()
+    if (!admitted) req.destroy()
+  }
+  lifetime?.addEventListener('abort', dispose, { once: true })
+  if (lifetime?.aborted) dispose()
   const timer = setTimeout(() => {
     controller.abort()
     if (nonce === undefined || !admitted) req.destroy()
@@ -93,5 +101,6 @@ export async function handleDesktopPrivateRequest<Target, Result>(
   } finally {
     clearTimeout(timer)
     res.removeListener('close', close)
+    lifetime?.removeEventListener('abort', dispose)
   }
 }

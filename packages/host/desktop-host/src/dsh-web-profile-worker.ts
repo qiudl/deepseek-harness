@@ -576,11 +576,11 @@ export class DshWebProfileWorkerFactory {
     viewOrigin: string, token: string, route: string, target: unknown,
     timeoutMs: number, maxBytes: number, signal: AbortSignal, stopped: () => boolean, exited: AbortSignal,
     parse: (bytes: Buffer) => T,
-    cancelReceiver = false,
+    cancelUnsettledRequest = false,
   ): Promise<T> {
     const active = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     try {
-      return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited, cancelReceiver }, async (post) => {
+      return await this.nativeDrain.run({ origin: viewOrigin, token, signal: active, stopped, exited, cancelUnsettledRequest }, async (post) => {
         const response = await post(route, target)
         return this.readPrivateResponse(response, active, signal, stopped, maxBytes, parse, 'await')
       })

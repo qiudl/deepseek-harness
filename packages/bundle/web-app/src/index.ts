@@ -452,7 +452,7 @@ export function apply(ctx: Context, config: Config): void {
             return result
           }),
       })
-      return () => { operations.dispose(); dispose() }
+      return async () => { await operations.dispose(); dispose() }
     })
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact', path: '/internal/desktop-bot-group',

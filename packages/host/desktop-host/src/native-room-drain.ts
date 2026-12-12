@@ -9,7 +9,7 @@ interface NativeRoomWorker {
   /** Aborts only after the captured child process actually exits. */
   readonly exited: AbortSignal
   readonly stopped: () => boolean
-  readonly cancelReceiver?: boolean
+  readonly cancelUnsettledRequest?: boolean
 }
 
 type NativeRoomPost = (route: string, target: unknown) => Promise<Response>
@@ -51,27 +51,14 @@ export class NativeRoomDrain {
           const nonce = randomBytes(32).toString('base64url')
           const body = JSON.stringify(target)
           const bodyCancellation = new AbortController()
-          const cancelReceiver = () => {
-            void fetch(`${worker.origin}${route}`, {
-              method: 'POST', redirect: 'error',
-              headers: { authorization: `Bearer ${worker.token}`, 'x-dsh-native-cancel': nonce },
-              signal: AbortSignal.any([worker.exited, AbortSignal.timeout(3000)]),
-            }).then((result) => {
-              if (result.status !== 204) bodyCancellation.abort()
-            }, () => { bodyCancellation.abort() })
-          }
-          if (worker.cancelReceiver) {
-            worker.signal.addEventListener('abort', cancelReceiver, { once: true })
-            cancellations.push(() => { worker.signal.removeEventListener('abort', cancelReceiver) })
-          }
           actual.pending = true
           const response = await fetch(`${worker.origin}${route}`, {
             method: 'POST', redirect: 'error',
             headers: { authorization: `Bearer ${worker.token}`, 'content-type': 'application/json',
               'x-dsh-native-drain': nonce }, body,
-            signal: AbortSignal.any([worker.exited, bodyCancellation.signal]),
+            signal: AbortSignal.any([worker.exited, bodyCancellation.signal,
+              ...(worker.cancelUnsettledRequest ? [worker.signal] : [])]),
           })
-          worker.signal.removeEventListener('abort', cancelReceiver)
           if (response.headers.get('x-dsh-native-settled') !== nonce) {
             await response.body?.cancel()
             throw new HostAuthorityError('upgrade_required')
