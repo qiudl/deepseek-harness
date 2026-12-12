@@ -665,7 +665,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       },
     )
     acquired.memoryDatabases = memoryDatabases
-    const executeWorker = async (
+    const executeWorker = vi.fn(async (
       selectedProfile: string,
       command: HostRemoteSessionJson,
       signal: AbortSignal,
@@ -679,7 +679,7 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       })
       if (!response.ok) throw Error('actual worker HTTP ' + String(response.status))
       return ((await response.json()) as { value: HostRemoteSessionJson }).value
-    }
+    })
     const authority = new HostControlAuthority({
       host,
       now: Date.now,
@@ -879,17 +879,21 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
       throw Error('actual native consumer command missing')
     const journal = join(root, 'runtime-entry.sqlite')
     const beforeStart = readRuntimeEntryFrontier(journal)
-    expect(
-      await client.collaborationAnalysis({
-        ...account,
-        command: {
-          action: 'root_operation_origin',
-          operation: parseHostRemoteSessionJson(
-            parseRuntimeEntryOriginCommand({ ...query, purpose: 'runtime_entry_observe' }),
-          ),
-        },
-      }),
-    ).toMatchObject({ kind: 'root_operation_origin', record: { observation: null } })
+    const observePrepared = () => client.collaborationAnalysis({
+      ...account,
+      command: {
+        action: 'root_operation_origin',
+        operation: parseHostRemoteSessionJson(
+          parseRuntimeEntryOriginCommand({ ...query, purpose: 'runtime_entry_observe' }),
+        ),
+      },
+    })
+    await expect(observePrepared()).resolves
+      .toMatchObject({ kind: 'root_operation_origin', record: { observation: null } })
+    for (const malformed of [null, [], { entryId: 1 }, { entryId: null, extra: true }]) {
+      executeWorker.mockResolvedValueOnce(parseHostRemoteSessionJson(malformed))
+      await expect(observePrepared()).rejects.toMatchObject({ code: 'unavailable' })
+    }
     const granted = await call<{ consumerGrant: unknown; metadataAuthorization: unknown }>('runtime_prepare', {
       command: local.command,
     })
@@ -904,8 +908,10 @@ it.skipIf(!cloudPath || !cloudNode || !cloudRoot || !dsBotRoot)(
         metadataAuthorization: proof,
       }),
     })
+    const callsBeforeRejectedStart = executeWorker.mock.calls.length
     await expect(startNative({ ...grant, expected_event_count: grant.expected_event_count + 1 }))
       .rejects.toMatchObject({ code: 'unavailable' })
+    expect(executeWorker).toHaveBeenCalledTimes(callsBeforeRejectedStart)
     expect(readRuntimeEntryFrontier(journal)).toEqual(beforeStart)
     expect(agent.session.seq).toBe(snapshot.logOffset)
     expect(executions).toBe(0)
