@@ -78,14 +78,16 @@ it.runIf(process.platform !== 'win32')('loads the exact catalog schema and rejec
   expect(() => BundledPluginCatalog.load(linked, uid)).toThrow('unsafe_bundled_plugins')
 })
 
-it('accepts the desktop catalog with one pilot addon while keeping a bounded limit', () => {
+it('accepts current and historical private twin versions in the macOS catalog and rejects excess pins', () => {
   const entries = Array.from({ length: 34 }, (_, i) => ({ ...row,
     version: `0.3.${i}`, file: `dsh-duet-0.3.${i}.tgz`, sha256: i.toString(16).padStart(64, '0') }))
-  const pilot = { ...row, name: 'slark-dsh-private-twin', version: '0.1.0',
-    file: 'slark-dsh-private-twin-0.1.0.tgz', sha256: 'f'.repeat(64) }
-  const catalog = BundledPluginCatalog.load(embedding({ schemaVersion: 1, plugins: [...entries, pilot] }), uid)
-  expect(catalog.get('slark-dsh-private-twin', '0.1.0')).toBeDefined()
-  const tooMany = [...entries, pilot, { ...row, version: '0.3.34', file: 'dsh-duet-0.3.34.tgz' }]
+  const pilot = ['0.1.2', '0.1.1', '0.1.0'].map((version, index) => ({
+    ...row, name: 'slark-dsh-private-twin', version, file: `slark-dsh-private-twin-${version}.tgz`,
+    sha256: createHash('sha256').update(`pilot ${index}`).digest('hex'),
+  }))
+  const catalog = BundledPluginCatalog.load(embedding({ schemaVersion: 1, plugins: [...entries, ...pilot] }), uid)
+  for (const pin of pilot) expect(catalog.get(pin.name, pin.version)?.sha256).toBe(pin.sha256)
+  const tooMany = [...entries, ...pilot, { ...row, version: '0.3.34', file: 'dsh-duet-0.3.34.tgz' }]
   expect(() => BundledPluginCatalog.load(embedding({ schemaVersion: 1, plugins: tooMany }), uid)).toThrow('invalid_bundled_plugins')
 })
 
