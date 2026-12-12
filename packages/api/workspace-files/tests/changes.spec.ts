@@ -1,7 +1,7 @@
 /** Target-scoped Host changes, fresh filesystem metadata, and watcher ownership. */
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import type { Mock, MockInstance } from 'vitest'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
@@ -432,18 +432,21 @@ describe('workspaceFiles.changes — backends and access', () => {
     onTestFailed(() => { console.error(`workspace missing-file watcher phases: ${JSON.stringify(phases)}`) })
 
     watch.mockRestore()
+    const realWatch = harness.ctx.fs.watch.bind(harness.ctx.fs)
+    vi.spyOn(harness.ctx.fs, 'watch').mockImplementation((target, changed, signal) =>
+      realWatch(target, (error) => {
+        mark(error ? 'watch-error' : 'watch-invalidated')
+        changed(error)
+      }, signal))
     const path = join(harness.outside, 'created.txt')
-    const staging = join(harness.workspace, 'staged.txt')
-    // Publish complete bytes with the rename's destination as the only entry in the watched directory.
-    mark('staging')
-    await writeFile(staging, 'new file contents')
     const service = harness.endpoint()
     const stream = open(service, path)
     mark('waiting-ready')
     await ready(stream)
     const pending = stream.next()
-    mark('renaming')
-    await rename(staging, path)
+    // One exclusive creation of an empty file gives the watcher no intermediate content version.
+    mark('creating')
+    await writeFile(path, '', { flag: 'wx' })
     mark('reading-stat')
     const current = await service.stat(harness.scope, path, stream.controller.signal)
     mark('waiting-change')
