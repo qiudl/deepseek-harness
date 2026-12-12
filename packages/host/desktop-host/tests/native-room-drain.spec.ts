@@ -227,6 +227,65 @@ async function listener(handler: RequestListener) {
   return `http://127.0.0.1:${address.port}`
 }
 
+it.each([{ status: 429, error: 'busy' }, { status: 204, error: 'upgrade_required' }])(
+  'never submits without an acknowledged original reservation ($status)', async ({ status, error }) => {
+    let now = 1_000_000_000n, preparations = 0
+    const clock = vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => now)
+    onTestFinished(() => { clock.mockRestore() })
+    const origin = await listener((req, res) => {
+      const until = req.headers['x-dsh-native-prepare-until']
+      if (typeof until !== 'string') { res.writeHead(500).end(); return }
+      preparations++
+      now = BigInt(until)
+      const headers = status === 204 ? { 'x-dsh-native-prepared': 'unrelated-reservation' } : {}
+      res.writeHead(status, headers).end()
+    })
+    const drain = new NativeRoomDrain(), exited = new AbortController()
+    onTestFinished(() => { exited.abort() })
+    const worker = { origin, token, exited: exited.signal, signal: new AbortController().signal,
+      stopped: () => false, cancelUnsettledRequest: true }
+    for (let index = 0; index < 9; index++) {
+      await expect(drain.run(worker, post => post('/reserve', {}))).rejects.toMatchObject({ code: error })
+    }
+    expect(preparations).toBe(9)
+  },
+)
+
+it('recovers capacity only after the captured worker returns the original settlement nonce', async () => {
+  let settled = false
+  const submitted = new Set<string>(), witnessed = new Set<string>()
+  const origin = await listener((req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return }
+    const prepare = req.headers['x-dsh-native-prepare']
+    const settlement = req.headers['x-dsh-native-settlement']
+    if (typeof prepare === 'string') {
+      res.writeHead(204, { 'x-dsh-native-prepared': prepare }).end()
+    } else if (typeof settlement === 'string') {
+      if (settled && submitted.has(settlement)) witnessed.add(settlement)
+      res.writeHead(204, { 'x-dsh-native-settled': settled ? settlement : 'unrelated-reservation' }).end()
+    } else if (req.url === '/accepted') {
+      res.setHeader('x-dsh-native-settled', String(req.headers['x-dsh-native-drain']))
+      res.end('{}')
+    } else {
+      submitted.add(String(req.headers['x-dsh-native-drain']))
+      res.destroy()
+    }
+  })
+  const drain = new NativeRoomDrain(), exited = new AbortController()
+  onTestFinished(() => { exited.abort() })
+  const worker = { origin, token, exited: exited.signal, signal: new AbortController().signal, stopped: () => false }
+  for (let index = 0; index < 8; index++) {
+    await expect(drain.run({ ...worker, cancelUnsettledRequest: true }, post => post('/lost', {})))
+      .rejects.toMatchObject({ code: 'unavailable' })
+  }
+  expect(submitted.size).toBe(8)
+  const peer = () => drain.run(worker, async post => readJson(await post('/accepted', {})))
+  await expect(peer()).rejects.toMatchObject({ code: 'busy' })
+  settled = true
+  await vi.waitFor(() => { expect(witnessed).toEqual(submitted) }, { timeout: 5_000 })
+  await vi.waitFor(async () => { await expect(peer()).resolves.toEqual({}) }, { timeout: 5_000 })
+})
+
 it('retains missing, wrong and disconnected receipts until the original worker exits', async () => {
   let mode: 'missing' | 'wrong' | 'disconnect' | 'valid' = 'missing'
   let calls = 0

@@ -492,6 +492,20 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   f.operate.mockResolvedValue(roster)
   f.time.value = command.expires_at
   await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
+  await expect(f.client.operateNativeRoom({ ...f.input, command: submit })).rejects.toMatchObject({ code: 'stale' })
+  expect(f.operate.mock.calls).toHaveLength(calls)
+  f.time.value = 1000
+  await expect(f.client.operateNativeRoom({ ...f.input, command: { ...command, expires_at: 61_001 } }))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(f.operate.mock.calls).toHaveLength(calls)
+
+  f.operate.mockImplementationOnce(async () => {
+    await Promise.resolve()
+    f.time.value = command.expires_at
+    return roster
+  })
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
+  expect(f.operate.mock.calls).toHaveLength(calls + 1)
   f.time.value = 1000
   const worker = { signal: undefined as AbortSignal | undefined }
   const workerSignal = () => worker.signal
