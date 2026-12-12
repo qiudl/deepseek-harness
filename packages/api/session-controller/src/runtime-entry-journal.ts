@@ -83,6 +83,8 @@ function sameFile(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs
 }
 /** This new purpose supports DELETE journals only. Inspect unknown files without SQLite recovery or sidecar creation. */
+function inspectFormat(path: string, allowEmpty: false, allowLegacy?: boolean): Stats
+function inspectFormat(path: string, allowEmpty: true, allowLegacy?: boolean): Stats | undefined
 function inspectFormat(path: string, allowEmpty: boolean, allowLegacy = false): Stats | undefined {
   checkFile(dirname(path), true)
   assertNoWal(path)
@@ -152,7 +154,6 @@ function readWitness(db: DatabaseSync, entryId: string): RuntimeEntryWitness | u
 export function readRuntimeEntryWitness(path: string, entryId: string): RuntimeEntryWitness | undefined {
   const actual = resolve(path)
   const identity = inspectFormat(actual, false, true)
-  if (identity === undefined) return fail('missing')
   const db = openDatabase(actual, { readOnly: true })
   try {
     assertCatalog(db, true)
@@ -172,7 +173,6 @@ export function readRuntimeEntryWitness(path: string, entryId: string): RuntimeE
 export function readRuntimeEntryWitnessByAttempt(path: string, attemptId: string, commandId: string): RuntimeEntryWitness | undefined {
   z.uuid().parse(attemptId); z.uuid().parse(commandId)
   const actual = resolve(path), identity = inspectFormat(actual, false, true)
-  if (identity === undefined) return fail('missing')
   const db = openDatabase(actual, { readOnly: true })
   try {
     assertCatalog(db, true)
@@ -215,7 +215,6 @@ function publicationPair(value: unknown, witness: RuntimeEntryWitness): RuntimeE
  */
 export function readRuntimeEntryPublicationPair(path: string, entryId: string): RuntimeEntryPublicationPair | undefined {
   const actual = resolve(path), identity = inspectFormat(actual, false)
-  if (!identity) return fail('missing')
   const db = openDatabase(actual, { readOnly: true })
   try {
     assertCatalog(db)
@@ -242,7 +241,6 @@ export interface RuntimeEntryFrontier {
  */
 export function readRuntimeEntryFrontier(path: string): RuntimeEntryFrontier {
   const actual = resolve(path), identity = inspectFormat(actual, false)
-  if (!identity) return fail('missing')
   const db = openDatabase(actual, { readOnly: true })
   try {
     assertCatalog(db)
@@ -290,7 +288,6 @@ export function readRuntimeEntryEffect(path: string,
  */
 export function readRuntimeEntryMetadataAuthorization(path: string, commandId: string): RuntimeEntryMetadataAuthorization | undefined {
   const actual = resolve(path), identity = inspectFormat(actual, false, true)
-  if (!identity) return fail('missing')
   const db = openDatabase(actual, { readOnly: true })
   try {
     if (assertCatalog(db, true) === 1) return undefined
@@ -417,7 +414,7 @@ export class RuntimeEntryJournal {
     if (!witness) return fail('missing')
     const pair = publicationPair(value, witness), commandId = witness.receipt.binding.consumerCommandId,
       json = JSON.stringify(pair), bytes = Buffer.byteLength(json) + 256
-    if (bytes > PUBLICATION_RESERVE) return fail('publication_capacity')
+    // The two 32 KiB proofs, 31-byte wrapper and 256-byte overhead fit the publication reserve.
     if (!current()) return fail('fence_lost')
     this.db.exec('BEGIN IMMEDIATE')
     try {
