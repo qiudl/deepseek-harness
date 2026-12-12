@@ -603,18 +603,24 @@ it.each(['first delivery', 'first legacy query after restart'] as const)(
 it.each(['observer missing at preflight', 'observer disappears', 'final flush fails', 'running record fails'] as const)(
   'preserves the original legacy consumer on %s', async (failure) => {
     const f = await taskFixture(), signal = new AbortController().signal
-    const bodyEntered = Promise.withResolvers<undefined>(), releaseBody = Promise.withResolvers<undefined>()
+    const bodyEntered = Promise.withResolvers<boolean>(), releaseBody = Promise.withResolvers<undefined>()
+    let runningRequest: Promise<unknown> | undefined
     let effects = 0
     const rt = await actualTaskLoader({ profileId: f.profile.profileId, workerId: f.workerId,
       body: async () => {
         if (failure === 'observer missing at preflight' || failure === 'observer disappears')
           throw Error('missing observer must prevent effects')
         if (failure === 'running record fails') {
-          bodyEntered.resolve(undefined)
+          bodyEntered.resolve(true)
           await releaseBody.promise
         } else effects++
         return 'isolated effect'
       } })
+    onTestFinished(async () => {
+      bodyEntered.resolve(false)
+      releaseBody.resolve(undefined)
+      if (runningRequest) await Promise.allSettled([runningRequest])
+    })
     const { ctx, controller, execution, agent } = rt
     const journal = await controller.openCollaborationTaskCoordinationJournal()
     const account = { authorityEnvironmentId: f.account.authorityEnvironmentId, accountIssuer: f.account.issuer,
@@ -679,7 +685,7 @@ it.each(['observer missing at preflight', 'observer disappears', 'final flush fa
       expect(entry.commandId).toBe(execution.execution_command_id)
       states.push(entry.state)
       if (failure === 'running record fails' && entry.state === 'running') {
-        await bodyEntered.promise
+        if (!await bodyEntered.promise) throw Error('fixture stopped before the tool body entered')
         activeAtWriteFailure = agent.status !== 'idle'
         throw denied
       }
@@ -696,8 +702,10 @@ it.each(['observer missing at preflight', 'observer disappears', 'final flush fa
       finished(commandId, selected === agent)
     })
     try {
-      if (failure === 'running record fails') await expect(start()).rejects.toBe(denied)
-      else await expect(start()).rejects.toThrow(failure === 'observer disappears'
+      if (failure === 'running record fails') {
+        runningRequest = start()
+        await expect(runningRequest).rejects.toBe(denied)
+      } else await expect(start()).rejects.toThrow(failure === 'observer disappears'
         ? 'task_coordination_observer_unavailable' : 'task_coordination_result_not_durable')
       expect(finished).toHaveBeenCalledExactlyOnceWith(execution.execution_command_id, true)
       expect(settling).not.toHaveBeenCalled()
