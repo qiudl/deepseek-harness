@@ -1,11 +1,14 @@
 import { createHash, randomUUID, sign, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { RuntimeEntryJournal } from '@deepseek-ai/dsh-api-session-controller/host/runtime-entry-journal'
+import {
+  readRuntimeEntryMetadataAuthorization, readRuntimeEntryWitness, RuntimeEntryJournal,
+} from '@deepseek-ai/dsh-api-session-controller/host/runtime-entry-journal'
 import {
   decodeHostControlFrame, encodeHostControlFrame, encodeHostOperationOriginAttribution,
   encodeHostOperationOriginObservation, parseHostBotGroupPublicKeyring, parseHostCollaborationAnalysisCommand,
   parseHostOperationOriginAttribution, parseHostOperationOriginObservation, parseHostRuntimeEntryOriginsConfiguration,
+  parseRuntimeEntryBinding,
   type HostControlFrame, type HostRemoteSessionJson,
 } from '@deepseek-ai/dsh-host-control-protocol'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -131,6 +134,51 @@ it('requires a durable entry for a native locator result and preserves a valid e
   for (const [payload] of locate.mock.calls) {
     expect(payload).toMatchObject({ action: 'runtime_entry_locate', actualAccount: { hostProfileId: h.f.profile.profileId } })
   }
+  expect(h.collaborationAnalysis).not.toHaveBeenCalled()
+  expect(readFileSync(journalPath)).toEqual(before)
+})
+
+it('requires retained original authorization for a durable native locator result', async () => {
+  const locate = vi.fn<() => Promise<HostRemoteSessionJson>>()
+  const h = await openOriginHost(() => null, undefined, locate)
+  type Write = Parameters<RuntimeEntryJournal['commitOriginalInvocationEntry']>[0]
+  const { values: example } = JSON.parse(readFileSync(new URL(
+    '../../control-protocol/tests/fixtures/project-operation-runtime-entry-v1.json', import.meta.url,
+  ), 'utf8')) as { values: { binding: Record<string, unknown>; receipt: Omit<Write, 'binding' | 'manifestInputs'> } }
+  const { target, delivery_id: deliveryId } = h.query
+  const now = Date.now(), digest = 'f'.repeat(64)
+  const binding = parseRuntimeEntryBinding({ ...example.binding,
+    authorityEnvironmentId: h.f.account.authorityEnvironmentId, hostProfileId: h.f.profile.profileId,
+    ownerUserId: h.f.scope.ownerUserId, botId: h.f.scope.botId, namespaceId: target.namespace_id,
+    rootCommandId: target.command_id, terminalDeliveryId: deliveryId, sessionId: target.session_id,
+    sourceCoordinates: { workspaceId: target.workspace_id, sessionId: target.session_id,
+      sourceMessageId: target.source_message_id, sourceRevision: target.source_revision },
+    grantIssuedAt: now - 1_000, grantExpiresAt: now + 60_000,
+  })
+  const journalPath = join(h.f.directory, 'runtime-entry.sqlite')
+  const journal = new RuntimeEntryJournal(journalPath)
+  let witness: ReturnType<RuntimeEntryJournal['commitOriginalInvocationEntry']>
+  try {
+    witness = journal.commitOriginalInvocationEntry({ ...example.receipt, binding,
+      implementationDigest: digest, compositionDigest: digest,
+      manifestInputs: { originalAuthorityDigest: digest, accountAuthorityDigest: digest,
+        sessionAuthorityDigest: digest, compositionAuthorityDigest: digest, registryGeneration: '1' },
+    }, () => true)
+  } finally { journal.close() }
+  const entryId = witness.receipt.entryId
+  locate.mockResolvedValueOnce({ entryId })
+  const before = readFileSync(journalPath)
+  expect(readRuntimeEntryWitness(journalPath, entryId)?.receipt.binding).toEqual(binding)
+  expect(readRuntimeEntryMetadataAuthorization(journalPath, binding.consumerCommandId)).toBeUndefined()
+  const observe = parseHostCollaborationAnalysisCommand({
+    action: 'root_operation_origin', operation: { ...h.query, purpose: 'runtime_entry_observe' },
+  })
+
+  await expect(h.send(observe)).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(h.dispatch.mock.results.at(-1)?.value).resolves.toMatchObject({
+    type: 'error', error: { code: 'unavailable' },
+  })
+  expect(locate).toHaveBeenCalledOnce()
   expect(h.collaborationAnalysis).not.toHaveBeenCalled()
   expect(readFileSync(journalPath)).toEqual(before)
 })
