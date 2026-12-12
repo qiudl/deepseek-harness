@@ -127,7 +127,8 @@ function fixture() {
     viewOrigin: 'http://127.0.0.1:49152', generation: 1,
     bootstrapCookie: { name: 'dsh-auth-test', value: 'v1.test.test' },
   }))
-  const createProfileWorkerFactory = vi.fn(() => createProfileWorker)
+  const createProfileWorkerFactory =
+    vi.fn<NonNullable<StartWindowsDesktopHostApplicationDependencies['createProfileWorkerFactory']>>(() => createProfileWorker)
   let transportOptions: StartWindowsHostTransportOptions | undefined
   const startTransport = vi.fn<NonNullable<StartWindowsDesktopHostApplicationDependencies['startTransport']>>(async (
     options,
@@ -262,9 +263,11 @@ describe('Windows Desktop Host startup', () => {
       }, undefined, state.dependencies)
       onTestFinished(async () => { await app.close() })
       // The worker only mints a twin token when the factory option and the Account spec agree.
-      expect(state.dependencies.createProfileWorkerFactory).toHaveBeenCalledWith(enabled
-        ? expect.objectContaining({ enablePrivateTwin: true })
-        : expect.not.objectContaining({ enablePrivateTwin: expect.anything() }))
+      const makeWorker = vi.mocked(state.dependencies.createProfileWorkerFactory)
+      expect(makeWorker).toHaveBeenCalledOnce()
+      const workerOptions = makeWorker.mock.lastCall?.[0]
+      if (enabled) expect(workerOptions).toHaveProperty('enablePrivateTwin', true)
+      else expect(workerOptions).not.toHaveProperty('enablePrivateTwin')
       // HostControlAuthority advertises profile.private_twin exactly when this receiver exists.
       if (enabled) expect(typeof captured?.privateTwinWorkerReceiver).toBe('function')
       else expect(captured?.privateTwinWorkerReceiver).toBeUndefined()
@@ -852,7 +855,7 @@ it('wires Windows plugin commands, catalog lookup, and worker acknowledgement un
 
 it('forwards the plugin-version probe through the authenticated Windows startup composition', async () => {
   const state = fixture()
-  const inventory = vi.spyOn(pluginExecutors.ProfilePluginExecutor.prototype, 'inventory')
+  const inventory = vi.spyOn(pluginExecutors.ProfilePluginExecutor.prototype, 'inventory').mockResolvedValue([])
   const application = await startWindowsDesktopHostApplication({
     ...state.options, maximumExtensionReceiptBytes: 131072, pnpmEntrypointPath: String.raw`C:\runtime\pnpm.mjs`,
   }, undefined, state.dependencies)
@@ -868,8 +871,6 @@ it('forwards the plugin-version probe through the authenticated Windows startup 
     isConnected: () => !lifetime.signal.aborted, close: () => { lifetime.abort() } })
   const local = await client.bootstrapLocalProfile({ keyHandle: 'windows-credential:version-probe', unlockMaterial })
   const lease = await client.openLocalProfile({ profileSelector: local.profileSelector })
-  state.files.set(`${root}\\profiles\\${local.profileId}\\profiles\\web\\package.json`,
-    Buffer.from(JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } })))
   await expect(client.extensions({ ...lease, command: {
     action: 'inventory', kind: 'plugin', plugin_versions: 1,
   } })).resolves.toMatchObject({ state: 'inventory', plugin_versions: 1, plugin_update: true })

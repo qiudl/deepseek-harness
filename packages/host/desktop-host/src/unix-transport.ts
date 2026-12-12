@@ -5890,8 +5890,10 @@ export class UnixHostClient {
       throw new HostAuthorityError('upgrade_required')
     const command = parseHostNativeRoomCommand(input.command)
     if (command.operation === 'agent-result-chunk') throw new HostAuthorityError('unauthorized')
-    if (command.operation === 'turns' && command.relay_version === 1 &&
-      !this.inspection.capabilities.includes('profile.native_turn_relay_v1' as HostControlCapability))
+    const usesRelay = command.operation === 'mirror-membership' || command.operation === 'mirror-membership-submit' ||
+      (command.operation === 'turns' && command.relay_version === 1) ||
+      (command.operation === 'turn-ack' && command.stop_reason !== undefined)
+    if (usesRelay && !this.inspection.capabilities.includes('profile.native_turn_relay_v1' as HostControlCapability))
       throw new HostAuthorityError('upgrade_required')
     const request: ProfileNativeRoomOperationRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.native_room_operation',

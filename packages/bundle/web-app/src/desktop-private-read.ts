@@ -1,6 +1,7 @@
 /** Bounded, worker-token-only requests shared by the Desktop Source and model-selection routes. */
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { HOST_CONTROL_MAX_FRAME_BYTES } from '@deepseek-ai/dsh-host-control-protocol'
 
 /** Authenticate a worker-only POST before reading its payload or changing request state.
  * @param req - Incoming private request.
@@ -37,7 +38,7 @@ export async function handleDesktopPrivateRequest<Target, Result>(
   parseTarget: (value: unknown) => Target,
   parseResult: (value: unknown) => Result,
   matches: (result: Result, target: Target) => boolean,
-  requestBytes: 2048 | 32768 | 49152 | 131072,
+  requestBytes: 2048 | 32768 | 49152 | typeof HOST_CONTROL_MAX_FRAME_BYTES | 131072,
   timeoutMs: 10_000 | 30_000 | 60_000 = 10_000,
   nativeDrain = false,
   lifetime?: AbortSignal,

@@ -63,8 +63,9 @@ export class NativeRoomDrain {
    * @returns The caller result, which can reject before receiver settlement without freeing its slot.
    */
   async run<T>(worker: NativeRoomWorker, operation: (post: NativeRoomPost) => Promise<T>): Promise<T> {
+    const workerUnavailable = () => worker.exited.aborted || worker.stopped()
     worker.signal.throwIfAborted()
-    if (worker.exited.aborted || worker.stopped()) throw new HostAuthorityError('unavailable')
+    if (workerUnavailable()) throw new HostAuthorityError('unavailable')
     if (this.running >= 8) throw new HostAuthorityError('busy')
     this.running++
     let released = false
@@ -83,19 +84,19 @@ export class NativeRoomDrain {
       try {
         return await operation(async (route, target) => {
           worker.signal.throwIfAborted()
-          if (worker.exited.aborted || worker.stopped()) throw new HostAuthorityError('unavailable')
+          if (workerUnavailable()) throw new HostAuthorityError('unavailable')
           if (actual.pending) throw new HostAuthorityError('busy')
           const nonce = randomBytes(32).toString('base64url')
           const body = JSON.stringify(target)
           const bodyCancellation = new AbortController()
           let waitingForProof = false
-          let reportedSettlement = false
+          const settlement = { reported: false }
           if (worker.cancelUnsettledRequest) {
             // Both processes run on the same machine and use its monotonic clock.
             const prepareUntil = process.hrtime.bigint() + 10_000_000_000n
             let acknowledged = false
             const unsubscribe = worker.subscribeSettlement?.(nonce, () => {
-              reportedSettlement = true
+              settlement.reported = true
               if (waitingForProof) release()
             })
             if (unsubscribe) subscriptions.push(unsubscribe)
@@ -112,13 +113,13 @@ export class NativeRoomDrain {
               }
               acknowledged = true
               worker.signal.throwIfAborted()
-              if (worker.exited.aborted || worker.stopped()) throw new HostAuthorityError('unavailable')
+              if (workerUnavailable()) throw new HostAuthorityError('unavailable')
             } catch (error) {
               // Without acknowledgement, a cleanup could precede a delayed
               // preparation. Keep the slot until the shared deadline rules it out.
               const cleared = acknowledged &&
                 await readCancelledSettlement(worker, route, nonce, () => released, false)
-              if (!cleared && !reportedSettlement)
+              if (!cleared && !settlement.reported)
                 await waitForPreparationExpiry(prepareUntil, worker.exited)
               throw error
             }
@@ -127,7 +128,7 @@ export class NativeRoomDrain {
           const recoverSettlement = () => {
             if (!worker.cancelUnsettledRequest) return
             waitingForProof = true
-            if (reportedSettlement) { release(); return }
+            if (settlement.reported) { release(); return }
             // Original responses can be lost while the captured worker is still
             // alive. Only that worker's authenticated receipt frees this slot.
             void readCancelledSettlement(worker, route, nonce, () => released).then((settled) => {

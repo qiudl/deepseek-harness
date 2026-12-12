@@ -1,7 +1,8 @@
 import { createServer } from 'node:http'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { handleDesktopNativeRoomOperationRequest } from '../src/desktop-native-room-operations.ts'
+import { createDesktopNativeRoomOperations, type handleDesktopNativeRoomOperationRequest } from '../src/desktop-native-room-operations.ts'
 
 const token = 'A'.repeat(43)
 const member = '22222222-2222-4222-8222-222222222222'
@@ -9,20 +10,22 @@ const command = { operation: 'messages', room_id: 'room_1', member_id: member,
   cycle: 1, after_seq: 5, limit: 2 }
 
 async function fixture(run: Parameters<typeof handleDesktopNativeRoomOperationRequest>[3]) {
+  const operations = createDesktopNativeRoomOperations()
   const server = createServer((req, res) => {
-    void handleDesktopNativeRoomOperationRequest(req, res, token, run)
+    void operations.handle(req, res, token, run)
   })
   await new Promise<void>((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
   onTestFinished(async () => {
     server.closeAllConnections()
+    await operations.dispose()
     await new Promise<void>((yes, no) => server.close((error) => {
       if (error) no(error)
       else yes()
     }))
   })
   const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
-  const post = (body: object, credential = token) => fetch(url, { method: 'POST',
-    headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+  const post = (body: object, credential = token, headers: Record<string, string> = {}) => fetch(url, { method: 'POST',
+    headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body) })
   return { post }
 }
@@ -65,6 +68,41 @@ it('accepts a parent turn only on a negotiated private worker page', async () =>
   const negotiated = { ...page, relay_version: 1 }
   expect(await (await f.post(negotiated)).json()).toEqual(result)
   expect(run).toHaveBeenLastCalledWith(negotiated, expect.any(AbortSignal))
+})
+
+it('submits a large valid mirror roster only through its prepared worker request', async () => {
+  const id = randomUUID(), issuedAt = Date.now(), tail = Number.MAX_SAFE_INTEGER
+  const origin = 'https://' + Array<string>(31).fill('a'.repeat(63)).join('.')
+  const members = [...Array.from({ length: 90 }, (_, i) =>
+    'bot:' + String(i).padStart(4, '0') + 'a'.repeat(252)), 'user:' + id]
+  const target = { operation: 'mirror-membership', room_id: 'r'.repeat(256), binding_id: id,
+    review_revision: '9223372036854775807', challenge_id: randomUUID(), slark_audience: origin,
+    expires_at: issuedAt + 30_000, include_group_tail: true, group_after_seq: tail - 32 }
+  const roster = { state: 'mirror_membership', room_id: target.room_id, binding_id: id, workspace_id: id,
+    members, members_digest: createHash('sha256').update(JSON.stringify(members)).digest('hex'),
+    group_tail_seq: tail, group_backlog: Array.from({ length: 32 }, (_, index) => ({
+      seq: tail - 31 + index, event_id: randomUUID(), kind: 'same_binding_echo',
+      origin_channel_seq: tail - 31 + index,
+    })) }
+  const submission = { operation: 'mirror-membership-submit', actor_id: id, computer_id: id,
+    assertion: { schema_version: 1, purpose: 'channel_mirror_membership', target, roster,
+      authority_environment_id: id, account_binding_handle: 'b'.repeat(256), authority_binding_version: tail,
+      account_issuer: origin, account_subject: id, installation_id: id, installation_public_key: token,
+      host_instance_id: id, process_nonce: token, issued_at: issuedAt, signature: 'A'.repeat(86) } }
+  expect(Buffer.byteLength(JSON.stringify(submission))).toBeGreaterThan(32_768)
+
+  const run = vi.fn(async () => ({ state: 'verified' }))
+  const f = await fixture(run)
+  const nonce = randomBytes(32).toString('base64url')
+  const drain = { 'x-dsh-native-drain': nonce }
+  expect((await f.post(submission, token, drain)).status).toBe(400)
+  expect((await f.post({}, token, { 'x-dsh-native-prepare': nonce,
+    'x-dsh-native-prepare-until': (process.hrtime.bigint() + 5_000_000_000n).toString() })).status).toBe(204)
+  expect((await f.post(submission, 'wrong', drain)).status).toBe(403)
+  expect(run).not.toHaveBeenCalled()
+  expect(await (await f.post(submission, token, drain)).json()).toEqual({ state: 'verified' })
+  expect(run).toHaveBeenCalledExactlyOnceWith(submission, expect.any(AbortSignal))
+  expect((await f.post(submission, token, drain)).status).toBe(400)
 })
 
 it('accepts one bounded Agent result chunk only through the private worker token', async () => {

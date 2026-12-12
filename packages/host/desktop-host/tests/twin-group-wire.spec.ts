@@ -476,6 +476,15 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   f.operate.mockResolvedValue({ state: 'verified' })
   await expect(f.client.operateNativeRoom({ ...f.input, command: submit })).resolves.toEqual({ state: 'verified' })
   const calls = f.operate.mock.calls.length
+  const capabilities = f.client.inspection.capabilities
+  expect(Reflect.set(f.client.inspection, 'capabilities',
+    capabilities.filter(capability => capability !== 'profile.native_turn_relay_v1'))).toBe(true)
+  for (const legacyCommand of [command, submit]) {
+    await expect(f.client.operateNativeRoom({ ...f.input, command: legacyCommand }))
+      .rejects.toMatchObject({ code: 'upgrade_required' })
+  }
+  expect(f.operate.mock.calls).toHaveLength(calls)
+  expect(Reflect.set(f.client.inspection, 'capabilities', capabilities)).toBe(true)
   await expect(f.client.operateNativeRoom({ ...f.input,
     command: { ...submit, assertion: { ...result.assertion, signature: 'A'.repeat(86) } },
   })).rejects.toMatchObject({ code: 'unauthorized' })
@@ -520,7 +529,7 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   })
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('expected worker listener')
-  const origin = 'http://127.0.0.1:' + address.port
+  const origin = `http://127.0.0.1:${String(address.port)}`
   const route = '/internal/desktop-native-room-operations'
   const nonce = randomBytes(32).toString('base64url')
   const authorization = `Bearer ${token}`

@@ -418,7 +418,13 @@ it('signs a native Agent turn page for the current Account and rejects tampering
   expect(Reflect.set(f.client.inspection, 'capabilities', legacyCapabilities)).toBe(true)
   const calls = f.operateNativeRoom.mock.calls.length
   await expect(f.client.operateNativeRoom(relayInput)).rejects.toMatchObject({ code: 'upgrade_required' })
+  await expect(f.client.operateNativeRoom({ ...input, command: {
+    operation: 'turn-ack', room_id: command.room_id, member_id: command.member_id,
+    cycle: command.cycle, turn_ids: [page.turns[0]!.turn_id], stop_reason: 'budget_limit',
+  } })).rejects.toMatchObject({ code: 'upgrade_required' })
   expect(f.operateNativeRoom).toHaveBeenCalledTimes(calls)
+  f.operateNativeRoom.mockResolvedValue(page.assertion.selection)
+  await expect(f.client.operateNativeRoom(input)).resolves.toMatchObject({ state: 'turns' })
 })
 
 it('resolves an exact Bot only in the currently verified Account Profile', async () => {

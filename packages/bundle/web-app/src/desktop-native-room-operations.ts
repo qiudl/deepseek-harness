@@ -1,6 +1,6 @@
 /** Worker-token-only native room member and message operations. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { matchesHostNativeRoomReply, parseHostNativeRoomCommand,
+import { HOST_CONTROL_MAX_FRAME_BYTES, matchesHostNativeRoomReply, parseHostNativeRoomCommand,
   parseHostNativeRoomReply, type HostNativeRoomCommand } from '@deepseek-ai/dsh-host-control-protocol'
 import { handleDesktopPrivateRequest, isDesktopPrivatePost } from './desktop-private-read.ts'
 
@@ -69,9 +69,14 @@ export function createDesktopNativeRoomOperations(notifySettled?: (nonce: string
         res.writeHead(503).end()
         return
       }
+      const nonce = req.headers['x-dsh-native-drain']
+      const reservedUntil = validNonce(nonce) ? submissions.get(nonce) : undefined
+      const prepared = typeof reservedUntil === 'bigint' && reservedUntil > process.hrtime.bigint()
       const result = handleDesktopNativeRoomOperationRequest(req, res, token, async (command, signal) => {
-        if (command.operation !== 'mirror-membership-submit') return run(command, signal)
-        const nonce = req.headers['x-dsh-native-drain']
+        if (command.operation !== 'mirror-membership-submit') {
+          if (prepared) throw Error('native_room_submission_cancelled')
+          return run(command, signal)
+        }
         if (!validNonce(nonce)) throw Error('native_room_submission_cancelled')
         const expiresAt = submissions.get(nonce)
         if (expiresAt === undefined || expiresAt === null || expiresAt <= process.hrtime.bigint())
@@ -79,7 +84,7 @@ export function createDesktopNativeRoomOperations(notifySettled?: (nonce: string
         submissions.set(nonce, null)
         try { return await run(command, signal) }
         finally { settle(nonce) }
-      }, lifetime.signal)
+      }, lifetime.signal, prepared ? HOST_CONTROL_MAX_FRAME_BYTES : undefined)
       active.add(result)
       try { await result } finally { active.delete(result) }
     },
@@ -97,11 +102,13 @@ export function createDesktopNativeRoomOperations(notifySettled?: (nonce: string
  * @param token Current worker token.
  * @param run Profile service operation.
  * @param lifetime Original route registration lifetime.
+ * @param maxBodyBytes Request budget for an already prepared mirror submission.
  */
 export async function handleDesktopNativeRoomOperationRequest(
   req: IncomingMessage, res: ServerResponse, token: string, run: NativeRoomOperation, lifetime?: AbortSignal,
+  maxBodyBytes: 32_768 | typeof HOST_CONTROL_MAX_FRAME_BYTES = 32_768,
 ): Promise<void> {
   return handleDesktopPrivateRequest(req, res, token, run,
     parseHostNativeRoomCommand, parseHostNativeRoomReply,
-    matchesHostNativeRoomReply, 32768, 30_000, true, lifetime)
+    matchesHostNativeRoomReply, maxBodyBytes, 30_000, true, lifetime)
 }

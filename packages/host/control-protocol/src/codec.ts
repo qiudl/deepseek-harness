@@ -231,7 +231,7 @@ import { encodeSkillHubPackageReceiptPayload } from './skillhub-package-receipt.
 import { parseSkillHubExecutionReceipt } from './skillhub-execution-receipt.ts'
 
 /** Maximum UTF-8 bytes in one JSON object, excluding its terminating LF. */
-export const HOST_CONTROL_MAX_FRAME_BYTES = 64 * 1024
+export const HOST_CONTROL_MAX_FRAME_BYTES = 65_536
 
 /** Machine-readable reasons a local frame cannot be accepted. */
 export type HostControlProtocolFailure =
