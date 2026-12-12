@@ -494,7 +494,9 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   let completeNormally = true
   let holdSettlement = false
   let settlementReceipts = 0
+  let mounted = true
   const server = createServer((req, res) => {
+    if (!mounted) { res.writeHead(404).end(); return }
     if (req.headers['x-dsh-native-settlement']) {
       res.once('finish', () => { if (res.statusCode === 204) settlementReceipts += 1 })
     }
@@ -529,19 +531,22 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
   for (let attempt = 0; attempt < 70; attempt += 1) {
     const identity = randomBytes(32).toString('base64url')
     const prepared = await prepare(identity)
-    expect(prepared.status).toBe(204)
+    expect(prepared.status).toBe(200)
     expect(prepared.headers.get('x-dsh-native-prepared')).toBe(identity)
     const response = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
       headers: { authorization, 'x-dsh-native-drain': identity } })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ state: 'verified' })
+    expect(await prepared.text()).toBe(identity)
   }
   completeNormally = false
-  expect((await prepare(nonce)).status).toBe(204)
+  const preparedBeforeCancel = await prepare(nonce)
+  expect(preparedBeforeCancel.status).toBe(200)
   const proof = await fetch(origin + route, { method: 'POST',
     headers: { authorization, 'x-dsh-native-settlement': nonce } })
   expect(proof.status).toBe(204)
   expect(proof.headers.get('x-dsh-native-settled')).toBe(nonce)
+  expect(await preparedBeforeCancel.text()).toBe(nonce)
   const refused = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
     headers: { authorization, 'x-dsh-native-drain': nonce } })
   expect(refused.status).toBe(422)
@@ -571,7 +576,8 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
     .rejects.toMatchObject({ code: 'unavailable' })
   await vi.waitFor(() => { expect(workerSignal()).toBeInstanceOf(AbortSignal) })
   const preparedBeforeDispose = randomBytes(32).toString('base64url')
-  expect((await prepare(preparedBeforeDispose)).status).toBe(204)
+  const preparedBeforeClose = await prepare(preparedBeforeDispose)
+  expect(preparedBeforeClose.status).toBe(200)
   let disposed = false
   const closing = operations.dispose().then(() => { disposed = true })
   expect(workerSignal()?.aborted).toBe(true)
@@ -579,10 +585,15 @@ it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the 
     headers: { authorization, 'x-dsh-native-drain': preparedBeforeDispose } })
   expect(refusedAfterDispose.status).toBe(503)
   expect(refusedAfterDispose.headers.get('x-dsh-native-settled')).toBe(preparedBeforeDispose)
+  expect(await preparedBeforeClose.text()).toBe(preparedBeforeDispose)
   await Promise.resolve()
   expect(disposed).toBe(false)
   releaseProvider.resolve(true)
   await rejected
   await closing
   expect(disposed).toBe(true)
+  mounted = false
+  const afterUnregister = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization, 'x-dsh-native-drain': preparedBeforeDispose } })
+  expect(afterUnregister.status).toBe(404)
 })
