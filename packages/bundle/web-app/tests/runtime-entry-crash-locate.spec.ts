@@ -162,6 +162,19 @@ describe.skipIf(process.platform === 'win32')('actual committed Native crash rec
       new AbortController().signal)).rejects.toThrow('execution_missing')
     const wrongProfile = createDesktopRuntimeEntryLocator(profile.ctx, configuration, randomUUID(), lifetime.signal)
     await expect(wrongProfile(operation, new AbortController().signal)).rejects.toThrow('unavailable')
+    const unknownDelivery = { ...operation, delivery_id: randomUUID() }
+    await expect(cold(unknownDelivery, new AbortController().signal)).resolves.toEqual({ entryId: null })
+
+    const emptyRoot = realpathSync(mkdtempSync(join(tmpdir(), 'req0006-empty-native-journal-')))
+    onTestFinished(() => { rmSync(emptyRoot, { recursive: true, force: true }) })
+    new RuntimeEntryJournal(join(emptyRoot, 'runtime-entry.sqlite')).close()
+    const emptyBefore = snapshot(emptyRoot)
+    vi.stubEnv('DSH_HOME', emptyRoot)
+    const withoutWitness = createDesktopRuntimeEntryLocator(profile.ctx, configuration, f.checkpoint.profileId, lifetime.signal)
+    vi.stubEnv('DSH_HOME', f.root)
+    await expect(withoutWitness(operation, new AbortController().signal)).resolves.toEqual({ entryId: null })
+    expect(snapshot(emptyRoot)).toEqual(emptyBefore)
+
     expect(readRuntimeEntryWitnessByAttempt(f.checkpoint.path, randomUUID(), f.checkpoint.commandId)).toBeUndefined()
     expect(() => readRuntimeEntryWitnessByAttempt(f.checkpoint.path, f.checkpoint.attemptId, randomUUID())).toThrow('original_mismatch')
     expect(snapshot(f.root)).toEqual(unchanged)
