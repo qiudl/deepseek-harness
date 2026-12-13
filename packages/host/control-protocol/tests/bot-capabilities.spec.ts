@@ -30,7 +30,7 @@ const saved = { createdBy: 'main', createdAt: 1, updatedAt: 2 }
 const httpMcp = { name: 'slark-mcp', kind: 'mcp', description: 'Slark tools', transport: 'streamable-http',
   url: 'https://127.0.0.1:9443/mcp', headers: { 'X-Workspace': 'fixture' } }
 const savedMcp = { ...httpMcp, ...saved, approved: true }
-const skill = { name: 'slark-workflow', kind: 'skill', description: 'Slark workflow', content: 'Review the reply.' }
+const skill = { name: 'slark-workflow', kind: 'skill', description: '工作流 🧪', content: 'Review the reply.' }
 const pack = { name: 'slark-pack', kind: 'pack', description: 'Slark capabilities', items: ['slark-mcp', 'slark-workflow'] }
 
 it('reads the ordered Slark MCP, pack and skill entries with their saved metadata', () => {
