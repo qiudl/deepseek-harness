@@ -2,7 +2,8 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import {
   encodeHostProjectMemoryHostAck, encodeHostProjectMemorySourceProof, hostProjectMemoryCommandDigest,
-  hostProjectMemoryDirectiveDigest, parseHostCollaborationAnalysisCommand, parseHostOperationOriginObservation,
+  hostProjectMemoryDirectiveDigest, parseHostCollaborationAnalysisCommand, parseHostCollaborationAnalysisResult,
+  parseHostOperationOriginObservation,
   parseHostProjectMemoryDirective, parseHostProjectMemoryFinalizeResult, parseHostProjectMemoryHostAck, parseHostProjectMemoryRequest,
   parseHostProjectMemorySourceProof,
   encodeHostInspectSignaturePayload, parseRecoveryDescriptor, parseRecoveryDescribeInput, parseRecoveryValidateInput,
@@ -260,14 +261,42 @@ describe('Unix Host collaboration authority', () => {
       await expect(client.operateProjectOperationMemory({ ...account, request })).rejects.toMatchObject({ code })
     }
     try {
-      await expect(client.operateProjectOperationMemory({ ...account, subject: randomUUID(), request: read }))
-        .rejects.toMatchObject({ code: 'profile_mismatch' })
-      const otherPeer = parseHostProjectMemoryRequest({ ...read, directive: {
-        ...read.directive, peer: { ...peer, installationId: randomUUID() },
-      } })
-      await expect(client.operateProjectOperationMemory({ ...account, request: otherPeer }))
-        .rejects.toMatchObject({ code: 'profile_mismatch' })
+      for (const change of [
+        { authorityEnvironmentId: randomUUID() },
+        { issuer: 'https://accounts.staging.dsh.colorbuyai.com' },
+        { subject: randomUUID() },
+        { accountBindingHandle: randomUUID() },
+        { authorityBindingVersion: account.authorityBindingVersion + 1 },
+      ]) {
+        await expect(client.operateProjectOperationMemory({ ...account, ...change, request: read }))
+          .rejects.toMatchObject({ code: 'profile_mismatch' })
+      }
+      for (const change of [
+        { installationId: randomUUID() },
+        { publicKey: Buffer.alloc(32, 13).toString('base64url') },
+        { hostInstanceId: randomUUID() },
+        { processNonce: Buffer.alloc(32, 14).toString('base64url') },
+      ]) {
+        const otherPeer = parseHostProjectMemoryRequest({ ...read, directive: {
+          ...read.directive, peer: { ...peer, ...change },
+        } })
+        await expect(client.operateProjectOperationMemory({ ...account, request: otherPeer }))
+          .rejects.toMatchObject({ code: 'profile_mismatch' })
+      }
+      await expect(client.operateProjectOperationMemory({ ...account, request: read, signal: AbortSignal.abort() }))
+        .rejects.toMatchObject({ name: 'AbortError' })
       expect(respond).not.toHaveBeenCalled()
+
+      const cancelled = new AbortController()
+      const rpc = vi.spyOn(client, 'collaborationAnalysis').mockImplementationOnce(async (command) => {
+        expect(command.signal).toBe(cancelled.signal)
+        cancelled.abort()
+        return parseHostCollaborationAnalysisResult({ kind: 'project_operation_memory', record: readReply({}) })
+      })
+      try {
+        await expect(client.operateProjectOperationMemory({ ...account, request: read, signal: cancelled.signal }))
+          .rejects.toMatchObject({ name: 'AbortError' })
+      } finally { rpc.mockRestore() }
 
       await accept(read, readReply({}))
       await reject(read, readReply({ expiresAt: 1_000 }), 'unauthorized')
