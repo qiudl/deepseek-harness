@@ -643,11 +643,12 @@ it.each(['first delivery', 'first legacy query after restart'] as const)(
   },
 )
 
-it.each(['legacy observer missing at preflight', 'native observer missing at preflight', 'observer disappears', 'final flush fails', 'running record fails'] as const)(
+it.each(['legacy observer missing at preflight', 'native observer missing at preflight', 'native association closed', 'observer disappears', 'final flush fails', 'running record fails'] as const)(
   'preserves the original consumer on %s', async (failure) => {
     const f = await taskFixture(), signal = new AbortController().signal
-    const native = failure === 'native observer missing at preflight'
-    const missingAtPreflight = native || failure === 'legacy observer missing at preflight'
+    const closedNativeAssociation = failure === 'native association closed'
+    const native = closedNativeAssociation || failure === 'native observer missing at preflight'
+    const missingAtPreflight = failure === 'native observer missing at preflight' || failure === 'legacy observer missing at preflight'
     const unexpectedNativeEntry = () => { throw Error('missing observer must prevent native entry') }
     const bodyEntered = Promise.withResolvers<boolean>(), releaseBody = Promise.withResolvers<undefined>()
     let runningRequest: Promise<unknown> | undefined
@@ -659,7 +660,7 @@ it.each(['legacy observer missing at preflight', 'native observer missing at pre
         readOriginal: unexpectedNativeEntry, prepareEntry: unexpectedNativeEntry,
       }) } } : {}),
       body: async () => {
-        if (missingAtPreflight || failure === 'observer disappears')
+        if (closedNativeAssociation || missingAtPreflight || failure === 'observer disappears')
           throw Error('missing observer must prevent effects')
         if (failure === 'running record fails') {
           bodyEntered.resolve(true)
@@ -687,12 +688,15 @@ it.each(['legacy observer missing at preflight', 'native observer missing at pre
     await observer.await()
     if (!service) throw Error('missing actual coordination observer')
 
+    const canonical = { namespace_id: rt.root.namespace_id, root_task_id: rt.root.root_task_id,
+      root_trace_id: rt.root.root_trace_id }
+    const scope = { ...f.scope, canonicalRef: { kind: 'dsh_root' as const, ...canonical } }
+    const peer = { installationId, publicKey, hostInstanceId, processNonce }
     const attach = f.create({ operation: 'attach', grant: { kind: 'root_execution', scopeId: rt.root.namespace_id,
       originalId: execution.execution_command_id, snapshotDigest: 'e'.repeat(64) }, localExecution: { kind: 'dsh_command',
       commandId: execution.execution_command_id, invocationId: execution.receipt.invocation_id,
-      sessionId: agent.id, commandDigest: execution.command_digest } }, { ...f.scope, canonicalRef: { kind: 'dsh_root',
-      namespace_id: rt.root.namespace_id, root_task_id: rt.root.root_task_id, root_trace_id: rt.root.root_trace_id } })
-    await expect(service.operate(attach, account, { installationId, publicKey, hostInstanceId, processNonce }, signal))
+      sessionId: agent.id, commandDigest: execution.command_digest } }, scope)
+    await expect(service.operate(attach, account, peer, signal))
       .resolves.toMatchObject({ ok: true, record: { status: 'attached' } })
     const consume = native
       ? controller.collaborationRuntimeEntryConsumption.bind(controller)
@@ -700,6 +704,29 @@ it.each(['legacy observer missing at preflight', 'native observer missing at pre
     const start = () => consume(rt.start, signal, account)
     const snapshot = () => Promise.all(['collaboration_task_coordination_v1', 'collaboration_consumption_v1']
       .map(name => readFile(join(rt.directory, 'state', name + '.json'))))
+    if (closedNativeAssociation) {
+      const read = { action: 'consumer_read', target: rt.start.target, selection: rt.start.selection,
+        delivery_id: rt.start.delivery_id }
+      const association = journal.association(execution.execution_command_id)
+      if (!association) throw Error('expected the attached coordination floor')
+      expect(journal.blocked(association.floorDigest)).toBe(false)
+      await expect(consume(read, signal, account)).resolves.toMatchObject({ kind: 'consumer', record: rt.record })
+      const fence = f.create({ operation: 'fence', transferRequestId: randomUUID(),
+        payloadDigest: collaborationJournalDigest(canonical) }, scope)
+      try {
+        await expect(service.operate(fence, account, peer, signal))
+          .resolves.toMatchObject({ ok: true, record: { status: 'closed' } })
+        expect(journal.blocked(association.floorDigest)).toBe(true)
+        const before = await snapshot()
+        await expect(consume(read, signal, account)).rejects.toThrow('task_coordination_closed')
+        await expect(start()).rejects.toThrow('task_coordination_closed')
+        expect(await snapshot()).toEqual(before)
+        expect(journal.jobs(execution.execution_command_id)).toEqual([])
+        expect(agent.status).toBe('idle')
+        expect(rt.adapter.requests).toHaveLength(0)
+      } finally { await observer.dispose() }
+      return
+    }
     if (missingAtPreflight) {
       const before = await snapshot()
       await observer.dispose()
