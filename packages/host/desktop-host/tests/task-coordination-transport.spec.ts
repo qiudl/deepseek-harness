@@ -9,7 +9,12 @@ import { openUnixAccountSocket } from './unix-account-socket.test-support.ts'
 it.skipIf(process.platform === 'win32')('reads the original signed task receipt over the owner Unix socket', async () => {
   const f = await taskFixture()
   const { installationId, publicKey, hostInstanceId, processNonce } = f.peer
-  const receiver = vi.fn(() => f.options.receiver())
+  const worker = f.options.receiver()
+  const execute = vi.fn(worker.execute)
+  const receiver = vi.fn((profileId: string) => {
+    expect(profileId).toBe(f.profile.profileId)
+    return { ...worker, execute }
+  })
   const client = await openUnixAccountSocket({ host: f.host, now: f.options.now, profilePersistenceGeneration: () => 1,
     identity: { installationId, installationPublicKey: publicKey, installationPrivateKey: f.installation.privateKey,
       hostInstanceId, processNonce, executableSignatureDigest: 'f'.repeat(64), runtimeGeneration: 1, schemaGeneration: 1 },
@@ -17,17 +22,27 @@ it.skipIf(process.platform === 'win32')('reads the original signed task receipt 
     taskCoordinationEnvironments: [f.environment], taskCoordinationReceiver: receiver,
   })
   const transferRequestId = randomUUID()
-  const receipt = () => client.operateTaskCoordination({ ...f.account,
-    request: f.create({ operation: 'receipt', transferRequestId }) })
+  const freshReceipt = () => f.create({ operation: 'receipt', transferRequestId })
+  const receipt = (request = freshReceipt()) => client.operateTaskCoordination({ ...f.account, request })
   await expect(receipt()).rejects.toMatchObject({ code: 'unauthorized' })
   expect(receiver).not.toHaveBeenCalled()
   const account = await client.ensureAccountProfile({ ...f.account, accountAccessToken: 'synthetic-account-token' })
   expect(account.profileId).toBe(f.profile.profileId)
-  await expect(receipt()).resolves.toMatchObject({ ok: true, record: { status: 'missing' } })
+  const firstReceipt = freshReceipt()
+  await expect(receipt(firstReceipt)).resolves.toMatchObject({ ok: true, record: { status: 'missing' } })
+  await expect(receipt(firstReceipt)).rejects.toMatchObject({ code: 'replayed' })
+  expect(execute).toHaveBeenCalledOnce()
+
+  f.time.value = firstReceipt.directive.expiresAt + 1
+  await expect(receipt(firstReceipt)).rejects.toMatchObject({ code: 'stale' })
+  expect(execute).toHaveBeenCalledOnce()
+  const renewed = f.create({ operation: 'receipt', transferRequestId }, f.scope, firstReceipt.directive.nonce)
+  expect(renewed.directive.requestId).not.toBe(firstReceipt.directive.requestId)
+  await expect(receipt(renewed)).resolves.toMatchObject({ ok: true, record: { status: 'missing' } })
   const closed = await f.operate(f.create({ operation: 'fence', transferRequestId, payloadDigest: 'd'.repeat(64) }))
   if (!closed.ok || closed.record.status !== 'closed') throw Error('missing original stop acknowledgment')
   await expect(receipt()).resolves.toMatchObject({ ok: true, record: { status: 'found', fenceAck: closed.record.fenceAck } })
-  expect(receiver.mock.calls).toEqual([[f.profile.profileId], [f.profile.profileId]])
+  expect(execute).toHaveBeenCalledTimes(3)
 })
 
 it.skipIf(process.platform === 'win32').each([
