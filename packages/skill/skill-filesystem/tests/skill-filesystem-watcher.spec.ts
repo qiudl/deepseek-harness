@@ -123,7 +123,31 @@ beforeEach(() => {
 })
 
 describe('skill-filesystem watcher failures', () => {
-  it('canonicalizes an existing root before opening its native watcher', async () => {
+  it.each([
+    { configured: undefined, usePolling: process.platform === 'darwin' },
+    { configured: false, usePolling: false },
+    { configured: true, usePolling: true },
+  ])('sets polling to $usePolling when watchUsePolling is $configured', async ({ configured, usePolling }) => {
+    const root = await tempDir('skill-watch-backend')
+    await writeSkill(root, 'watched-skill')
+    const ctx = new Context()
+    await ctx.plugin(SkillRegistry)
+    const fiber = await ctx.plugin(SkillFileSystem, {
+      includeDefaultRoots: false,
+      customSkillDirs: [root],
+      ...(configured === undefined ? {} : { watchUsePolling: configured }),
+    })
+
+    try {
+      expect((await ctx.skills.list()).map(skill => skill.name)).toEqual(['watched-skill'])
+      expect(watcherHarness.watchers).toHaveLength(1)
+      expect(watcherHarness.watchers[0]?.options).toMatchObject({ usePolling, depth: 1 })
+    } finally {
+      await fiber.dispose()
+    }
+  })
+
+  it('canonicalizes an existing root before opening its watcher', async () => {
     const target = await tempDir('skill-watch-canonical-target')
     const aliasParent = await tempDir('skill-watch-canonical-alias')
     const alias = join(aliasParent, 'alias')

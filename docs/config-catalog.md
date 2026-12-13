@@ -3326,7 +3326,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-skill-filesystem`
 
 - `inject`: `skills`
-- `source`: [`packages/skill/skill-filesystem/src/index.ts:48`](../packages/skill/skill-filesystem/src/index.ts)
+- `source`: [`packages/skill/skill-filesystem/src/index.ts:50`](../packages/skill/skill-filesystem/src/index.ts)
 
 ```ts config-catalog
 /** Local filesystem skill provider configuration. */
@@ -3343,7 +3343,7 @@ export interface Config {
   customSkillDirs?: string[]
   /** Whether host-local skill roots are watched for catalog changes. */
   watch?: boolean
-  /** Whether Chokidar uses polling instead of native filesystem events. */
+  /** Whether Chokidar uses polling. Defaults to true on macOS and false elsewhere. */
   watchUsePolling?: boolean
   /** Milliseconds a changed skill entry must remain stable before it is observed. */
   watchStabilityThresholdMs?: number
