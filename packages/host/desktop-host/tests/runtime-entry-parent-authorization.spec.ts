@@ -56,7 +56,7 @@ function fixture(scenario: Scenario = {}) {
     keyrings: scenario.trustedKey === false ? [] : [{
       version: 1, issuer: proof.issuer, environmentId: proof.authorityEnvironmentId,
       keys: [{ kid: proof.keyId, validFrom: auth.issuedAt - 1, validUntil: b.grantExpiresAt + 1000,
-        publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }) }],
+        publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString() }],
     }],
     peer: auth.peer, receiver: () => receiver, profileRoot: () => { throw Error('start must not read the journal') },
     sign: () => { throw Error('start must not sign') },
