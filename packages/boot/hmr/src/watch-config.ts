@@ -91,7 +91,11 @@ export async function watchConfig(
           ctx.logger.warn(error)
         }
       }
-    })().finally(() => { running = undefined })
+    })().finally(() => {
+      running = undefined
+      // A native event can arrive after the loop exits and before this callback.
+      if (state.dirty && !disposed) onChange()
+    })
   }
   const onNativeChange = (path: string) => {
     const observed = resolve(path)
@@ -153,22 +157,30 @@ export async function watchConfig(
         let candidate = initialVersion
         let since = performance.now()
         let addedFile = initialVersion !== undefined
+        let lookupFailed = false
         while (!stopped()) {
-          const revision = nativeRevision
-          const version = await configVersion(target.filename)
-          if (stopped()) return
-          if (version === undefined) addedFile = false
-          else if (!addedFile) {
-            addedFile = true
-            watcher.add(target.filename)
-          }
-          const now = performance.now()
-          if (version !== candidate) { candidate = version; since = now }
-          if (revision === nativeRevision && version !== reportedVersion &&
-            (version === undefined || now - since >= (settle ? settle.stabilityThreshold : 0))) {
-            reportedVersion = version
-            reportedByFallback = true
-            onChange()
+          try {
+            const revision = nativeRevision
+            const version = await configVersion(target.filename)
+            if (stopped()) return
+            if (version === undefined) addedFile = false
+            else if (!addedFile) {
+              watcher.add(target.filename)
+              addedFile = true
+            }
+            const now = performance.now()
+            if (version !== candidate || lookupFailed) { candidate = version; since = now }
+            lookupFailed = false
+            if (revision === nativeRevision && version !== reportedVersion &&
+              (version === undefined || now - since >= (settle ? settle.stabilityThreshold : 0))) {
+              reportedVersion = version
+              reportedByFallback = true
+              onChange()
+            }
+          } catch (error) {
+            // Replacement can race a lookup while the native watcher is silent.
+            if (!lookupFailed) onError(error)
+            lookupFailed = true
           }
           await delay(settle ? settle.pollInterval : 100, undefined, { signal, ref: false })
         }

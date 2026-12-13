@@ -233,7 +233,7 @@ describe('HMR exact config paths', () => {
     }
   })
 
-  it('keeps native refresh active after a macOS reconciliation error', async () => {
+  it('keeps native and fallback refresh active after a macOS reconciliation error', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-reconcile-error-'))
     hmrRoots.push(root)
     const filename = join(root, 'plugins.yml')
@@ -268,6 +268,10 @@ describe('HMR exact config paths', () => {
       watcher.emit('change', filename)
       expect(logger).toHaveBeenCalledTimes(2)
       expect(refresh).toHaveBeenCalledOnce()
+      writeFileSync(filename, 'published after the lookup recovered')
+      await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(2) })
+      unlinkSync(filename)
+      await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(3) })
     } finally { await close() }
   })
 
@@ -406,6 +410,28 @@ describe('HMR exact config paths', () => {
     await disposal
     expect(maxActive).toBe(1)
     expect(calls).toBe(2)
+  })
+
+  it('refreshes a native event queued as the previous refresh finishes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-handoff-'))
+    hmrRoots.push(dir)
+    const filename = join(dir, 'plugins.yml')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const watcher = new FSWatcher()
+    const previousFactory = configWatch.create
+    onTestFinished(() => { configWatch.create = previousFactory })
+    configWatch.create = () => { queueMicrotask(() => { watcher.emit('ready') }); return watcher }
+    const first = Promise.withResolvers<undefined>()
+    const refresh = vi.fn<() => Promise<undefined>>().mockResolvedValue(undefined).mockReturnValueOnce(first.promise)
+    await watchConfig(ctx, filename, {}, refresh)
+
+    watcher.emit('change', filename)
+    first.resolve(undefined)
+    queueMicrotask(() => { watcher.emit('unlink', filename) })
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 
   it('observes consecutive writes after the previous configuration was applied', async () => {
