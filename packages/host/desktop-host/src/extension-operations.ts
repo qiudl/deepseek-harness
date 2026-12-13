@@ -296,7 +296,9 @@ export class ProfileExtensionOperations {
     }
     this.assertOpen()
     const profileId = stage('prepare_profile', () => uuid(authority()))
-    if (!kinds.includes(kind) || typeof payload !== 'string' || !payload || Buffer.byteLength(payload) > 32_768) throw new Error('invalid_input')
+    if (!kinds.includes(kind) || typeof payload !== 'string' || !payload || Buffer.byteLength(payload) > 32_768) {
+      throw Object.assign(new Error('invalid_input'), { extensionStage: 'prepare_shape' })
+    }
     for (const [id, plan] of this.plans) if (plan.expiresAt <= this.clock.now()) this.plans.delete(id)
     if (this.plans.size >= 128) throw new Error('busy')
     let restores: string | undefined
@@ -327,7 +329,12 @@ export class ProfileExtensionOperations {
     const scriptApproval = !restores ? await stageAsync('prepare_preflight', async () => this.executor.preflight?.(profileId, kind, payload)) : undefined
     const revision = await stageAsync('prepare_revision', async () => this.executor.revision(profileId))
     this.assertOpen()
-    if (authority() !== profileId) throw new Error('unauthorized')
+    let recheck: string
+    try { recheck = authority() } catch (error) {
+      if (error instanceof Error) Object.assign(error, { extensionStage: 'prepare_authority' })
+      throw error
+    }
+    if (recheck !== profileId) throw new Error('unauthorized')
     if (this.plans.size >= 128) throw new Error('busy')
     const plan: Plan = { planId: randomUUID(), profileId, kind, payload, revision,
       ...(restores && recoveryDigest ? { restores, recoveryDigest } : {}),

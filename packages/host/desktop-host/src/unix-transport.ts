@@ -2005,7 +2005,13 @@ export class HostControlAuthority {
             return this.options.host.authorizeExtensionView({ viewLeaseId: frame.params.view_lease_id as never,
               leaseGeneration: frame.params.lease_generation, runtimeGeneration: frame.params.runtime_generation, ownerId })
           }
-          const profileId = authority()
+          let profileId: string
+          try {
+            profileId = authority()
+          } catch (error) {
+            if (error instanceof Error) Object.assign(error, { extensionStage: 'extensions_view_authority' })
+            throw error
+          }
           const command = frame.params.command
           if ('kind' in command && !extension.kinds.includes(command.kind)) throw new HostAuthorityError('upgrade_required')
           let result: HostExtensionResponse
