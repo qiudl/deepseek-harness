@@ -189,6 +189,28 @@ describe('profile worker child process', () => {
     await expect(call({ operation: 'claim' }, signal)).rejects.toThrow()
   })
 
+  it('discards a legacy Main Bot response if the worker stops before the reply is processed', async () => {
+    const factory = new DshWebProfileWorkerFactory({
+      nodeExecutablePath: process.execPath, dshEntrypointPath: process.execPath,
+    }) as unknown as {
+      privateTwinOperation(origin: string, token: string, command: { operation: 'main-bot' },
+        signal: AbortSignal, stopped: () => boolean, exited: AbortSignal): Promise<unknown>
+    }
+    const cancel = vi.fn(() => Promise.reject(new Error('already closed')))
+    let stopped = false
+    const response = new Response(new ReadableStream({ cancel }), { status: 501 })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => {
+      stopped = true
+      return Promise.resolve(response)
+    })
+    onTestFinished(() => { fetch.mockRestore() })
+
+    await expect(factory.privateTwinOperation('http://127.0.0.1:1', 'fixture', { operation: 'main-bot' },
+      new AbortController().signal, () => stopped, new AbortController().signal)).rejects.toMatchObject({ code: 'stale' })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('projects document-relative plugin references to Host-root URLs for remote boot', async () => {
     const relative = `plugins/??${'a'.repeat(2700)}&rev=1`
     const absolute = `/${relative}`
