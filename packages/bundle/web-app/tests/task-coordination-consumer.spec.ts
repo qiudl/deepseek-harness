@@ -226,7 +226,7 @@ it('reads the first durable native execution header only under the current Sessi
   const firstHost = new AbortController(), request = new AbortController()
   const unsupported = { supported: false, record: null }
   const unexpected = () => { throw Error('metadata read must not authorize or prepare an execution') }
-  let supports = true, admission = true
+  let supports = true, admission = true, snapshotCurrent = true
   let snapshotState: 'missing' | 'stale' | 'missing digest' | undefined
   let afterRead: (() => void | Promise<void>) | undefined
   const canPrepare = vi.fn((_commandId?: string) => admission)
@@ -239,7 +239,7 @@ it('reads the first durable native execution header only under the current Sessi
       if (snapshotState === 'missing') return undefined
       if (snapshotState === 'stale') return { ...witness, isCurrent: () => false }
       if (snapshotState === 'missing digest') return { ...witness, prefixLogDigest: undefined }
-      return witness
+      return { ...witness, isCurrent: () => snapshotCurrent && witness.isCurrent() }
     },
     readOriginal: unexpected, prepareEntry: unexpected,
   })
@@ -285,6 +285,14 @@ it('reads the first durable native execution header only under the current Sessi
     await expect(consume(prepare)).resolves.toMatchObject({ kind: 'consumer', record })
     expect(preflight).toHaveBeenCalledExactlyOnceWith(execution.execution_command_id)
   } finally { offPreflight() }
+
+  const offSnapshotInvalidation = ctx.on('task-coordination/consumer-prepare', () => { snapshotCurrent = false })
+  try {
+    await expect(consume(prepare)).rejects.toThrow('runtime_entry_unsupported')
+  } finally {
+    offSnapshotInvalidation()
+    snapshotCurrent = true
+  }
   expect(await snapshot()).toEqual(before)
   expect(rt.adapter.requests).toHaveLength(0)
 
