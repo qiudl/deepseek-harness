@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   pluginOptions: undefined as ConstructorParameters<typeof import('../src/profile-plugin-executor.ts').ProfilePluginExecutor>[0] | undefined,
   upgradeOptions: undefined as ConstructorParameters<typeof import('../src/slark-bot-profile-upgrades.ts').BotProfileUpgrades>[0] | undefined,
   verifyRollback: vi.fn(async () => ({ spec: 'bundled:ds-bot@0.2.0', digest: 'd'.repeat(64) })),
+  verifyLegacy: vi.fn(async () => ({ spec: 'bundled:ds-bot@0.2.0', digest: 'd'.repeat(64) })),
   verifyTarget: vi.fn(async () => 'e'.repeat(64)),
   captureTree: vi.fn(() => ({ bytes: Buffer.from('tree'), digest: 'f'.repeat(64) })),
   prepareUpgrade: vi.fn(async () => ({ patch: '[]\n', patches: [] })),
@@ -85,6 +86,7 @@ vi.mock('../src/slark-bot-profile-upgrades.ts', async (load) => {
 vi.mock('../src/bundled-plugin-recovery.ts', async load => ({
   ...await load<typeof import('../src/bundled-plugin-recovery.ts')>(),
   verifyProfileRollbackArchive: mocks.verifyRollback, verifyCopiedBundledPlugin: mocks.verifyTarget,
+  verifyLegacyBundledBotSource: mocks.verifyLegacy,
 }))
 vi.mock('../src/plugin-tree-snapshot.ts', async load => ({
   ...await load<typeof import('../src/plugin-tree-snapshot.ts')>(), capturePluginTree: mocks.captureTree,
@@ -528,6 +530,25 @@ it.skipIf(process.platform === 'win32')('wires profile, extension, and migration
   ])
   await expect(pluginOptions.upgradePlan(profile.profileId, 'ds-bot', 'bundled:ds-bot@0.3.8-slark.1', '[]\n', 'file:old.tgz'))
     .resolves.toMatchObject({ patch: '[]\n', rollback: { spec: 'bundled:ds-bot@0.2.0' } })
+
+  // Repairing an unmanaged legacy dependency needs the installed-source
+  // verifier. Managed archives continue through the ordinary archive verifier.
+  const managedDependency = `file:.bundled-plugins/${'d'.repeat(64)}.tgz`
+  mocks.verifyLegacy.mockClear()
+  mocks.verifyRollback.mockClear()
+  for (const dependency of ['file:old.tgz', managedDependency]) {
+    mocks.loadProfileDirectory.mockReturnValueOnce({ layers: [], patches: [], skippedBundles: [] } as never)
+    mocks.pluginEntries.mockReturnValueOnce([]).mockReturnValueOnce([
+      { entryId: 'include:bot', moduleName: 'ds-bot' },
+      { entryId: 'include:web-search-auto', moduleName: 'ds-bot/web-search' },
+    ])
+    await expect(pluginOptions.upgradePlan(profile.profileId, 'ds-bot', 'bundled:ds-bot@0.3.8-slark.1',
+      '[]\n', dependency, true)).resolves.toMatchObject({ rollback: { spec: 'bundled:ds-bot@0.2.0' } })
+  }
+  const webRoot = join(profileRoot, 'profiles/web')
+  expect(mocks.verifyLegacy).toHaveBeenCalledExactlyOnceWith(expect.any(BundledPluginCatalog), webRoot, 'file:old.tgz', expect.any(Number))
+  expect(mocks.verifyRollback).toHaveBeenCalledExactlyOnceWith(webRoot, managedDependency, 'ds-bot', expect.any(Number), true)
+
   await expect(pluginOptions.upgradePlan(profile.profileId, 'other', 'bundled:other@0.3.8-slark.1', '[]\n', 'file:old.tgz'))
     .rejects.toThrow('profile_upgrade_policy_unavailable')
   mocks.loadProfileDirectory.mockReturnValueOnce({ layers: [], patches: [], skippedBundles: [] } as never)
