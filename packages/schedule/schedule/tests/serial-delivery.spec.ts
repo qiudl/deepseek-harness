@@ -56,6 +56,8 @@ describe('due delivery during Agent creation', () => {
       },
     } as never)
     await ctx.plugin(ScheduleService)
+    const committed = Promise.withResolvers<undefined>()
+    ctx.on('schedule/changed', () => { committed.resolve(undefined) })
     const delivered: { readonly id: string; readonly source: unknown }[] = []
     const enqueued = Promise.withResolvers<undefined>()
     ctx.on('agent/inbox/inserted', ({ message }) => {
@@ -91,9 +93,10 @@ describe('due delivery during Agent creation', () => {
       await turn.promise
       expect(created).toBe(true)
       expect(laterCreated).toBe(true)
-      // The receipt commits after the flush resolves, so the settled record is observed asynchronously.
-      await expect.poll(async () => (await ctx.schedule.catalog())[0]?.status).toBe('inactive')
+      // Schedule announces the delivery receipt after the flush and storage write.
+      await committed.promise
       const [entry] = await ctx.schedule.catalog()
+      expect(entry?.status).toBe('inactive')
       expect(entry?.lastDelivery?.messageId).toBe(delivered[0]?.id)
     } finally {
       release.resolve(undefined)
