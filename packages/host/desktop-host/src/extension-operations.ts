@@ -284,7 +284,7 @@ export class ProfileExtensionOperations {
         throw error
       }
     }
-    const stageAsync = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const stageAsync = async <T>(name: string, run: () => T | Promise<T>): Promise<T> => {
       try {
         return await run()
       } catch (error) {
@@ -325,7 +325,7 @@ export class ProfileExtensionOperations {
         recoveryDigest = createHash('sha256').update(JSON.stringify(evidence)).digest('hex')
       }
     }
-    if (!restores) await stageAsync('prepare_validate', async () => this.executor.validate?.(profileId, kind, payload))
+    if (!restores) await stageAsync('prepare_validate', () => this.executor.validate?.(profileId, kind, payload))
     const scriptApproval = !restores ? await stageAsync('prepare_preflight', async () => this.executor.preflight?.(profileId, kind, payload)) : undefined
     const revision = await stageAsync('prepare_revision', async () => this.executor.revision(profileId))
     this.assertOpen()

@@ -262,6 +262,61 @@ function setup() {
 }
 
 describe('Profile extension operations', () => {
+  it('records the initial authority failure and preserves an existing stage', async () => {
+    const f = setup()
+    const revoked = new Error('revoked')
+    await expect(f.operations.prepare(() => { throw revoked }, 'mcp', 'fixture input'))
+      .rejects.toBe(revoked)
+    expect(revoked).toHaveProperty('extensionStage', 'prepare_profile')
+
+    const tagged = Object.assign(new Error('revoked'), { extensionStage: 'prior_stage' })
+    await expect(f.operations.prepare(() => { throw tagged }, 'mcp', 'fixture input'))
+      .rejects.toBe(tagged)
+    expect(tagged.extensionStage).toBe('prior_stage')
+    expect(f.executions()).toBe(0)
+  })
+
+  it('records revocation when authority is checked again after validation', async () => {
+    const f = setup()
+    const revoked = new Error('revoked')
+    const authority = vi.fn((): string => { throw revoked }).mockReturnValueOnce(f.profileId)
+    await expect(f.operations.prepare(authority, 'mcp', 'fixture input')).rejects.toBe(revoked)
+    expect(revoked).toHaveProperty('extensionStage', 'prepare_authority')
+    expect(authority).toHaveBeenCalledTimes(2)
+    expect(f.executions()).toBe(0)
+  })
+
+  it.each(['initial', 'recheck'] as const)('preserves a cancellation reason during the %s authority check', async (check) => {
+    const f = setup()
+    const reason = 'fixture cancellation'
+    const aborted = AbortSignal.abort(reason)
+    const authority = vi.fn(() => {
+      aborted.throwIfAborted()
+      return f.profileId
+    })
+    if (check === 'recheck') authority.mockReturnValueOnce(f.profileId)
+    await expect(f.operations.prepare(authority, 'mcp', 'fixture input')).rejects.toBe(reason)
+    expect(authority).toHaveBeenCalledTimes(check === 'recheck' ? 2 : 1)
+    expect(f.executions()).toBe(0)
+  })
+
+  it.each([
+    { label: 'untagged', stage: undefined, expected: 'prepare_validate' },
+    { label: 'tagged', stage: 'fixture_payload', expected: 'fixture_payload' },
+  ])('reports the stage of a $label synchronous validator error', async ({ stage, expected }) => {
+    const f = setup()
+    const failure = Object.assign(new Error('invalid_input'), { extensionStage: stage })
+    const operations = new ProfileExtensionOperations(f.store, {
+      ...f.executor,
+      validate() { throw failure },
+    }, { now: () => 1000 })
+    const authority = vi.fn(f.authority)
+    await expect(operations.prepare(authority, 'mcp', 'fixture input')).rejects.toBe(failure)
+    expect(failure.extensionStage).toBe(expected)
+    expect(authority).toHaveBeenCalledOnce()
+    expect(f.executions()).toBe(0)
+  })
+
   it('accepts a new plan after quiesce but rejects every call after dispose', async () => {
     const f = setup()
     const first = await f.operations.prepare(f.authority, 'mcp', 'before-quiesce')
