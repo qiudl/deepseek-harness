@@ -157,6 +157,11 @@ describe('local filesystem watch', () => {
       await vi.waitFor(() => { expect(entries.mock.calls.length).toBeGreaterThanOrEqual(3) })
       expect(h.changed).not.toHaveBeenCalled()
       const child = join(root, 'child.txt')
+      const readsBeforeNative = entries.mock.calls.length
+      h.watcher.emit('all', 'add', child)
+      await vi.waitFor(() => { expect(entries.mock.calls.length).toBeGreaterThan(readsBeforeNative) })
+      await entries.mock.results.at(-1)?.value
+      expect(h.changed).not.toHaveBeenCalled()
       await writeFile(child, 'created')
       await vi.waitFor(() => { expect(h.changed).toHaveBeenCalledExactlyOnceWith() })
       // The initial metadata can stay cached while the directory publishes.

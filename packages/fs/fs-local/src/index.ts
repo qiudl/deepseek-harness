@@ -109,6 +109,7 @@ export class LocalFileSystem extends FileSystem {
         const entries = await readEntries()
         if (interrupted() || entries === reportedEntries) return
         reportedEntries = entries
+        firstCreation?.abort()
       } else {
         const version = (await this.stat(target, probeSignal))?.version
         if (interrupted() || version === reportedVersion) return
@@ -119,11 +120,14 @@ export class LocalFileSystem extends FileSystem {
     }
     watcher.on('all', (event, entry) => {
       if (stopped() || (!directory && resolve(entry) !== path)) return
-      firstCreation?.abort()
-      if (!reconciled || (directory && event === 'change')) changed()
-      else nativeReport = (nativeReport ?? Promise.resolve()).then(() => {
-        if (!stopped()) return reconcile(signal)
-      }).catch(reportError)
+      if (!directory) firstCreation?.abort()
+      if (directory ? !firstCreation || event === 'change' : !reconciled) {
+        changed()
+      } else {
+        nativeReport = (nativeReport ?? Promise.resolve()).then(() => {
+          if (!stopped()) return reconcile(signal)
+        }).catch(reportError)
+      }
     })
     watcher.on('error', reportError)
     try {
