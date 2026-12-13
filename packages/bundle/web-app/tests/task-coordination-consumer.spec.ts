@@ -635,15 +635,23 @@ it.each(['first delivery', 'first legacy query after restart'] as const)(
   },
 )
 
-it.each(['observer missing at preflight', 'observer disappears', 'final flush fails', 'running record fails'] as const)(
-  'preserves the original legacy consumer on %s', async (failure) => {
+it.each(['legacy observer missing at preflight', 'native observer missing at preflight', 'observer disappears', 'final flush fails', 'running record fails'] as const)(
+  'preserves the original consumer on %s', async (failure) => {
     const f = await taskFixture(), signal = new AbortController().signal
+    const native = failure === 'native observer missing at preflight'
+    const missingAtPreflight = native || failure === 'legacy observer missing at preflight'
+    const unexpectedNativeEntry = () => { throw Error('missing observer must prevent native entry') }
     const bodyEntered = Promise.withResolvers<boolean>(), releaseBody = Promise.withResolvers<undefined>()
     let runningRequest: Promise<unknown> | undefined
     let effects = 0
     const rt = await actualTaskLoader({ profileId: f.profile.profileId, workerId: f.workerId,
+      ...(native ? { configureRuntimeEntryHost: (ctx: Context) => { ctx.provide('runtimeEntryConsumerHost', {
+        lifetime: signal, supports: agent => ctx.agents.get(agent.id) === agent, canPrepare: () => true,
+        readLoadedSession: agent => ctx.agentLoop.readOriginalInvocationEntrySession(agent),
+        readOriginal: unexpectedNativeEntry, prepareEntry: unexpectedNativeEntry,
+      }) } } : {}),
       body: async () => {
-        if (failure === 'observer missing at preflight' || failure === 'observer disappears')
+        if (missingAtPreflight || failure === 'observer disappears')
           throw Error('missing observer must prevent effects')
         if (failure === 'running record fails') {
           bodyEntered.resolve(true)
@@ -678,10 +686,13 @@ it.each(['observer missing at preflight', 'observer disappears', 'final flush fa
       namespace_id: rt.root.namespace_id, root_task_id: rt.root.root_task_id, root_trace_id: rt.root.root_trace_id } })
     await expect(service.operate(attach, account, { installationId, publicKey, hostInstanceId, processNonce }, signal))
       .resolves.toMatchObject({ ok: true, record: { status: 'attached' } })
-    const start = () => controller.collaborationRootConsumption(rt.start, signal, account)
+    const consume = native
+      ? controller.collaborationRuntimeEntryConsumption.bind(controller)
+      : controller.collaborationRootConsumption.bind(controller)
+    const start = () => consume(rt.start, signal, account)
     const snapshot = () => Promise.all(['collaboration_task_coordination_v1', 'collaboration_consumption_v1']
       .map(name => readFile(join(rt.directory, 'state', name + '.json'))))
-    if (failure === 'observer missing at preflight') {
+    if (missingAtPreflight) {
       const before = await snapshot()
       await observer.dispose()
       const preflight = vi.fn(), wake = vi.fn()
@@ -693,7 +704,7 @@ it.each(['observer missing at preflight', 'observer disappears', 'final flush fa
         expect(preflight.mock.calls).toEqual([[execution.execution_command_id], [execution.execution_command_id]])
         expect(wake).not.toHaveBeenCalled()
         const read = { action: 'consumer_read', target: rt.start.target, selection: rt.start.selection, delivery_id: rt.start.delivery_id }
-        await expect(controller.collaborationRootConsumption(read, signal, account))
+        await expect(consume(read, signal, account))
           .resolves.toMatchObject({ kind: 'consumer', record: rt.record, observation: { status: 'not_enqueued' } })
         expect(await snapshot()).toEqual(before)
         expect(journal.jobs(execution.execution_command_id)).toEqual([])
