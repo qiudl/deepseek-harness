@@ -24,7 +24,9 @@ const fixture = JSON.parse(readFileSync(new URL('../../../host/control-protocol/
 const fields = ['namespaceId', 'consumerCommandId', 'commandDigest', 'consumerAttemptId', 'consumerStepGrantId',
   'rootTaskId', 'rootTraceId', 'executionCommandId', 'terminalDeliveryId', 'terminalResultDigest', 'messageId', 'sessionId',
   'expectedEventCount', 'expectedLogDigest', 'hostEpoch', 'grantIssuedAt', 'grantExpiresAt'] as const
-async function harness({ isolateArtifacts = false, differentBot = false } = {}) {
+async function harness({
+  isolateArtifacts = false, differentBot = false, taskRef = fixture.value.metadata.taskRef,
+} = {}) {
   if (!dsBotRoot) throw Error('explicit reviewed DSBot source required')
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'native-worker-bootstrap-'))), ctx = new Context()
   vi.stubEnv('DSH_HOME', root); vi.stubEnv('DSH_PROFILE_ID', fixture.value.metadata.binding.hostProfileId)
@@ -84,7 +86,7 @@ async function harness({ isolateArtifacts = false, differentBot = false } = {}) 
     expectedLogDigest: snapshot.prefixLogDigest, grantIssuedAt: now - 1000, grantExpiresAt: now + 60000 }
   m.consumerGrantDigest = createHash('sha256').update('slark.project-operation-runtime-entry-consumer-grant/v1\0' + JSON.stringify(fields.map(key => m[key]))).digest('hex')
   const raw = { ...fixture.value, requestId: randomUUID(), issuedAt: now, expiresAt: now + 60000,
-    metadata: { ...fixture.value.metadata, consumerGrantMetadata: m, binding: { ...b,
+    metadata: { ...fixture.value.metadata, taskRef, consumerGrantMetadata: m, binding: { ...b,
       grantIssuedAt: m.grantIssuedAt,
       grantExpiresAt: m.grantExpiresAt, consumerGrantDigest: m.consumerGrantDigest } } }
   const unsigned = parseRuntimeEntryMetadataAuthorization(raw), proof = parseRuntimeEntryMetadataAuthorization({ ...unsigned,
@@ -103,8 +105,12 @@ async function harness({ isolateArtifacts = false, differentBot = false } = {}) 
     signMetadata: (value: RuntimeEntryMetadataAuthorization) => parseRuntimeEntryMetadataAuthorization({ ...value,
       signature: sign(null, Buffer.from(encodeRuntimeEntryMetadataAuthorization(value)), keys.privateKey).toString('base64url') }) }
 }
-it.skipIf(!dsBotRoot)('actual boot pins/proof/provider create one entry and durable DSBot candidate before one materialization, then revoke the context', async () => {
-  const h = await harness(); let bodies = 0
+it.skipIf(!dsBotRoot).each([
+  { taskRef: fixture.value.metadata.taskRef },
+  { taskRef: null },
+])('durably records one original entry before materializing the body (taskRef=$taskRef)', async ({ taskRef }) => {
+  const h = await harness({ taskRef })
+  let bodies = 0
   expect(h.ctx.fiber.state, 'real owner state').toBe(FiberState.ACTIVE)
   expect(h.ctx.get('runtimeEntryConsumerHost'), 'same installed private provider').toBe(h.host.service)
   expect(h.ctx.agents.get(h.agent.id), 'same actual Agent').toBe(h.agent)
@@ -112,7 +118,7 @@ it.skipIf(!dsBotRoot)('actual boot pins/proof/provider create one entry and dura
   expect(h.host.service.supports(h.agent)).toBe(true)
   const result = await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async () => {
     const original = await h.host.service.readOriginal(h.grant.command_id, h.signal)
-    expect(original.metadata.taskRef).toBe(h.proof.metadata.taskRef)
+    expect(original.metadata.taskRef).toBe(taskRef)
     const preparation = await h.host.service.prepareEntry(h.agent, h.grant.command_id, h.signal)
     expect(preparation.kind).toBe('prepared')
     if (preparation.kind !== 'prepared') throw Error('actual preparation missing')
