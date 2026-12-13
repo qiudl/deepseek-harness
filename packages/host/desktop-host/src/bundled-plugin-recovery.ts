@@ -43,9 +43,9 @@ export async function checkedBytes(path: string, uid: number, maximum: number, e
   } finally { await handle.close() }
 }
 
-type ArchiveFile = { size: number; digest: string; executable: boolean }
+export type ArchiveFile = { size: number; digest: string; executable: boolean }
 
-async function archiveInventory(bytes: Buffer, captureMetadata = false):
+export async function archiveInventory(bytes: Buffer, captureMetadata = false):
 Promise<{ files: Map<string, ArchiveFile>; metadata: Map<string, Buffer> }> {
   const files = new Map<string, ArchiveFile>()
   const metadata = new Map<string, Buffer>()

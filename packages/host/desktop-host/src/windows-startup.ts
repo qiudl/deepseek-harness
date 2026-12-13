@@ -67,6 +67,8 @@ import {
 } from './windows-pinned-vault-native.ts'
 import { loadWindowsWorkerIoCancellation } from './windows-worker-io-cancellation.ts'
 import { ProfileWorkerSupervisor, collaborationWorkerReaders } from './worker-supervisor.ts'
+import { BotUpgradePolicies } from './slark-bot-upgrade-policy.ts'
+import { assertWindowsPluginTreeCapturable, verifyWindowsLegacyBundledBotSource, verifyWindowsProfileRollbackArchive } from './windows-bundled-plugin-recovery.ts'
 
 export {
   loadWindowsLegacySourceProbe,
@@ -569,6 +571,11 @@ async function startWindowsDesktopHostApplicationWithTrust(
           return { loaded, overlays }
         }
         const bundledCatalog = BundledPluginCatalog.tryLoad(config.bundledPluginsRoot, 0)
+        // Windows keeps the same reviewed declaration as macOS; only the file evidence differs.
+        let botPolicies: BotUpgradePolicies | undefined
+        if (bundledCatalog && config.bundledPluginsRoot) {
+          try { botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog) } catch { botPolicies = undefined }
+        }
         const commandBase = {
           nodeExecutablePath: config.nodeExecutablePath,
           dshEntrypointPath: config.dshEntrypointPath,
@@ -621,6 +628,33 @@ async function startWindowsDesktopHostApplicationWithTrust(
             reactivatePlugin(profileId, plan.expected, context, [], plan.disabled),
           resolve: profileRoot,
           ...(bundledCatalog === undefined ? {} : {
+            upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string,
+              originalDependency: string, repairLegacySource?: true) => {
+              const requested = parseBundledPluginSpec(spec)
+              const policy = botPolicies?.target(spec)
+              if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
+              const plugin = bundledCatalog.get(requested.name, requested.version)
+              if (!plugin) throw Error('bundled_plugin_unavailable')
+              const profile = requiredProfile(profileId)
+              const root = profileRoot(profileId)
+              const web = webRoot(root)
+              const rollback = repairLegacySource && !originalDependency.startsWith('file:.bundled-plugins/')
+                ? await verifyWindowsLegacyBundledBotSource(windowsFiles, bundledCatalog, web, originalDependency)
+                : await verifyWindowsProfileRollbackArchive(windowsFiles, web, originalDependency, packageName, true)
+              if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
+              await assertWindowsPluginTreeCapturable(windowsFiles, join(web, 'node_modules', packageName))
+              const { loaded, overlays } = loadComposition(root)
+              if (loaded.skippedBundles.length) throw Error('plugin_bundle_missing')
+              const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overlays, 'ds-bot-settings-seat-v1')
+              const document = parseDocument(plan.patch)
+              if (document.errors.length || document.warnings.length) throw Error('invalid_patch')
+              const local = document.toJSON() as ProfileLayer['patches']
+              const layers = loaded.layers.map(layer => layer.packageName === packageName ? { ...layer, patches: plan.patches } : layer)
+              const actual = pluginBundleEntries(layers, [...local, ...overlays], packageName).map(row => row.entryId.slice('include:'.length)).sort()
+              if (JSON.stringify(actual) !== JSON.stringify([...plugin.entryIds].sort())) throw Error('plugin_entry_conflict')
+              void profile
+              return { patch: plan.patch, rollback: { spec: rollback.spec, digest: rollback.digest } }
+            },
             bundledPlugin: (name: string, version: string) => {
               const entry = bundledCatalog.get(name, version)
               return entry && { entryIds: entry.entryIds, dependency: bundledDependencySpec(entry.sha256) }
