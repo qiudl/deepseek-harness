@@ -117,6 +117,8 @@ const EXTENSION_FAILURE_REASONS = new Set([
 ])
 const NODE_FAILURE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY', 'EMFILE', 'ENOSPC'])
 function extensionFailureReason(error: unknown): string {
+  const stage = error instanceof Error ? (error as Error & { extensionStage?: string }).extensionStage : undefined
+  if (typeof stage === 'string') return `stage_${stage}`
   if (error instanceof HostAuthorityError) return error.diagnosticReason ?? error.code
   if (error instanceof Error && EXTENSION_FAILURE_REASONS.has(error.message)) return error.message
   if (error instanceof Error && 'code' in error && typeof error.code === 'string' && NODE_FAILURE_CODES.has(error.code)) {
@@ -272,8 +274,28 @@ export class ProfileExtensionOperations {
    * @returns A short-lived plan without payload secrets.
    */
   async prepare(authority: () => string, kind: ExtensionKind, payload: string): Promise<Omit<Plan, 'payload'>> {
+    const stage = <T>(name: string, run: () => T): T => {
+      try {
+        return run()
+      } catch (error) {
+        if (error instanceof Error && (error as Error & { extensionStage?: string }).extensionStage === undefined) {
+          (error as Error & { extensionStage?: string }).extensionStage = name
+        }
+        throw error
+      }
+    }
+    const stageAsync = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run()
+      } catch (error) {
+        if (error instanceof Error && (error as Error & { extensionStage?: string }).extensionStage === undefined) {
+          (error as Error & { extensionStage?: string }).extensionStage = name
+        }
+        throw error
+      }
+    }
     this.assertOpen()
-    const profileId = uuid(authority())
+    const profileId = stage('prepare_profile', () => uuid(authority()))
     if (!kinds.includes(kind) || typeof payload !== 'string' || !payload || Buffer.byteLength(payload) > 32_768) throw new Error('invalid_input')
     for (const [id, plan] of this.plans) if (plan.expiresAt <= this.clock.now()) this.plans.delete(id)
     if (this.plans.size >= 128) throw new Error('busy')
@@ -301,9 +323,9 @@ export class ProfileExtensionOperations {
         recoveryDigest = createHash('sha256').update(JSON.stringify(evidence)).digest('hex')
       }
     }
-    if (!restores) this.executor.validate?.(profileId, kind, payload)
-    const scriptApproval = !restores ? await this.executor.preflight?.(profileId, kind, payload) : undefined
-    const revision = await this.executor.revision(profileId)
+    if (!restores) await stageAsync('prepare_validate', async () => this.executor.validate?.(profileId, kind, payload))
+    const scriptApproval = !restores ? await stageAsync('prepare_preflight', async () => this.executor.preflight?.(profileId, kind, payload)) : undefined
+    const revision = await stageAsync('prepare_revision', async () => this.executor.revision(profileId))
     this.assertOpen()
     if (authority() !== profileId) throw new Error('unauthorized')
     if (this.plans.size >= 128) throw new Error('busy')
