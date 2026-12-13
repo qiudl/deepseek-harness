@@ -28,6 +28,17 @@ it.skipIf(process.platform === 'win32')('reads the original signed task receipt 
   expect(receiver).not.toHaveBeenCalled()
   const account = await client.ensureAccountProfile({ ...f.account, accountAccessToken: 'synthetic-account-token' })
   expect(account.profileId).toBe(f.profile.profileId)
+
+  const aborted = new AbortController()
+  const cancelled = Error('closed test request')
+  aborted.abort(cancelled)
+  await expect(client.operateTaskCoordination({ ...f.account, request: freshReceipt(), signal: aborted.signal }))
+    .rejects.toBe(cancelled)
+  await expect(client.operateTaskCoordination({ ...f.account,
+    authorityBindingVersion: f.account.authorityBindingVersion + 1, request: freshReceipt() }))
+    .rejects.toMatchObject({ code: 'profile_mismatch' })
+  expect(receiver).not.toHaveBeenCalled()
+
   const firstReceipt = freshReceipt()
   await expect(receipt(firstReceipt)).resolves.toMatchObject({ ok: true, record: { status: 'missing' } })
   await expect(receipt(firstReceipt)).rejects.toMatchObject({ code: 'replayed' })
