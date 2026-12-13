@@ -632,6 +632,7 @@ describe('Profile extension operations', () => {
 
   it.each([
     ['authority code', new HostAuthorityError('stale'), 'stale'],
+    ['revision conflict', Error('revision_conflict'), 'revision_conflict'],
     ['abort', new DOMException('fixture stopped', 'AbortError'), 'aborted'],
     ['timeout', new DOMException('fixture timed out', 'TimeoutError'), 'timeout'],
     ['empty error', Error(''), 'executor_failed'],
