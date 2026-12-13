@@ -54,7 +54,7 @@ Read any regular UTF-8 text file whole or as a stream, read raw bytes up to a ca
 
 Read, listing, and mutation failures are typed `FsError`s with stable codes — `FS_NOT_FOUND`, `FS_NOT_TEXT` (binary content), `FS_STALE_VERSION` (changed since observation), `FS_EDIT_NOT_FOUND` or `FS_AMBIGUOUS_EDIT` (no unique literal match), and others — so callers branch on the code, never on message text. A missing target on an edit reports `FS_STALE_VERSION` whether or not the version guard is supplied.
 
-Chokidar observes one file or a directory's direct entries through OS events. Files use a filtered parent-directory watch, so readiness also covers creation of an initially missing file. On macOS, initially missing files and directory membership are also checked until the native watcher reports a change. For directory watches, metadata changes trigger a check of direct entries. Closing the watch stops those checks. File watches cover in-place writes, atomic replacement, deletion, and same-path recreation while the parent directory remains.
+Chokidar observes one file or a directory's direct entries through OS events. Files use a filtered parent-directory watch, so readiness also covers creation of an initially missing file. On macOS, initially missing files and directory membership are also checked until the native watcher reports a change. Directory checks compare direct entries. Closing the watch stops those checks. File watches cover in-place writes, atomic replacement, deletion, and same-path recreation while the parent directory remains.
 
 -----
 

@@ -103,13 +103,17 @@ export class LocalFileSystem extends FileSystem {
     }
     const reconcile = async (probeSignal: AbortSignal) => {
       const interrupted = () => stopped() || probeSignal.aborted
-      const version = (await this.stat(target, probeSignal))?.version
-      if (interrupted() || version === reportedVersion) return
-      const entries = directory && version !== undefined ? await readEntries() : undefined
-      if (interrupted()) return
-      reportedVersion = version
-      if (directory && entries === reportedEntries) return
-      reportedEntries = entries
+      if (directory) {
+        // A membership change can become visible independently of the directory's
+        // metadata version. Compare direct entries before handing off to native events.
+        const entries = await readEntries()
+        if (interrupted() || entries === reportedEntries) return
+        reportedEntries = entries
+      } else {
+        const version = (await this.stat(target, probeSignal))?.version
+        if (interrupted() || version === reportedVersion) return
+        reportedVersion = version
+      }
       reconciled = true
       changed()
     }
@@ -132,7 +136,7 @@ export class LocalFileSystem extends FileSystem {
         creation = (async () => {
           while (!stopped()) {
             await reconcile(creationSignal)
-            await delay(100, undefined, { signal: creationSignal, ref: false })
+            await delay(directory ? 250 : 100, undefined, { signal: creationSignal, ref: false })
           }
         })().catch((error: unknown) => { if (!stopped()) reportError(error) })
       }

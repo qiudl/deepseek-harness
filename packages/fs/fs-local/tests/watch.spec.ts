@@ -146,6 +146,7 @@ describe('local filesystem watch', () => {
     local.internals.platform = 'darwin'
     h.stat.mockRestore()
     const metadata = vi.spyOn(local, 'stat')
+    const entries = vi.mocked(fsPromises.readdir).mockClear()
     const target = await local.resolve(root)
     const pending = local.watch(target, h.changed, h.controller.signal)
     await h.started
@@ -153,16 +154,18 @@ describe('local filesystem watch', () => {
     const close = await pending
     try {
       await utimes(root, 1700000000, 1700000000)
-      await vi.waitFor(() => { expect(metadata.mock.calls.length).toBeGreaterThanOrEqual(4) })
+      await vi.waitFor(() => { expect(entries.mock.calls.length).toBeGreaterThanOrEqual(3) })
       expect(h.changed).not.toHaveBeenCalled()
       const child = join(root, 'child.txt')
       await writeFile(child, 'created')
       await vi.waitFor(() => { expect(h.changed).toHaveBeenCalledExactlyOnceWith() })
-      const reads = metadata.mock.calls.length
+      // The initial metadata can stay cached while the directory publishes.
+      expect(metadata).toHaveBeenCalledOnce()
+      const reads = entries.mock.calls.length
       h.watcher.emit('all', 'add', child)
       h.watcher.emit('all', 'add', child)
-      await vi.waitFor(() => { expect(metadata.mock.calls.length).toBeGreaterThanOrEqual(reads + 2) })
-      await metadata.mock.results.at(-1)?.value
+      await vi.waitFor(() => { expect(entries.mock.calls.length).toBeGreaterThanOrEqual(reads + 2) })
+      await entries.mock.results.at(-1)?.value
       expect(h.changed).toHaveBeenCalledExactlyOnceWith()
       h.watcher.emit('all', 'change', child)
       expect(h.changed.mock.calls).toEqual([[], []])
@@ -225,7 +228,6 @@ describe('local filesystem watch', () => {
     })
     const pending = local.watch(h.target, h.changed, h.controller.signal)
     await h.started
-    h.stat.mockResolvedValue({ type: 'directory', version: FsVersion('v2'), size: 1 })
     h.watcher.emit('ready')
     const close = await pending
     await scanning.promise
