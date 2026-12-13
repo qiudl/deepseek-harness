@@ -45,6 +45,24 @@ export function readWindowsExtensionStateFile(
 }
 
 /**
+ * Read bounded binary extension bytes (plugin archives) with the mutable-file evidence the Windows
+ * channel can prove in place of POSIX owner bits.
+ * @param channel Native bindings and expected owner.
+ * @param path Exact file path under an already verified directory.
+ * @param maxBytes Maximum accepted size.
+ * @returns Raw bytes, or null only when the file is absent.
+ */
+export function readWindowsExtensionPrivateBytes(
+  channel: WindowsExtensionFiles, path: string, maxBytes: number,
+): Buffer | null {
+  const file = channel.bindings.readPrivateFile(path, maxBytes)
+  if (file === undefined) return null
+  assertWindowsWorkerMutableFileEvidence(file.evidence, channel.userSid)
+  if (file.contents.length > maxBytes) throw Error('unsafe_plugin_archive')
+  return file.contents
+}
+
+/**
  * Read a Host-written extension backup, including its one-byte presence marker.
  * Backups carry the explicit private descriptor, so the strict assertion applies.
  */
