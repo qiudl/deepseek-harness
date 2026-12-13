@@ -1,6 +1,8 @@
 /** Watch initialization and asynchronous release at the Chokidar adapter. */
 import { Context } from '@deepseek-ai/cordis'
 import { FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import * as chokidar from 'chokidar'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -68,6 +70,42 @@ describe('local filesystem watch', () => {
       await closing
     }
     expect(h.watcher.closed).toBe(true)
+  })
+
+  it.skipIf(process.platform !== 'darwin')('reconciles a missing target before the native watcher reports it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-local-watch-'))
+    const ctx = new Context()
+    const controller = new AbortController()
+    const watcher = new chokidar.FSWatcher()
+    onTestFinished(async () => {
+      controller.abort()
+      await watcher.close()
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    })
+    await ctx.plugin(LocalFileSystem)
+    const path = join(root, 'chosen.txt')
+    const target = await ctx.fs.resolve(path)
+    const changed = vi.fn<(error?: Error) => void>()
+    vi.mocked(chokidar.watch).mockImplementation(() => {
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    })
+    const close = await ctx.fs.watch(target, changed, controller.signal)
+    try {
+      await writeFile(join(root, 'sibling.txt'), 'ignored')
+      await writeFile(path, 'created', { flag: 'wx' })
+      await vi.waitFor(() => { expect(changed.mock.calls).toEqual([[]]) })
+      await writeFile(path, 'changed')
+      await vi.waitFor(() => { expect(changed.mock.calls).toEqual([[], []]) })
+      await rm(path)
+      await vi.waitFor(() => { expect(changed.mock.calls).toEqual([[], [], []]) })
+      const readCurrent = vi.spyOn(ctx.fs, 'stat')
+      watcher.emit('all', 'unlink', path)
+      await vi.waitFor(() => { expect(readCurrent).toHaveBeenCalledOnce() })
+      await readCurrent.mock.results[0]?.value
+      expect(changed.mock.calls).toEqual([[], [], []])
+    } finally { await close() }
   })
 
   it('watches a directory itself without filtering its direct entries', async () => {

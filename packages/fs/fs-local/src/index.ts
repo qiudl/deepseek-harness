@@ -7,6 +7,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { constants as bufferConstants } from 'node:buffer'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { watch } from 'chokidar'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -70,20 +71,61 @@ export class LocalFileSystem extends FileSystem {
   override async watch(target: FsTarget, changed: (error?: Error) => void, signal: AbortSignal): Promise<() => Promise<void>> {
     signal.throwIfAborted()
     const path = resolve(this.processPath(target))
-    const directory = (await this.stat(target, signal))?.type === 'directory'
+    const initial = await this.stat(target, signal)
     signal.throwIfAborted()
+    const directory = initial?.type === 'directory'
     const root = directory ? path : dirname(path)
     const watcher = watch(root, {
       ignoreInitial: true, depth: 0,
       ignored: entry => !directory && resolve(entry) !== root && resolve(entry) !== path,
     })
-    watcher.on('all', (_event, entry) => {
-      if (directory || resolve(entry) === path) changed()
+    // A direct entry can appear after macOS reports ready but before it delivers a native event.
+    const firstCreation = process.platform === 'darwin' && (directory || initial === undefined) ? new AbortController() : undefined
+    let reconciledVersion = initial?.version
+    let reconciled = false
+    let closed = false
+    const reportError = (error: unknown) => {
+      if (!closed && !signal.aborted) changed(error instanceof Error ? error : new Error(String(error)))
+    }
+    watcher.on('all', (event, entry) => {
+      if (closed || signal.aborted || (!directory && resolve(entry) !== path)) return
+      firstCreation?.abort()
+      const alreadyReconciled = reconciled && (!directory || event !== 'change')
+      reconciled = false
+      if (!alreadyReconciled) changed()
+      else {
+        const previous = reconciledVersion
+        void this.stat(target, signal).then((info) => {
+          if (!closed && !signal.aborted && info?.version !== previous) changed()
+        }, reportError)
+      }
     })
-    watcher.on('error', (error) => { changed(error instanceof Error ? error : new Error(String(error))) })
+    watcher.on('error', reportError)
     try {
       await once(watcher, 'ready', { signal })
-      return () => watcher.close()
+      let creation: Promise<void> | undefined
+      if (firstCreation && !firstCreation.signal.aborted) {
+        const creationSignal = AbortSignal.any([signal, firstCreation.signal])
+        const stopped = () => creationSignal.aborted
+        creation = (async () => {
+          while (!stopped()) {
+            const version = (await this.stat(target, creationSignal))?.version
+            if (stopped()) return
+            if (version !== reconciledVersion) {
+              reconciledVersion = version
+              reconciled = true
+              changed()
+            }
+            await delay(100, undefined, { signal: creationSignal, ref: false })
+          }
+        })().catch((error: unknown) => { if (!stopped()) reportError(error) })
+      }
+      return async () => {
+        closed = true
+        firstCreation?.abort()
+        await watcher.close()
+        await creation
+      }
     } catch (error) {
       await watcher.close()
       throw error

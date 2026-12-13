@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import * as fs from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import * as fsPromises from 'node:fs/promises'
@@ -167,6 +167,58 @@ describe('HMR exact config paths', () => {
       await ctx.fiber.dispose()
       unlinkSync(alias)
       rmSync(target, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform !== 'darwin')('reconciles exact config changes when the native watcher misses creation', async ({ task }) => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-missed-'))
+    hmrRoots.push(root)
+    const target = join(root, 'target')
+    const alias = join(root, 'alias')
+    mkdirSync(target)
+    symlinkSync(target, alias, 'dir')
+    const folder = join(alias, 'later', 'nested')
+    const filename = join(folder, 'plugins.yml')
+    const observed: string[] = []
+    const ctx = new Context()
+    const previousFactory = configWatch.create
+    configWatch.create = (_paths, options) => {
+      const watcher = new FSWatcher(options)
+      vi.spyOn(watcher, 'add').mockReturnValue(watcher)
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    try {
+      const close = await watchConfig(ctx, filename, { awaitWriteFinish: { stabilityThreshold: 80, pollInterval: 20 } }, () => {
+        try { observed.push(readFileSync(filename, 'utf8')) }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          observed.push('missing')
+        }
+      })
+      mkdirSync(folder, { recursive: true })
+      const publication = join(folder, 'publication.tmp')
+      const time = new Date(1700000000000)
+      const publish = (content: string) => {
+        writeFileSync(publication, content)
+        utimesSync(publication, time, time)
+        renameSync(publication, filename)
+      }
+      writeFileSync(join(folder, 'sibling.yml'), 'ignored')
+      publish('one')
+      await eventually(() => observed.length === 1, 'config creation was missed', task.timeout)
+      publish('two')
+      await eventually(() => observed.length === 2, 'the same-mtime atomic replacement was missed', task.timeout)
+      unlinkSync(filename)
+      await eventually(() => observed.length === 3, 'config removal was missed', task.timeout)
+      expect(observed).toEqual(['one', 'two', 'missing'])
+      await close()
+      publish('new')
+      await new Promise<void>(resolve => setTimeout(resolve, 160))
+      expect(observed).toEqual(['one', 'two', 'missing'])
+    } finally {
+      configWatch.create = previousFactory
+      await ctx.fiber.dispose()
     }
   })
 
