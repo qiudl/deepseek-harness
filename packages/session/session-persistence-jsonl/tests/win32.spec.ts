@@ -4,7 +4,8 @@
  * tests keep the Win32 error mapping and race handling covered on every host.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -99,6 +100,29 @@ afterEach(async () => {
 })
 
 describe('Windows durable namespace helpers', () => {
+  it('recognizes the held write semaphore until release without requiring a lock file', async () => {
+    const root = await tempRoot()
+    const acquireLockHandleWin32 = vi.fn(async () => 42)
+    const releaseLockHandleWin32 = vi.fn(async (_handle: number) => {})
+    vi.doMock('../src/win32.ts', () => ({ acquireLockHandleWin32, releaseLockHandleWin32 }))
+    onTestFinished(() => { vi.doUnmock('../src/win32.ts') })
+    const { LEASE_FILENAME, SessionWriteLease } = await import('../src/lease.ts')
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      const lease = await SessionWriteLease.acquire(root, SessionId('held-semaphore'))
+      try {
+        expect(acquireLockHandleWin32).toHaveBeenCalledWith(join(root, LEASE_FILENAME))
+        expect(existsSync(join(root, LEASE_FILENAME))).toBe(false)
+        expect(lease.isCurrent()).toBe(true)
+      } finally { await lease.release() }
+      expect(releaseLockHandleWin32).toHaveBeenCalledExactlyOnceWith(42)
+      expect(lease.isCurrent()).toBe(false)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform })
+    }
+  })
+
   it('keeps drive-root probes native while namespacing descendants', async () => {
     const probes: string[] = []
     vi.resetModules()
