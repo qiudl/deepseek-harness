@@ -127,7 +127,8 @@ function fixture() {
     viewOrigin: 'http://127.0.0.1:49152', generation: 1,
     bootstrapCookie: { name: 'dsh-auth-test', value: 'v1.test.test' },
   }))
-  const createProfileWorkerFactory = vi.fn(() => createProfileWorker)
+  const createProfileWorkerFactory =
+    vi.fn<NonNullable<StartWindowsDesktopHostApplicationDependencies['createProfileWorkerFactory']>>(() => createProfileWorker)
   let transportOptions: StartWindowsHostTransportOptions | undefined
   const startTransport = vi.fn<NonNullable<StartWindowsDesktopHostApplicationDependencies['startTransport']>>(async (
     options,
@@ -250,6 +251,52 @@ describe('Windows Desktop Host startup', () => {
     expect(captured?.taskCoordinationEnvironments).toEqual([policy])
     expect(typeof captured?.taskCoordinationReceiver).toBe('function')
   })
+  it.skipIf(process.platform === 'win32')('passes the verified runtime entry artifacts to the Windows worker and Host composition', async () => {
+    const state = fixture()
+    const artifacts = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'dsh-windows-runtime-entry-')))
+    const cleanup: { closeHost?: () => Promise<void> } = {}
+    onTestFinished(async () => {
+      try { await cleanup.closeHost?.() } finally { fs.rmSync(artifacts, { recursive: true, force: true }) }
+    })
+    const entry = { path: join(artifacts, 'project-operation-native-entry.js'), bytes: 'export const entry = true\n' }
+    const journal = { path: join(artifacts, 'project-operation-journal.js'), bytes: 'export const journal = true\n' }
+    const artifactPins = [entry, journal].map(({ path, bytes }) => ({ path, sha256: createHash('sha256').update(bytes).digest('hex') }))
+    const runtimeEntryOrigins = {
+      schemaVersion: 1, implementationDigest: artifactPins[0]!.sha256,
+      compositionDigest: artifactPins[1]!.sha256, artifactPins,
+    }
+    const keys = generateKeyPairSync('ed25519')
+    const keyring = { version: 1, environmentId: randomUUID(), issuer, keys: [{
+      kid: 'dsh-assertion-runtime-entry-test', publicKeyPem: keys.publicKey.export({ format: 'pem', type: 'spki' }),
+      validFrom: 1, validUntil: 2_000_000_000_000,
+    }] }
+    const options = { ...state.options, runtimeEntryOriginsJson: JSON.stringify(runtimeEntryOrigins),
+      botGroupPublicKeyringsJson: JSON.stringify([keyring]) }
+
+    fs.writeFileSync(entry.path, 'unexpected local artifact', { mode: 0o600 })
+    fs.writeFileSync(journal.path, journal.bytes, { mode: 0o600 })
+    await expect(startWindowsDesktopHostApplication(options, undefined, state.dependencies))
+      .rejects.toThrow('runtime_entry_publication_unavailable')
+    expect(state.createProfileWorkerFactory).not.toHaveBeenCalled()
+    expect(state.dependencies.startTransport).not.toHaveBeenCalled()
+
+    const Original = hostControl.HostControlAuthority
+    let captured: ConstructorParameters<typeof Original>[0] | undefined
+    vi.spyOn(hostControl, 'HostControlAuthority').mockImplementation(class extends Original {
+      constructor(options: ConstructorParameters<typeof Original>[0]) { super(options); captured = options }
+    })
+    fs.writeFileSync(entry.path, entry.bytes)
+    const app = await startWindowsDesktopHostApplication(options, undefined, state.dependencies)
+    cleanup.closeHost = () => app.close()
+    expect(state.createProfileWorkerFactory).toHaveBeenCalledWith(expect.objectContaining({
+      runtimeEntryOrigins, operationOriginKeyrings: [keyring],
+    }))
+    expect(captured?.runtimeEntryOrigins).toEqual(runtimeEntryOrigins)
+    expect(captured?.runtimeEntryKeyrings).toEqual([keyring])
+    expect(typeof captured?.runtimeEntryReceiver).toBe('function')
+    const local = await app.host.bootstrapLocalProfile({ keyHandle: 'windows-credential:local', unlockMaterial, ownerId: 'desktop-owner' })
+    expect(captured?.runtimeEntryProfileRoot?.(local.profileId)).toBe(`${root}\\profiles\\${local.profileId}`)
+  })
   it('wires the private twin worker option and Host receiver only when the Windows pilot is enabled', async () => {
     for (const enabled of [true, false]) {
       const state = fixture(), Original = hostControl.HostControlAuthority
@@ -262,9 +309,11 @@ describe('Windows Desktop Host startup', () => {
       }, undefined, state.dependencies)
       onTestFinished(async () => { await app.close() })
       // The worker only mints a twin token when the factory option and the Account spec agree.
-      expect(state.dependencies.createProfileWorkerFactory).toHaveBeenCalledWith(enabled
-        ? expect.objectContaining({ enablePrivateTwin: true })
-        : expect.not.objectContaining({ enablePrivateTwin: expect.anything() }))
+      const makeWorker = vi.mocked(state.dependencies.createProfileWorkerFactory)
+      expect(makeWorker).toHaveBeenCalledOnce()
+      const workerOptions = makeWorker.mock.lastCall?.[0]
+      if (enabled) expect(workerOptions).toHaveProperty('enablePrivateTwin', true)
+      else expect(workerOptions).not.toHaveProperty('enablePrivateTwin')
       // HostControlAuthority advertises profile.private_twin exactly when this receiver exists.
       if (enabled) expect(typeof captured?.privateTwinWorkerReceiver).toBe('function')
       else expect(captured?.privateTwinWorkerReceiver).toBeUndefined()
