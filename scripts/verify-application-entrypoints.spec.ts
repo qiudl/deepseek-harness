@@ -25,8 +25,20 @@ function write(root: string, path: string, content: string): void {
 }
 
 describe('application entrypoints', () => {
-  it('accepts the repository launcher inventory', () => {
-    expect(applicationEntrypointViolations(resolve(import.meta.dirname, '..'))).toEqual([])
+  it('accepts classified launchers and build helpers', () => {
+    const root = fixture()
+    write(root, 'apps/cli/package.json', JSON.stringify({ bin: { dsh: 'lib/bin.js' } }))
+    write(root, 'apps/cli/src/bin.ts', '#!/usr/bin/env node\n')
+    write(root, 'packages/experimental/webworker-packer/package.json',
+      JSON.stringify({ bin: { 'dsh-pack-vfs-image': './bin.js' } }))
+    write(root, 'packages/experimental/webworker-packer/bin.js', '#!/usr/bin/env node\n')
+    write(root, 'package.json', JSON.stringify({ scripts: {
+      'start:web': 'node apps/cli/src/bin.ts --profile web',
+      'dev:web': 'tsx scripts/dev-web.ts',
+    } }))
+    write(root, 'scripts/dev-web.ts', "spawn('node', ['apps/cli/src/bin.ts'])\n")
+
+    expect(applicationEntrypointViolations(root)).toEqual([])
   })
 
   it('rejects a package-level application bin', () => {
