@@ -382,9 +382,8 @@ export class ApiSessionAgentController {
   private async resume(sessionId: SessionId, supplied?: SessionObservation, signal?: AbortSignal): Promise<Agent> {
     if (supplied !== undefined) return this.resumeObserved(sessionId, supplied, signal)
     try {
-      using observation = await this.ctx.sessionQuery.observeSession(sessionId,
-        signal === undefined ? {} : { signal })
-      return await this.resumeObserved(sessionId, observation, signal)
+      using observation = await this.ctx.sessionQuery.observeSession(sessionId, {})
+      return await this.resumeObserved(sessionId, observation)
     } catch (error: unknown) {
       if (error instanceof SessionQueryError
         && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
