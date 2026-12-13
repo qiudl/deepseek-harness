@@ -19,7 +19,7 @@ const configWatch = vi.hoisted(() => ({
 }))
 vi.mock('node:fs', async (importOriginal) => {
   const native = await importOriginal<typeof import('node:fs')>()
-  return { ...native, realpathSync: vi.fn(native.realpathSync) }
+  return { ...native, realpathSync: vi.fn(native.realpathSync), statSync: vi.fn(native.statSync) }
 })
 vi.mock('node:fs/promises', async (importOriginal) => {
   const native = await importOriginal<typeof import('node:fs/promises')>()
@@ -170,20 +170,24 @@ describe('HMR exact config paths', () => {
     }
   })
 
-  it.skipIf(process.platform !== 'darwin')('reconciles exact config changes when the native watcher misses creation', async ({ task }) => {
+  it('reconciles exact macOS config changes and preserves native refresh ordering', async ({ task }) => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-missed-'))
     hmrRoots.push(root)
     const target = join(root, 'target')
     const alias = join(root, 'alias')
     mkdirSync(target)
-    symlinkSync(target, alias, 'dir')
+    symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
     const folder = join(alias, 'later', 'nested')
     const filename = join(folder, 'plugins.yml')
     const observed: string[] = []
     const ctx = new Context()
     const previousFactory = configWatch.create
+    let watcher!: FSWatcher
     configWatch.create = (_paths, options) => {
-      const watcher = new FSWatcher(options)
+      watcher = new FSWatcher(options)
       vi.spyOn(watcher, 'add').mockReturnValue(watcher)
       queueMicrotask(() => { watcher.emit('ready') })
       return watcher
@@ -207,19 +211,90 @@ describe('HMR exact config paths', () => {
       writeFileSync(join(folder, 'sibling.yml'), 'ignored')
       publish('one')
       await eventually(() => observed.length === 1, 'config creation was missed', task.timeout)
+      watcher.emit('add', filename)
+      expect(observed).toEqual(['one'])
       publish('two')
-      await eventually(() => observed.length === 2, 'the same-mtime atomic replacement was missed', task.timeout)
+      watcher.emit('change', filename)
+      expect(observed).toEqual(['one', 'two'])
+      // Another publication during this turn has no native notification. The
+      // prior callback must have credited only the version it observed.
+      publish('six')
+      await eventually(() => observed.length === 3, 'the same-mtime atomic replacement was missed', task.timeout)
       unlinkSync(filename)
-      await eventually(() => observed.length === 3, 'config removal was missed', task.timeout)
-      expect(observed).toEqual(['one', 'two', 'missing'])
+      await eventually(() => observed.length === 4, 'config removal was missed', task.timeout)
+      expect(observed).toEqual(['one', 'two', 'six', 'missing'])
       await close()
       publish('new')
       await new Promise<void>(resolve => setTimeout(resolve, 160))
-      expect(observed).toEqual(['one', 'two', 'missing'])
+      expect(observed).toEqual(['one', 'two', 'six', 'missing'])
     } finally {
       configWatch.create = previousFactory
       await ctx.fiber.dispose()
     }
+  })
+
+  it('keeps native refresh active after a macOS reconciliation error', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-reconcile-error-'))
+    hmrRoots.push(root)
+    const filename = join(root, 'plugins.yml')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const refresh = vi.fn()
+    const failure = Object.assign(new Error('config cannot be read'), { code: 'EACCES' })
+    const read = vi.mocked(fsPromises.stat).mockClear()
+    const readSync = vi.mocked(fs.statSync).mockClear()
+    const logger = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const previousFactory = configWatch.create
+    onTestFinished(() => {
+      configWatch.create = previousFactory
+      read.mockRestore()
+      readSync.mockRestore()
+      logger.mockRestore()
+    })
+    const watcher = new FSWatcher({ awaitWriteFinish: false })
+    configWatch.create = () => {
+      read.mockRejectedValueOnce(failure)
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    const close = await watchConfig(ctx, filename, { awaitWriteFinish: false }, refresh)
+    try {
+      await vi.waitFor(() => { expect(logger).toHaveBeenCalledWith(failure) })
+      expect(refresh).not.toHaveBeenCalled()
+      readSync.mockImplementationOnce(() => { throw failure })
+      watcher.emit('change', filename)
+      expect(logger).toHaveBeenCalledTimes(2)
+      expect(refresh).toHaveBeenCalledOnce()
+    } finally { await close() }
+  })
+
+  it('refreshes native watches without macOS reconciliation on Linux', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-native-only-'))
+    hmrRoots.push(root)
+    const filename = join(root, 'plugins.yml')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const refresh = vi.fn()
+    const watcher = new FSWatcher()
+    const previousFactory = configWatch.create
+    onTestFinished(() => { configWatch.create = previousFactory })
+    configWatch.create = () => {
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    const close = await watchConfig(ctx, filename, {}, refresh)
+    try {
+      watcher.emit('change', join(root, 'sibling.yml'))
+      expect(refresh).not.toHaveBeenCalled()
+      watcher.emit('change', filename)
+      expect(refresh).toHaveBeenCalledOnce()
+    } finally { await close() }
   })
 
   it('observes add, change, and unlink outside its module roots', { timeout: 20_000 }, async ({ task, onTestFailed }) => {

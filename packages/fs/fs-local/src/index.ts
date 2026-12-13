@@ -7,6 +7,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { constants as bufferConstants } from 'node:buffer'
 import { once } from 'node:events'
+import { readdir } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { watch } from 'chokidar'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
@@ -75,47 +76,62 @@ export class LocalFileSystem extends FileSystem {
     signal.throwIfAborted()
     const directory = initial?.type === 'directory'
     const root = directory ? path : dirname(path)
+    const darwin = (this.internals.platform ?? process.platform) === 'darwin'
+    const firstCreation = darwin && (directory || initial === undefined) ? new AbortController() : undefined
+    const readEntries = async () => {
+      try {
+        const entries = await readdir(path, { withFileTypes: true })
+        return entries.map(entry => JSON.stringify([entry.name, entry.isDirectory(), entry.isSymbolicLink()])).sort().join('\n')
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+      }
+    }
+    let reportedEntries = firstCreation && directory ? await readEntries() : undefined
+    signal.throwIfAborted()
     const watcher = watch(root, {
       ignoreInitial: true, depth: 0,
       ignored: entry => !directory && resolve(entry) !== root && resolve(entry) !== path,
     })
-    // A direct entry can appear after macOS reports ready but before it delivers a native event.
-    const firstCreation = process.platform === 'darwin' && (directory || initial === undefined) ? new AbortController() : undefined
-    let reconciledVersion = initial?.version
+    let reportedVersion = initial?.version
     let reconciled = false
+    let nativeReport: Promise<void> | undefined
     let closed = false
+    const stopped = () => closed || signal.aborted
     const reportError = (error: unknown) => {
-      if (!closed && !signal.aborted) changed(error instanceof Error ? error : new Error(String(error)))
+      if (!stopped()) changed(error instanceof Error ? error : new Error(String(error)))
+    }
+    const reconcile = async (probeSignal: AbortSignal) => {
+      const interrupted = () => stopped() || probeSignal.aborted
+      const version = (await this.stat(target, probeSignal))?.version
+      if (interrupted() || version === reportedVersion) return
+      const entries = directory && version !== undefined ? await readEntries() : undefined
+      if (interrupted()) return
+      reportedVersion = version
+      if (directory && entries === reportedEntries) return
+      reportedEntries = entries
+      reconciled = true
+      changed()
     }
     watcher.on('all', (event, entry) => {
-      if (closed || signal.aborted || (!directory && resolve(entry) !== path)) return
+      if (stopped() || (!directory && resolve(entry) !== path)) return
       firstCreation?.abort()
-      const alreadyReconciled = reconciled && (!directory || event !== 'change')
-      reconciled = false
-      if (!alreadyReconciled) changed()
-      else {
-        const previous = reconciledVersion
-        void this.stat(target, signal).then((info) => {
-          if (!closed && !signal.aborted && info?.version !== previous) changed()
-        }, reportError)
-      }
+      if (!reconciled || (directory && event === 'change')) changed()
+      else nativeReport = (nativeReport ?? Promise.resolve()).then(() => {
+        if (!stopped()) return reconcile(signal)
+      }).catch(reportError)
     })
     watcher.on('error', reportError)
     try {
       await once(watcher, 'ready', { signal })
+      signal.throwIfAborted()
       let creation: Promise<void> | undefined
       if (firstCreation && !firstCreation.signal.aborted) {
         const creationSignal = AbortSignal.any([signal, firstCreation.signal])
         const stopped = () => creationSignal.aborted
         creation = (async () => {
           while (!stopped()) {
-            const version = (await this.stat(target, creationSignal))?.version
-            if (stopped()) return
-            if (version !== reconciledVersion) {
-              reconciledVersion = version
-              reconciled = true
-              changed()
-            }
+            await reconcile(creationSignal)
             await delay(100, undefined, { signal: creationSignal, ref: false })
           }
         })().catch((error: unknown) => { if (!stopped()) reportError(error) })
@@ -124,7 +140,7 @@ export class LocalFileSystem extends FileSystem {
         closed = true
         firstCreation?.abort()
         await watcher.close()
-        await creation
+        await Promise.all([creation, nativeReport])
       }
     } catch (error) {
       await watcher.close()

@@ -1,5 +1,6 @@
 /** Exact-path watching for live profile patch files outside Cordis module roots. */
 import { dirname, relative, resolve, sep } from 'node:path'
+import { statSync, type BigIntStats } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { watch, type ChokidarOptions } from 'chokidar'
@@ -25,10 +26,13 @@ async function findWatchRoot(filename: string): Promise<{ filename: string; root
   }
 }
 
+function versionOf(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+}
+
 async function configVersion(filename: string): Promise<string | undefined> {
   try {
-    const info = await stat(filename, { bigint: true })
-    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+    return versionOf(await stat(filename, { bigint: true }))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
@@ -69,14 +73,11 @@ export async function watchConfig(
   const state = { dirty: false }
   let running: Promise<void> | undefined
   let creation: Promise<void> | undefined
-  let reconciledVersion = initialVersion
-  let reconciled = false
-  let nativeProbes = 0
+  let reportedVersion = initialVersion
+  let reportedByFallback = false
   let nativeRevision = 0
   let disposed = false
-  const onChange = (path: string) => {
-    const observed = resolve(path)
-    if (disposed || (observed !== filename && observed !== target.filename)) return
+  const onChange = () => {
     state.dirty = true
     if (running) return
     running = (async () => {
@@ -96,22 +97,22 @@ export async function watchConfig(
     const observed = resolve(path)
     if (disposed || (observed !== filename && observed !== target.filename)) return
     if (!reconciliation) {
-      onChange(path)
+      onChange()
       return
     }
-    const revision = ++nativeRevision
-    const alreadyReported = reconciled
-    nativeProbes++
-    if (!alreadyReported) onChange(path)
-    void configVersion(target.filename).then((version) => {
-      if (disposed || revision !== nativeRevision || (alreadyReported && version === reconciledVersion)) return
-      reconciled = false
-      reconciledVersion = version
-      if (alreadyReported) onChange(path)
-    }, (error: unknown) => {
+    nativeRevision++
+    // Capture the version before invoking refresh, which enters the HMR queue
+    // synchronously and can itself publish another configuration.
+    try {
+      const info = statSync(target.filename, { bigint: true, throwIfNoEntry: false })
+      const version = info && versionOf(info)
+      if (reportedByFallback && version === reportedVersion) return
+      reportedByFallback = false
+      reportedVersion = version
+    } catch (error) {
       onError(error)
-      if (alreadyReported) onChange(path)
-    }).finally(() => { nativeProbes-- })
+    }
+    onChange()
   }
   watcher.on('add', onNativeChange)
   watcher.on('change', onNativeChange)
@@ -163,11 +164,11 @@ export async function watchConfig(
           }
           const now = performance.now()
           if (version !== candidate) { candidate = version; since = now }
-          if (revision === nativeRevision && nativeProbes === 0 && version !== reconciledVersion &&
+          if (revision === nativeRevision && version !== reportedVersion &&
             (version === undefined || now - since >= (settle ? settle.stabilityThreshold : 0))) {
-            reconciledVersion = version
-            reconciled = true
-            onChange(target.filename)
+            reportedVersion = version
+            reportedByFallback = true
+            onChange()
           }
           await delay(settle ? settle.pollInterval : 100, undefined, { signal, ref: false })
         }
