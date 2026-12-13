@@ -14,7 +14,8 @@ import { createWindowsTwinBindingReceiptFile } from './twin-binding-receipt-file
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
 import { win32 } from 'node:path'
-import { loadProfileDirectory, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
+import { parseDocument } from 'yaml'
+import { loadProfileDirectory, loadOverlayPatches, type ProfileLayer } from '@deepseek-ai/dsh-app-boot'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { DesktopHost } from './desktop-host.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
@@ -26,7 +27,8 @@ import { runProfilePluginCommand } from './plugin-command.ts'
 import { inspectPluginScripts } from './plugin-script-preflight.ts'
 import { planPluginToggle } from './plugin-toggle-plan.ts'
 import { composedEntryIds, pluginBundleEntries } from './plugin-bundle-entries.ts'
-import { BundledPluginCatalog, bundledDependencySpec } from './bundled-plugins.ts'
+import { BundledPluginCatalog, bundledDependencySpec, parseBundledPluginSpec } from './bundled-plugins.ts'
+import { prepareBundledPluginUpgrade } from './plugin-upgrade-plan.ts'
 import { waitForPluginRuntime } from './plugin-runtime-ack.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { WindowsMcpStorage } from './windows-mcp-storage.ts'
@@ -642,7 +644,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
                 ? await verifyWindowsLegacyBundledBotSource(windowsFiles, bundledCatalog, web, originalDependency)
                 : await verifyWindowsProfileRollbackArchive(windowsFiles, web, originalDependency, packageName, true)
               if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
-              await assertWindowsPluginTreeCapturable(windowsFiles, join(web, 'node_modules', packageName))
+              await assertWindowsPluginTreeCapturable(windowsFiles, win32.join(web, 'node_modules', packageName))
               const { loaded, overlays } = loadComposition(root)
               if (loaded.skippedBundles.length) throw Error('plugin_bundle_missing')
               const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overlays, 'ds-bot-settings-seat-v1')

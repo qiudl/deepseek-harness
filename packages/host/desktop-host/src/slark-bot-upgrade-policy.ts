@@ -88,7 +88,6 @@ export class BotUpgradePolicies {
     })
     return new BotUpgradePolicies(Object.freeze(policies))
   }
-  }
 
   /**
    * Load the same declaration from a Windows embedding resource directory, where the ACL evidence
