@@ -5,6 +5,7 @@ import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import * as timers from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { watchConfig } from '../src/watch-config.ts'
 import Hmr from '../src/index.ts'
@@ -24,6 +25,10 @@ vi.mock('node:fs', async (importOriginal) => {
 vi.mock('node:fs/promises', async (importOriginal) => {
   const native = await importOriginal<typeof import('node:fs/promises')>()
   return { ...native, stat: vi.fn(native.stat), realpath: vi.fn(native.realpath) }
+})
+vi.mock('node:timers/promises', async (importOriginal) => {
+  const native = await importOriginal<typeof import('node:timers/promises')>()
+  return { ...native, setTimeout: vi.fn(native.setTimeout) }
 })
 vi.mock('chokidar', async (importOriginal) => {
   const native = await importOriginal<typeof import('chokidar')>()
@@ -255,14 +260,17 @@ describe('HMR exact config paths', () => {
       logger.mockRestore()
     })
     const watcher = new FSWatcher({ awaitWriteFinish: false })
+    let lookupsBeforeReady = 0
     configWatch.create = () => {
-      read.mockRejectedValueOnce(failure)
+      lookupsBeforeReady = read.mock.calls.length
+      read.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
       queueMicrotask(() => { watcher.emit('ready') })
       return watcher
     }
     const close = await watchConfig(ctx, filename, { awaitWriteFinish: false }, refresh)
     try {
-      await vi.waitFor(() => { expect(logger).toHaveBeenCalledWith(failure) })
+      await vi.waitFor(() => { expect(read.mock.calls.length).toBeGreaterThanOrEqual(lookupsBeforeReady + 3) })
+      expect(logger).toHaveBeenCalledExactlyOnceWith(failure)
       expect(refresh).not.toHaveBeenCalled()
       readSync.mockImplementationOnce(() => { throw failure })
       watcher.emit('change', filename)
@@ -272,6 +280,40 @@ describe('HMR exact config paths', () => {
       await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(2) })
       unlinkSync(filename)
       await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(3) })
+    } finally { await close() }
+  })
+
+  it('reports an unexpected macOS scheduler failure and keeps native events active', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-reconcile-delay-'))
+    hmrRoots.push(root)
+    const filename = join(root, 'plugins.yml')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const refresh = vi.fn()
+    const failure = new Error('config reconciliation scheduler failed')
+    const delay = vi.mocked(timers.setTimeout)
+    const logger = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const previousFactory = configWatch.create
+    onTestFinished(() => {
+      configWatch.create = previousFactory
+      delay.mockRestore()
+      logger.mockRestore()
+    })
+    const watcher = new FSWatcher()
+    configWatch.create = () => {
+      delay.mockRejectedValueOnce(failure)
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    const close = await watchConfig(ctx, filename, {}, refresh)
+    try {
+      await vi.waitFor(() => { expect(logger).toHaveBeenCalledExactlyOnceWith(failure) })
+      expect(refresh).not.toHaveBeenCalled()
+      watcher.emit('change', filename)
+      expect(refresh).toHaveBeenCalledOnce()
     } finally { await close() }
   })
 
