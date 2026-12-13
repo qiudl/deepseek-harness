@@ -97,6 +97,7 @@ async function harness({ isolateArtifacts = false, differentBot = false } = {}) 
       accountSubject: proof.accountSubject, accountBindingId: proof.accountBindingId, accountBindingVersion: proof.accountBindingVersion,
       hostProfileId: b.hostProfileId }, peer = proof.peer, signal = new AbortController().signal
   return { root, ctx, agent, host, proof, grant, account, peer, signal, lifetime, rt, pins, localBotId,
+    disposeOwner: () => owner.dispose(),
     disposeProducer: () => child.dispose(),
     signMetadata: (value: RuntimeEntryMetadataAuthorization) => parseRuntimeEntryMetadataAuthorization({ ...value,
       signature: sign(null, Buffer.from(encodeRuntimeEntryMetadataAuthorization(value)), keys.privateKey).toString('base64url') }) }
@@ -126,6 +127,40 @@ it.skipIf(!dsBotRoot)('actual boot pins/proof/provider create one entry and dura
   expect(result.kind).toBe('entered'); expect(bodies).toBe(1)
   await h.agent.whenIdle()
   expect(readRuntimeEntryMetadataAuthorization(join(h.root, 'runtime-entry.sqlite'), h.grant.command_id)).toEqual(h.proof)
+  await expect(h.host.service.readOriginal(h.grant.command_id, h.signal)).rejects.toThrow('unavailable')
+})
+it.skipIf(!dsBotRoot)('cancels an active original Agent and drains it before closing the native journal', async () => {
+  const h = await harness()
+  const materializing = Promise.withResolvers<AbortSignal>()
+  const release = Promise.withResolvers<undefined>()
+  onTestFinished(() => { release.resolve(undefined) })
+  let bodies = 0
+  let ownerClosed = false
+  const request = h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
+    const preparation = await h.host.service.prepareEntry(h.agent, h.grant.command_id, active)
+    if (preparation.kind !== 'prepared') throw Error('actual preparation missing')
+    return preparation.start(async (signal) => {
+      materializing.resolve(signal)
+      await release.promise
+      signal.throwIfAborted()
+      bodies++
+      return createUserMessage({ content: [{ type: 'text', text: 'unexpected body' }], source: { kind: 'user' } })
+    })
+  })
+  const signal = await Promise.race([materializing.promise, request.then(() => { throw Error('materializer did not enter') })])
+  const closing = h.disposeOwner().then(() => { ownerClosed = true })
+  const journal = join(h.root, 'runtime-entry.sqlite')
+  try {
+    await vi.waitFor(() => { expect(signal.aborted).toBe(true) })
+    expect(ownerClosed).toBe(false)
+    expect(readRuntimeEntryFrontier(journal).effectHead).toBe('1')
+  } finally {
+    release.resolve(undefined)
+    await Promise.all([request, closing])
+  }
+  await expect(request).resolves.toMatchObject({ kind: 'entered' })
+  expect(bodies).toBe(0)
+  expect(readRuntimeEntryMetadataAuthorization(journal, h.grant.command_id)).toEqual(h.proof)
   await expect(h.host.service.readOriginal(h.grant.command_id, h.signal)).rejects.toThrow('unavailable')
 })
 it.skipIf(!dsBotRoot)('rejects a fresh proof under another actual Account before retaining metadata or entering a body', async () => {
