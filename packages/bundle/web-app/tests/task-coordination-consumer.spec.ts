@@ -648,13 +648,14 @@ it.each(['legacy observer missing at preflight', 'native observer missing at pre
     const f = await taskFixture(), signal = new AbortController().signal
     const closedNativeAssociation = failure === 'native association closed'
     const native = closedNativeAssociation || failure === 'native observer missing at preflight'
+    const verifyNativeReadback = failure === 'observer disappears' || failure === 'final flush fails'
     const missingAtPreflight = failure === 'native observer missing at preflight' || failure === 'legacy observer missing at preflight'
     const unexpectedNativeEntry = () => { throw Error('missing observer must prevent native entry') }
     const bodyEntered = Promise.withResolvers<boolean>(), releaseBody = Promise.withResolvers<undefined>()
     let runningRequest: Promise<unknown> | undefined
     let effects = 0
     const rt = await actualTaskLoader({ profileId: f.profile.profileId, workerId: f.workerId,
-      ...(native ? { configureRuntimeEntryHost: (ctx: Context) => { ctx.provide('runtimeEntryConsumerHost', {
+      ...(native || verifyNativeReadback ? { configureRuntimeEntryHost: (ctx: Context) => { ctx.provide('runtimeEntryConsumerHost', {
         lifetime: signal, supports: agent => ctx.agents.get(agent.id) === agent, canPrepare: () => true,
         readLoadedSession: agent => ctx.agentLoop.readOriginalInvocationEntrySession(agent),
         readOriginal: unexpectedNativeEntry, prepareEntry: unexpectedNativeEntry,
@@ -814,6 +815,15 @@ it.each(['legacy observer missing at preflight', 'native observer missing at pre
         state: failure === 'observer disappears' ? 'started' : 'consumed', command: rt.record.command, grant: rt.start.grant,
       } })
       expect(await start()).toEqual(retained)
+      if (verifyNativeReadback) {
+        if (retained.kind !== 'consumer') throw Error('expected the original consumer result')
+        const observation = failure === 'observer disappears' ? 'claimed_or_removed' : 'context_applied'
+        const nativeResult = await controller.collaborationRuntimeEntryConsumption({
+          action: 'consumer_read', target: rt.start.target, selection: rt.start.selection, delivery_id: rt.start.delivery_id,
+        }, signal, account)
+        expect(nativeResult).toMatchObject({ kind: 'consumer', record: retained.record, observation: { status: observation } })
+        expect(nativeResult.commit).toEqual(retained.commit)
+      }
       expect(writes).toHaveBeenCalledTimes(expectedStates.length)
       expect(finished).toHaveBeenCalledOnce()
       expect(await snapshot()).toEqual(before)
