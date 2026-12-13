@@ -6,6 +6,7 @@ import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
 import { createHash, generateKeyPairSync, sign, randomUUID } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -163,6 +164,45 @@ it.skipIf(!dsBotRoot)('cancels an active original Agent and drains it before clo
   expect(readRuntimeEntryMetadataAuthorization(journal, h.grant.command_id)).toEqual(h.proof)
   await expect(h.host.service.readOriginal(h.grant.command_id, h.signal)).rejects.toThrow('unavailable')
 })
+it.skipIf(!dsBotRoot)('invalidates an original preparation when the Agent selects a new native executor', async () => {
+  const h = await harness()
+  const selected = h.ctx.tools.inspectExecutor(h.agent)
+  const materialize = vi.fn(async () => createUserMessage({
+    content: [{ type: 'text', text: 'unexpected body' }], source: { kind: 'user' },
+  }))
+  await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
+    const preparation = await h.host.service.prepareEntry(h.agent, h.grant.command_id, active)
+    if (preparation.kind !== 'prepared') throw Error('actual preparation missing')
+    const replacement = new NativeToolExecutor(h.agent.ctx)
+    const dispose = h.agent.ctx.tools.setExecutor(replacement)
+    try {
+      expect(h.ctx.tools.inspectExecutor(h.agent)).toBe(replacement)
+      expect(replacement).not.toBe(selected)
+      expect(h.host.service.supports(h.agent)).toBe(true)
+      await expect(h.host.service.readOriginal(h.grant.command_id, active)).rejects.toThrow('unavailable')
+      await expect(preparation.start(materialize)).resolves.toEqual({ kind: 'gap', reason: 'fence_lost' })
+    } finally { dispose() }
+  })
+  expect(materialize).not.toHaveBeenCalled()
+  expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
+})
+
+it.skipIf(!dsBotRoot)('keeps original entry preparation unavailable under a separately registered tool executor', async () => {
+  const h = await harness()
+  const execute = vi.fn(async () => { throw Error('unexpected tool execution') })
+  const executor = { describe: () => ({ schemas: [], knownNames: [] }), execute }
+  const dispose = h.agent.ctx.tools.setExecutor(executor)
+  try {
+    expect(h.ctx.tools.inspectExecutor(h.agent)).toBe(executor)
+    expect(h.host.service.supports(h.agent)).toBe(false)
+    await h.host.withStart(h.proof, h.grant, h.account, h.peer, h.signal, async (active) => {
+      await expect(h.host.service.prepareEntry(h.agent, h.grant.command_id, active)).resolves.toMatchObject({ kind: 'unsupported' })
+    })
+  } finally { dispose() }
+  expect(execute).not.toHaveBeenCalled()
+  expect(readRuntimeEntryFrontier(join(h.root, 'runtime-entry.sqlite')).effectHead).toBe('0')
+})
+
 it.skipIf(!dsBotRoot)('rejects a fresh proof under another actual Account before retaining metadata or entering a body', async () => {
   const h = await harness(); let bodies = 0
   await expect(h.host.withStart(h.proof, h.grant, { ...h.account, accountSubject: 'other-account' }, h.peer, h.signal,
