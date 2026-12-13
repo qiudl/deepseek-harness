@@ -231,7 +231,7 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     expect(h.cloudCalls()).toBe(1)
     expect(h.journal.count()).toBe(1)
   })
-  it.each(['unknown_schema', 'unknown_schema_empty_shm', 'empty_shm', 'malformed_wal'] as const)(
+  it.each(['unknown_schema', 'unknown_schema_empty_shm', 'empty_shm', 'malformed_wal', 'truncated_main'] as const)(
     'rejects %s while preserving every original file and cleaning private snapshots', async (mode) => {
       const h = await harness()
       if (mode.startsWith('unknown_schema')) {
@@ -241,9 +241,11 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
       const home = copySource(h)
       if (mode.includes('empty_shm')) writeFileSync(join(home, 'project-operations.sqlite-shm'), Buffer.alloc(0))
       if (mode === 'malformed_wal') writeFileSync(join(home, 'project-operations.sqlite-wal'), Buffer.from('invalid WAL bytes'))
+      if (mode === 'truncated_main') truncateSync(join(home, 'project-operations.sqlite'), 64)
       const before = directoryState(home), snapshots = trackSnapshots()
       const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome: home })
       await expect(main.bind(h.request, h.signal)).rejects.toThrow()
+      if (mode === 'truncated_main') expect(snapshots).toEqual([])
       expect(directoryState(home)).toEqual(before)
       expect(h.cloudCalls()).toBe(0)
       expect(snapshots.every(path => !existsSync(path))).toBe(true)
@@ -301,26 +303,35 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     expect(directoryState(h.pluginHome)).toEqual(changed)
     expect(h.journal.count()).toBe(1)
   })
-  it('rejects mutation while source descriptors are copied and cleans every partial snapshot', async () => {
-    const h = await harness(), snapshots = trackSnapshots(), write = fs.writeFileSync.bind(fs)
-    let changed: ReturnType<typeof directoryState> | undefined
-    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
-      write(...args)
-      if (changed === undefined && typeof args[0] === 'string' && args[0].includes('dsh-runtime-entry-read-')) {
-        const writer = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
-        writer.exec('UPDATE journal_meta SET last_sequence=last_sequence+1 WHERE id=1'); writer.close()
-        changed = directoryState(h.pluginHome)
-      }
-    })
-    syncBuiltinESMExports()
-    onTestFinished(() => { spy.mockRestore(); syncBuiltinESMExports() })
-    const main = new AccountRuntimeEntryOrigin(h.options)
-    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
-    expect(changed).toBeDefined()
-    expect(directoryState(h.pluginHome)).toEqual(changed)
-    expect(h.cloudCalls()).toBe(0)
-    expect(snapshots.every(path => !existsSync(path))).toBe(true)
-  })
+  it.each(['database', 'directory entries'] as const)(
+    'rejects changes to the source %s while copying a snapshot', async (change) => {
+      const h = await harness(), snapshots = trackSnapshots(), write = fs.writeFileSync.bind(fs)
+      const original = directoryState(h.pluginHome)
+      let changed: ReturnType<typeof directoryState> | undefined
+      const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+        write(...args)
+        if (changed === undefined && typeof args[0] === 'string' && args[0].includes('dsh-runtime-entry-read-')) {
+          if (change === 'directory entries') write(join(h.pluginHome, 'source-note.txt'), 'added by the owner', { flag: 'wx', mode: 0o600 })
+          else {
+            const writer = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
+            try { writer.exec('UPDATE journal_meta SET last_sequence=last_sequence+1 WHERE id=1') }
+            finally { writer.close() }
+          }
+          changed = directoryState(h.pluginHome)
+        }
+      })
+      syncBuiltinESMExports()
+      onTestFinished(() => { spy.mockRestore(); syncBuiltinESMExports() })
+      const main = new AccountRuntimeEntryOrigin(h.options)
+      await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+      expect(changed).toBeDefined()
+      if (change === 'directory entries') expect(changed?.filter(file => file.name !== 'source-note.txt')).toEqual(original)
+      expect(directoryState(h.pluginHome)).toEqual(changed)
+      expect(h.cloudCalls()).toBe(0)
+      expect(snapshots.length).toBeGreaterThan(0)
+      expect(snapshots.every(path => !existsSync(path))).toBe(true)
+    },
+  )
   it('rejects changed original task metadata before any Cloud request', async () => {
     const h = await harness(), main = new AccountRuntimeEntryOrigin(h.options)
     h.wrongTask()
@@ -514,9 +525,10 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     expect(readFileSync(active)).toEqual(readFileSync(native.path))
     expect(h.cloudCalls()).toBe(0)
   })
-  it('rejects actual artifact replacement before any private reads', async () => {
+  it.each(['changed bytes', 'directory'] as const)('rejects an artifact pin with %s before any private reads', async (change) => {
     const h = await harness(), alien = join(h.directory, 'project-operation-native-entry.js')
-    writeFileSync(alien, 'changed implementation', { mode: 0o600 })
+    if (change === 'directory') mkdirSync(alien, { mode: 0o700 })
+    else writeFileSync(alien, 'changed implementation', { mode: 0o600 })
     expect(() => new AccountRuntimeEntryOrigin({ ...h.options,
       artifactPins: h.options.artifactPins.map(p => p.path.endsWith('/project-operation-native-entry.js') ? { ...p, path: alien } : p) }))
       .toThrow('unavailable')
