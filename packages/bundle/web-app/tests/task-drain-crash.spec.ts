@@ -1,6 +1,6 @@
 /** Real process loss after the actual Native body starts; reopening metadata never resumes an Agent. */
 import { spawn, execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,21 +45,30 @@ beforeEach(async ({ signal }) => {
   void exited.catch(() => {})
   owned = { directory, path, child, exited, closed }
   owned.checkpoint = await new Promise<z.infer<typeof checkpointSchema>>((resolve, reject) => {
-    const watcher = watch(directory, () => { inspect() })
-    const abort = () => { watcher.close(); reject(new Error('test cancelled', { cause: signal.reason })) }
+    const cleanup = () => {
+      clearInterval(timer)
+      signal.removeEventListener('abort', abort)
+    }
+    const fail = (error: unknown) => {
+      cleanup()
+      reject(error instanceof Error ? error : new Error('invalid checkpoint', { cause: error }))
+    }
+    const abort = () => { fail(new Error('test cancelled', { cause: signal.reason })) }
     const inspect = () => {
       if (!existsSync(path)) return
       try {
         const value = checkpointSchema.parse(JSON.parse(readFileSync(path, 'utf8')))
-        if (value.stage === 'cut') { watcher.close(); signal.removeEventListener('abort', abort); resolve(value) }
+        if (value.stage === 'cut') { cleanup(); resolve(value) }
       } catch (error) {
-        watcher.close(); signal.removeEventListener('abort', abort)
-        reject(error instanceof Error ? error : new Error('invalid checkpoint', { cause: error }))
+        fail(error)
       }
     }
+    // The child publishes by rename. Poll the completed file without waiting for FSEvents registration.
+    const timer = setInterval(inspect, 25)
     signal.addEventListener('abort', abort, { once: true })
-    void exited.then(() => { watcher.close(); signal.removeEventListener('abort', abort); reject(Error('child exited before original cut: ' + stderr)) }, reject)
-    inspect()
+    void exited.then(() => { fail(Error('child exited before original cut: ' + stderr)) }, fail)
+    if (signal.aborted) abort()
+    else inspect()
   })
 })
 afterEach(async () => {
