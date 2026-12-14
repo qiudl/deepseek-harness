@@ -2084,12 +2084,19 @@ export class HostControlAuthority {
             if (EXTENSION_REFUSALS.has(code)) throw new HostAuthorityError('extension_refused')
             // REQ-20261214-0016: 这里把未识别的执行器错误一律归成 invalid_input，客户端只看得到
             // unavailable，真因（plugin_toggle_unsupported / plugin_not_managed_dependency /
-            // plugin_bundle_missing 等）就此消失。诊断日志留下原始码（仅稳定的短 token），
+            // plugin_bundle_missing 等）就此消失。诊断日志留下原始码与阶段（仅稳定的短 token），
             // 对外错误码保持原样，避免改变既有调用方语义。
-            if (this.options.diagnostics && /^[a-z][a-z0-9_-]{1,63}$/u.test(code)) {
+            // 执行器的 prepare 会在消息尾部追加 `@<stage>`（extension-operations 的 named()），
+            // 所以这里按 '@' 拆成码与阶段两段再各自校验。
+            if (this.options.diagnostics) {
+              const [rawCode, rawStage] = code.split('@')
+              const codeToken = /^[a-z][a-z0-9_-]{1,63}$/u.test(rawCode ?? '') ? rawCode : undefined
+              const stageToken = rawStage !== undefined && /^[a-z][a-z0-9_-]{1,47}$/u.test(rawStage)
+                ? rawStage : undefined
               this.options.diagnostics.record({
                 event: 'control-session', method: frame.method,
-                reason: code, stage: 'extensions_executor',
+                reason: codeToken ?? 'extensions_executor_rejected',
+                stage: stageToken ?? 'extensions_executor',
                 ...('kind' in command ? { kind: String(command.kind).slice(0, 8) } : {}),
                 action: String(command.action).slice(0, 16),
               })
