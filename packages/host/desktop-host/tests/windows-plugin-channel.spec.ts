@@ -418,6 +418,10 @@ it('binds a legacy Bot rollback source to the shipped archive, installed tree an
 
   f.writeLock('file:another.tgz')
   await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  writeFileSync(f.lockfile, 'lockfileVersion: [')
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  writeFileSync(f.lockfile, Buffer.from([0xc3, 0x28]))
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
   rmSync(f.lockfile)
   await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
 })
