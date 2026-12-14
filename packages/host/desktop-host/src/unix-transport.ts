@@ -2013,6 +2013,27 @@ export class HostControlAuthority {
             throw error
           }
           const command = frame.params.command
+          // REQ-20261213-0005: a rejected prepare must show the exact command shape the Host saw
+          // (kind, action, key set, size) without payload contents, so a client/serializer defect is
+          // distinguishable from a Host validation rule.
+          if (command.action === 'prepare' && this.options.diagnostics) {
+            let outline: { action?: string; keys?: number; bytes?: number } = {}
+            try {
+              const parsed: unknown = JSON.parse(command.payload)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const row = parsed as Record<string, unknown>
+                outline = { ...(typeof row.action === 'string' ? { action: row.action } : {}),
+                  keys: Object.keys(row).length, bytes: Buffer.byteLength(command.payload, 'utf8') }
+              }
+            } catch { /* The executor reports malformed payloads itself. */ }
+            const record: import('./host-diagnostics.ts').HostDiagnosticRecord = {
+              event: 'control-session', method: 'profile.extensions.prepare', kind: String(command.kind),
+              reason: outline.keys === undefined ? 'prepare_outline_unavailable' : `keys_${outline.keys}`,
+              ...(outline.action === undefined ? {} : { action: outline.action }),
+              ...(outline.bytes === undefined ? {} : { stage: `bytes_${outline.bytes}` }),
+            }
+            this.options.diagnostics.record(record)
+          }
           if ('kind' in command && !extension.kinds.includes(command.kind)) throw new HostAuthorityError('upgrade_required')
           let result: HostExtensionResponse
           try {
