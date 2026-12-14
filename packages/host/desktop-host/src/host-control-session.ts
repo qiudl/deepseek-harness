@@ -129,10 +129,13 @@ export class HostControlServerSession {
       } catch (error) {
         if (error instanceof HostControlResponseCorrelationError) throw error
         const stage = error instanceof Error ? (error as Error & { extensionStage?: string }).extensionStage : undefined
+        const params = request.params as { command?: { action?: unknown } } | undefined
+        const action = params?.command?.action
         this.options.diagnostics?.record({
           event: 'control-session',
           reason: hostDiagnosticReason(error),
           ...(typeof stage === 'string' ? { stage } : {}),
+          ...(typeof action === 'string' && /^[a-z][a-z-]{0,31}$/u.test(action) ? { action } : {}),
           method: request.method,
         })
         respond(this.options.errorResponse(request, error))
