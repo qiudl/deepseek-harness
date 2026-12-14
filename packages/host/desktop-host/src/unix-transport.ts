@@ -2009,10 +2009,34 @@ export class HostControlAuthority {
           try {
             profileId = authority()
           } catch (error) {
-            if (error instanceof Error) Object.assign(error, { extensionStage: 'extensions_view_authority' })
+            // Carry the phase in the message: the diagnostic writer keeps only the reason string.
+            if (error instanceof Error && !error.message.includes('@extensions_view_authority')) {
+              throw Object.assign(new Error(`${error.message}@extensions_view_authority`), { extensionStage: 'extensions_view_authority' })
+            }
             throw error
           }
           const command = frame.params.command
+          // REQ-20261213-0005: a rejected prepare must show the exact command shape the Host saw
+          // (kind, action, key set, size) without payload contents, so a client/serializer defect is
+          // distinguishable from a Host validation rule.
+          if (command.action === 'prepare' && this.options.diagnostics) {
+            let outline: { action?: string; keys?: number; bytes?: number } = {}
+            try {
+              const parsed: unknown = JSON.parse(command.payload)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const row = parsed as Record<string, unknown>
+                outline = { ...(typeof row.action === 'string' ? { action: row.action } : {}),
+                  keys: Object.keys(row).length, bytes: Buffer.byteLength(command.payload, 'utf8') }
+              }
+            } catch { /* The executor reports malformed payloads itself. */ }
+            const record: import('./host-diagnostics.ts').HostDiagnosticRecord = {
+              event: 'control-session', method: 'profile.extensions.prepare', kind: String(command.kind),
+              reason: outline.keys === undefined ? 'prepare_outline_unavailable' : `keys_${outline.keys}`,
+              ...(outline.action === undefined ? {} : { action: outline.action }),
+              ...(outline.bytes === undefined ? {} : { stage: `bytes_${outline.bytes}` }),
+            }
+            this.options.diagnostics.record(record)
+          }
           if ('kind' in command && !extension.kinds.includes(command.kind)) throw new HostAuthorityError('upgrade_required')
           let result: HostExtensionResponse
           try {
@@ -3511,7 +3535,10 @@ export class UnixHostServer {
     const server = this.server
     this.server = undefined
     for (const socket of this.connections) socket.destroy()
-    await this.options.extensions?.operations.dispose()
+    // Closing one transport must not retire the process-scoped extension owner: the Host keeps
+    // serving new connections, and a disposed owner answers every install/update/toggle with
+    // `unavailable` while inventory keeps working (REQ-20261212-0007 / REQ-20261213-0005).
+    await this.options.extensions?.operations.quiesce()
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {

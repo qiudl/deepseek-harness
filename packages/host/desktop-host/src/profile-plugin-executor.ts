@@ -2,6 +2,7 @@ import { readExtensionStateFile, readExtensionBackupFile } from './posix-extensi
 import {
   assertWindowsExtensionDirectory,
   readWindowsExtensionBackupFile,
+  readWindowsExtensionPrivateBytes,
   readWindowsExtensionStateFile,
   writeWindowsExtensionStateFile,
   type WindowsExtensionFiles,
@@ -19,6 +20,7 @@ import { parse } from 'yaml'
 import { capturePluginTree, findInterruptedPluginTree, restorePluginTree, returnInterruptedPluginTree } from './plugin-tree-snapshot.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
 import type { ProfileWorkerMaintenancePermit } from './worker-supervisor.ts'
+import { captureWindowsPluginTree } from './windows-bundled-plugin-recovery.ts'
 
 type Lifetime = Parameters<ExtensionExecutor['execute']>[2]
 interface PluginRemoveInput { action: 'remove'; packageName: string }
@@ -135,7 +137,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     return record(JSON.parse(this.read(this.root(profileId), 'profiles/web/package.json') ?? 'null'))
   }
   private needsUpgradePlan(profileId: string, parsed: PluginUpdateInput, patch: string): boolean {
-    if (!parseBundledPluginSpec(parsed.spec) || !this.options.upgradePlan || !this.options.togglePlan || this.options.windows) return false
+    if (!parseBundledPluginSpec(parsed.spec) || !this.options.upgradePlan || !this.options.togglePlan) return false
     if (this.options.dataUpgrade?.handles(parsed.packageName)) return true
     try { this.options.togglePlan(profileId, parsed.packageName, true, patch); return false } catch (error) {
       if (error instanceof Error && error.message === 'plugin_toggle_unsupported') return true
@@ -161,7 +163,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
           this.read(this.root(profileId), 'profiles/web/cordis.patch.yml') ?? '')
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'plugin_toggle_unsupported' || parsed.action !== 'update'
-          || !parseBundledPluginSpec(parsed.spec) || !this.options.upgradePlan || this.options.windows) throw error
+          || !parseBundledPluginSpec(parsed.spec) || !this.options.upgradePlan) throw error
       }
       if (parsed.action === 'remove' && (!this.options.remove || !this.options.acknowledgeRemoval)) throw Error('upgrade_required')
       if (parsed.action === 'update' && plan?.previousDisabled.length) throw Error('plugin_update_requires_enabled')
@@ -388,6 +390,11 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
   }
   private treeBackup(profileId: string, operationId: string, bytes: Buffer): void {
     this.backupPath(profileId, operationId)
+    const windows = this.options.windows
+    if (windows) {
+      writeWindowsExtensionStateFile(windows, this.treePath(profileId, operationId), bytes.toString('utf8'))
+      return
+    }
     const fd = openSync(this.treePath(profileId, operationId),
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
     try { writeFileSync(fd, bytes); fsyncSync(fd) } finally { closeSync(fd) }
@@ -396,7 +403,10 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
   }
   private readTreeBackup(profileId: string, upgrade: PluginUpgradeRecovery): Buffer {
     this.backupPath(profileId, upgrade.operationId)
-    const bytes = readOwnerPrivateFile(this.treePath(profileId, upgrade.operationId), this.options.uid, 24 * 1024 * 1024, () => Error('invalid_backup'))
+    const windows = this.options.windows
+    const bytes = windows
+      ? readWindowsExtensionPrivateBytes(windows, this.treePath(profileId, upgrade.operationId), 24 * 1024 * 1024)
+      : readOwnerPrivateFile(this.treePath(profileId, upgrade.operationId), this.options.uid, 24 * 1024 * 1024, () => Error('invalid_backup'))
     if (!bytes || createHash('sha256').update(bytes).digest('hex') !== upgrade.treeDigest) throw Error('invalid_backup')
     return bytes
   }
@@ -771,8 +781,11 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     const plan = await upgradePlan(profileId, parsed.packageName, parsed.spec, original ?? '', dependency, parsed.repairLegacySource)
     context.guard(); context.signal.throwIfAborted()
     if (await this.revision(profileId) !== revision || this.read(root, 'profiles/web/cordis.patch.yml') !== original) throw Error('plugin_state_changed')
-    if (!context.operationId || !context.checkpointPluginPackage || this.options.windows) throw Error('upgrade_required')
-    const tree = capturePluginTree(join(root, 'profiles/web/node_modules', parsed.packageName), this.options.uid)
+    if (!context.operationId || !context.checkpointPluginPackage) throw Error('upgrade_required')
+    const installedTree = join(root, 'profiles/web/node_modules', parsed.packageName)
+    const tree = this.options.windows
+      ? await captureWindowsPluginTree(this.options.windows, installedTree)
+      : capturePluginTree(installedTree, this.options.uid)
     context.guard(); context.signal.throwIfAborted()
     const patch = participant ? participant.rewritePatch(plan.patch) : plan.patch
     const upgrade: PluginUpgradeRecovery = { operationId: context.operationId, beforeDigest: this.patchDigest(original),
