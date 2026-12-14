@@ -576,7 +576,15 @@ async function startWindowsDesktopHostApplicationWithTrust(
         // Windows keeps the same reviewed declaration as macOS; only the file evidence differs.
         let botPolicies: BotUpgradePolicies | undefined
         if (bundledCatalog && config.bundledPluginsRoot) {
-          try { botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog) } catch { botPolicies = undefined }
+          try {
+            botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog)
+          } catch (error) {
+            // REQ-20261214-0016: 静默吞掉这个异常会让所有升级只看到 profile_upgrade_policy_unavailable。
+            console.warn(`[dsh-host] bot upgrade policy unavailable: ${error instanceof Error ? error.message : 'unknown'}`)
+            botPolicies = undefined
+          }
+        } else {
+          console.warn(`[dsh-host] bot upgrade policy skipped: catalog=${Boolean(bundledCatalog)} root=${Boolean(config.bundledPluginsRoot)}`)
         }
         const commandBase = {
           nodeExecutablePath: config.nodeExecutablePath,
