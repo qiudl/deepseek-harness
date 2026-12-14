@@ -1,10 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
+import { create as createArchive } from 'tar'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { runProfilePluginCommand } from '../src/plugin-command.ts'
 import { ProfilePluginExecutor } from '../src/profile-plugin-executor.ts'
+import { BundledPluginCatalog, bundledDependencySpec } from '../src/bundled-plugins.ts'
+import {
+  assertWindowsPluginTreeCapturable, verifyWindowsLegacyBundledBotSource, verifyWindowsProfileRollbackArchive,
+} from '../src/windows-bundled-plugin-recovery.ts'
 import { assertWindowsExtensionDirectory, readWindowsExtensionStateFile, readWindowsExtensionBackupFile } from '../src/windows-extension-files.ts'
 import { assertWindowsWorkerMutableFileEvidence } from '../src/windows-isolated-profile.ts'
 import type { ExtensionReceipt, PluginToggleRecovery } from '../src/extension-operations.ts'
@@ -308,4 +313,117 @@ it('reads opt-in installed versions only through the scoped Windows metadata cha
     JSON.stringify({ name: '@fixture/bundle', version: '1.2.3' }))
   expect(await f.executor.inventory('profile', true)).toMatchObject([{ name: '@fixture/bundle', plugin_version: '1.2.3' }])
   expect(f.bindings.inspectExistingDirectory).toHaveBeenCalledWith(join(f.root, 'profiles/web/node_modules/@fixture/bundle'))
+})
+
+async function botArchiveFixture(archiveVersion = '1.2.3') {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'host-windows-bot-archive-')))
+  onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+  const source = join(root, 'package')
+  mkdirSync(join(source, 'lib'), { recursive: true })
+  writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'ds-bot', version: archiveVersion }))
+  writeFileSync(join(source, 'lib/index.js'), 'export default "retained"')
+
+  const embedding = join(root, 'embedding')
+  const file = 'ds-bot-1.2.3.tgz'
+  const archive = join(embedding, file)
+  mkdirSync(embedding, { mode: 0o700 })
+  await createArchive({ cwd: root, gzip: true, file: archive }, ['package'])
+  const digest = createHash('sha256').update(readFileSync(archive)).digest('hex')
+  writeFileSync(join(embedding, 'catalog.v1.json'), JSON.stringify({ schemaVersion: 1, plugins: [{
+    name: 'ds-bot', version: '1.2.3', file, sha256: digest, entryIds: ['bot'],
+    repository: 'https://example.test/ds-bot', sourceSha: 'a'.repeat(40),
+  }] }), { mode: 0o600 })
+  const catalog = BundledPluginCatalog.load(embedding, process.getuid?.() ?? 0)
+
+  const web = join(root, 'web')
+  mkdirSync(join(web, '.bundled-plugins'), { recursive: true })
+  const dependency = bundledDependencySpec(digest)
+  const rollbackArchive = join(web, dependency.slice(5))
+  cpSync(archive, rollbackArchive)
+  const installed = join(web, 'node_modules/ds-bot')
+  cpSync(source, installed, { recursive: true })
+
+  const legacyDependency = 'file:' + relative(web, archive)
+  const lockfile = join(web, 'pnpm-lock.yaml')
+  const writeLock = (version: string) => {
+    const dependencies = { 'ds-bot': { specifier: legacyDependency, version } }
+    writeFileSync(lockfile, JSON.stringify({ lockfileVersion: '9.0', importers: { '.': { dependencies } } }))
+  }
+  writeLock(legacyDependency.replaceAll('/', '\\'))
+  const bindings = diskBindings()
+  const channel = { userSid: sid, bindings }
+  return { channel, catalog, web, dependency, legacyDependency, rollbackArchive, installed, lockfile, writeLock,
+    identity: { spec: 'bundled:ds-bot@1.2.3', digest } }
+}
+
+it('verifies a rollback archive and its nested installed files through the Windows ACL channel', async () => {
+  const f = await botArchiveFixture()
+  const verify = (checkTree: boolean) => verifyWindowsProfileRollbackArchive(f.channel, f.web, f.dependency, 'ds-bot', checkTree)
+  await expect(verify(true)).resolves.toEqual(f.identity)
+  await expect(assertWindowsPluginTreeCapturable(f.channel, f.installed)).resolves.toBeUndefined()
+
+  const installedEntry = join(f.installed, 'lib/index.js')
+  writeFileSync(installedEntry, 'export default "tampered"')
+  await expect(verify(false)).resolves.toEqual(f.identity)
+  await expect(verify(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  rmSync(installedEntry)
+  await expect(verify(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+})
+
+it('rejects malformed, missing, mismatched and unsafe rollback archive evidence', async () => {
+  const f = await botArchiveFixture()
+  const verify = (source = f.dependency, name = 'ds-bot') => verifyWindowsProfileRollbackArchive(f.channel, f.web, source, name)
+  await expect(verify('ds-bot@1.2.3')).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  await expect(verify(f.dependency, 'another-bot')).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  f.channel.bindings.inspectExistingDirectory.mockReturnValueOnce({ ...evidence('directory'), reparsePoint: true })
+  await expect(verify()).rejects.toMatchObject({ code: 'unavailable' })
+  f.channel.bindings.readPrivateFile.mockImplementationOnce(() => { throw Error('read failed') })
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+
+  writeFileSync(f.rollbackArchive, 'different bytes')
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  rmSync(f.rollbackArchive)
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+})
+
+it('refuses an installed file that disappears after listing the rollback tree', async () => {
+  const f = await botArchiveFixture()
+  const read = f.channel.bindings.readPrivateFile.getMockImplementation()
+  if (!read) throw Error('missing file bindings')
+  const entry = join(f.installed, 'lib/index.js')
+  f.channel.bindings.readPrivateFile.mockImplementation((path, maximum) => path === entry ? undefined : read(path, maximum))
+  await expect(verifyWindowsProfileRollbackArchive(f.channel, f.web, f.dependency, 'ds-bot', true))
+    .rejects.toMatchObject({ code: 'runtime_incompatible' })
+})
+
+it('rejects installed files and directories outside the authenticated rollback inventory', async () => {
+  const f = await botArchiveFixture()
+  const verify = () => verifyWindowsProfileRollbackArchive(f.channel, f.web, f.dependency, 'ds-bot', true)
+  const extra = join(f.installed, 'unlisted')
+  writeFileSync(extra, 'unlisted file')
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  rmSync(extra)
+  mkdirSync(extra)
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+
+  f.channel.bindings.readPrivateFile.mockReturnValueOnce(undefined)
+  await expect(assertWindowsPluginTreeCapturable(f.channel, f.installed)).rejects.toThrow('unsafe_plugin_tree')
+})
+
+it('binds a legacy Bot rollback source to the shipped archive, installed tree and exact lockfile entry', async () => {
+  const f = await botArchiveFixture()
+  const verify = (source = f.legacyDependency) => verifyWindowsLegacyBundledBotSource(f.channel, f.catalog, f.web, source)
+  await expect(verify()).resolves.toEqual(f.identity)
+  await expect(verify('file:unrecognized.tgz')).rejects.toMatchObject({ code: 'runtime_incompatible' })
+
+  f.writeLock('file:another.tgz')
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  rmSync(f.lockfile)
+  await expect(verify()).rejects.toMatchObject({ code: 'runtime_incompatible' })
+})
+
+it('rejects a catalog version that disagrees with the legacy archive manifest', async () => {
+  const f = await botArchiveFixture('2.0.0')
+  await expect(verifyWindowsLegacyBundledBotSource(f.channel, f.catalog, f.web, f.legacyDependency))
+    .rejects.toMatchObject({ code: 'runtime_incompatible' })
 })
