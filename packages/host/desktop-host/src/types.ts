@@ -87,6 +87,9 @@ export type HostAuthorityErrorCode =
   | 'legacy_verifier_unsupported'
   | 'schema_unsupported'
 
+/** REQ-20261214-0016: bounded construction-site diagnostics for one unlocated rejection code. */
+let runtimeIncompatibleSites = 0
+
 /** Typed failure that Desktop maps onto the Host control protocol vocabulary. */
 export class HostAuthorityError extends Error {
   /**
@@ -101,6 +104,11 @@ export class HostAuthorityError extends Error {
   ) {
     super(`DSH Host authority rejected operation: ${code}`)
     this.name = 'HostAuthorityError'
+    if (code === 'runtime_incompatible' && runtimeIncompatibleSites < 40) {
+      runtimeIncompatibleSites++
+      const frames = (new Error().stack ?? '').split('\n').slice(1, 5).map(line => line.trim()).join(' | ')
+      console.warn(`[dsh-host] runtime_incompatible site: ${frames}`)
+    }
   }
 }
 
