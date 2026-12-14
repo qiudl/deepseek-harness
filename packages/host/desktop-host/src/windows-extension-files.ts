@@ -34,15 +34,20 @@ export function assertWindowsExtensionDirectory(channel: WindowsExtensionFiles, 
   // owner 变成 Administrators。原来的严格断言只认根目录形状，于是任何升级都在
   // upgradePlan 的目录校验上抛 unavailable。这里在保持同一组授权主体与掩码的前提下
   // 容忍继承形状（继承与否不影响三个特权主体之外无人可写这一事实）。
-  if (evidence.kind !== 'directory' || evidence.reparsePoint || evidence.linkCount !== 1) throw Error('unavailable')
-  if (evidence.ownerSid !== channel.userSid && evidence.ownerSid !== BUILTIN_ADMINISTRATORS_SID) throw Error('unavailable')
-  if (evidence.access.length !== 3) throw Error('unavailable')
+  const reject = (why: string): never => {
+    // REQ-20261214-0016: 形状不符时留下紧凑证据（不含路径），否则只能看到 unavailable。
+    console.warn(`[dsh-host] extension directory evidence rejected: ${why} kind=${evidence.kind} reparse=${evidence.reparsePoint} links=${evidence.linkCount} owner=${evidence.ownerSid} protected=${evidence.daclProtected} n=${evidence.access.length} aces=${evidence.access.map(e => `${e.sid}:${e.type}:0x${e.mask.toString(16)}:${e.objectInherit ? 1 : 0}${e.containerInherit ? 1 : 0}`).join(',')}`)
+    throw Error('unavailable')
+  }
+  if (evidence.kind !== 'directory' || evidence.reparsePoint || evidence.linkCount !== 1) return reject('shape')
+  if (evidence.ownerSid !== channel.userSid && evidence.ownerSid !== BUILTIN_ADMINISTRATORS_SID) return reject('owner')
+  if (evidence.access.length !== 3) return reject('count')
   const expected = new Set([channel.userSid, LOCAL_SYSTEM_SID, BUILTIN_ADMINISTRATORS_SID])
   for (const entry of evidence.access) {
     if (entry.type !== 'allow' || entry.mask !== FULL_CONTROL || !entry.objectInherit
-      || !entry.containerInherit || !expected.delete(entry.sid)) throw Error('unavailable')
+      || !entry.containerInherit || !expected.delete(entry.sid)) return reject('ace')
   }
-  if (expected.size !== 0) throw Error('unavailable')
+  if (expected.size !== 0) return reject('missing')
 }
 
 const FULL_CONTROL = 0x1F01FF

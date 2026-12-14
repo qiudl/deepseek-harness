@@ -100,6 +100,8 @@ export async function verifyWindowsProfileRollbackArchive(
     return { spec, digest: match[1] }
   } catch (error) {
     if (error instanceof HostAuthorityError) throw error
+    // REQ-20261214-0016: 非 HostAuthorityError 会被归一成 runtime_incompatible，先留原因。
+    console.warn(`[dsh-host] rollback archive check threw: ${error instanceof Error ? error.message : 'unknown'}`)
     throw new HostAuthorityError('runtime_incompatible')
   }
 }
