@@ -2082,6 +2082,18 @@ export class HostControlAuthority {
             }
             // Keep definite refusals distinguishable from transport faults for callers that record them.
             if (EXTENSION_REFUSALS.has(code)) throw new HostAuthorityError('extension_refused')
+            // REQ-20261214-0016: 这里把未识别的执行器错误一律归成 invalid_input，客户端只看得到
+            // unavailable，真因（plugin_toggle_unsupported / plugin_not_managed_dependency /
+            // plugin_bundle_missing 等）就此消失。诊断日志留下原始码（仅稳定的短 token），
+            // 对外错误码保持原样，避免改变既有调用方语义。
+            if (this.options.diagnostics && /^[a-z][a-z0-9_-]{1,63}$/u.test(code)) {
+              this.options.diagnostics.record({
+                event: 'control-session', method: frame.method,
+                reason: code, stage: 'extensions_executor',
+                ...('kind' in command ? { kind: String(command.kind).slice(0, 8) } : {}),
+                action: String(command.action).slice(0, 16),
+              })
+            }
             throw new HostAuthorityError('invalid_input')
           }
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
