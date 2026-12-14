@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import type { BundledPlugin, BundledPluginCatalog } from './bundled-plugins.ts'
 import { parseBundledPluginSpec } from './bundled-plugins.ts'
 import {
-  assertWindowsExtensionDirectory,
-  readWindowsExtensionStateFile,
+  assertWindowsBundledExtensionDirectory,
+  readWindowsBundledStateFile,
   type WindowsExtensionFiles,
 } from './windows-extension-files.ts'
 
@@ -97,10 +97,10 @@ export class BotUpgradePolicies {
    * @param catalog Already-validated embedding package catalog.
    */
   static loadWindows(channel: WindowsExtensionFiles, root: string, catalog: BundledPluginCatalog): BotUpgradePolicies {
-    assertWindowsExtensionDirectory(channel, root)
+    assertWindowsBundledExtensionDirectory(channel, root)
     let text: string | null
     try {
-      text = readWindowsExtensionStateFile(channel, join(root, 'profile-upgrades.v1.json'), 65_536, 'invalid_bot_upgrade_policy')
+      text = readWindowsBundledStateFile(channel, join(root, 'profile-upgrades.v1.json'), 65_536, 'invalid_bot_upgrade_policy')
     } catch { throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy') }
     if (text === null) throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy')
     let raw: unknown

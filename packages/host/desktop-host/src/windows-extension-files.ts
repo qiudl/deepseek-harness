@@ -1,6 +1,7 @@
 import {
   assertWindowsHostPrivatePathEvidence,
   windowsHostPrivateSecurityDescriptor,
+  type WindowsHostPrivatePathEvidence,
   type WindowsHostRegistrationFileBindings,
 } from './windows-host-registration.ts'
 import { assertWindowsWorkerMutableFileEvidence } from './windows-isolated-profile.ts'
@@ -26,6 +27,79 @@ export function assertWindowsExtensionDirectory(channel: WindowsExtensionFiles, 
   assertWindowsHostPrivatePathEvidence(
     channel.bindings.inspectExistingDirectory(path), 'directory', channel.userSid,
   )
+}
+
+const LOCAL_SYSTEM_SID = 'S-1-5-18'
+const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544'
+const TRUSTED_INSTALLER_SID = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+/** FILE_WRITE_DATA | APPEND | WRITE_EA | WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | ALL. */
+const WINDOWS_WRITE_MASK = 0x2 | 0x4 | 0x10 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
+
+/**
+ * REQ-20261214-0016: Verify the read-only bundled plugin directory (installed with the app).
+ * The strict private-directory evidence cannot hold for an app resource under Program Files, whose
+ * DACL is owned by TrustedInstaller with inherited system principals, so that assertion always
+ * failed and silently disabled the Bot upgrade policy on Windows. Accept either the strict private
+ * shape or a system-owned directory where only user/SYSTEM/Administrators/TrustedInstaller hold
+ * write access (Users keep read+execute only).
+ * @param channel Native bindings and expected owner.
+ * @param path Exact bundled catalog directory shipped with the app.
+ */
+export function assertWindowsBundledExtensionDirectory(channel: WindowsExtensionFiles, path: string): void {
+  if (!channel.bindings.inspectExistingDirectory) throw Error('upgrade_required')
+  const evidence = channel.bindings.inspectExistingDirectory(path)
+  try {
+    assertWindowsHostPrivatePathEvidence(evidence, 'directory', channel.userSid)
+    return
+  } catch { /* fall through to the read-only system location shape */ }
+  assertWindowsReadOnlySystemEvidence(evidence, 'directory', channel.userSid)
+}
+
+/**
+ * REQ-20261214-0016: Accept a read-only app resource owned by the system instead of the user.
+ * Only the user, SYSTEM, Administrators and TrustedInstaller may hold write access; every other
+ * principal must stay read+execute. This is the shape of an app resource under Program Files.
+ * @param evidence Handle-derived security facts for the inspected path.
+ * @param kind Expected path kind.
+ * @param userSid Current Windows user SID.
+ */
+function assertWindowsReadOnlySystemEvidence(
+  evidence: WindowsHostPrivatePathEvidence, kind: 'directory' | 'file', userSid: string,
+): void {
+  if (evidence.kind !== kind || evidence.reparsePoint || evidence.linkCount !== 1) throw Error('unavailable')
+  const privileged = new Set([userSid, LOCAL_SYSTEM_SID, BUILTIN_ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID])
+  let systemWriter = false
+  for (const entry of evidence.access) {
+    if (entry.type !== 'allow') throw Error('unavailable')
+    if ((entry.mask & WINDOWS_WRITE_MASK) === 0) continue
+    if (!privileged.has(entry.sid)) throw Error('unavailable')
+    systemWriter = true
+  }
+  if (!systemWriter) throw Error('unavailable')
+}
+
+/**
+ * REQ-20261214-0016: Read a UTF-8 state file from the read-only bundled plugin directory.
+ * The bundled resource under Program Files never carries the mutable-file evidence of a Profile
+ * file, so the strict assertion is tried first and the read-only system shape is accepted next.
+ * @param channel Native bindings and expected owner.
+ * @param path Exact bundled resource path.
+ * @param maxBytes Maximum accepted size.
+ * @param errorCode Code raised for oversized input.
+ * @returns UTF-8 state, or null only when the file is absent.
+ */
+export function readWindowsBundledStateFile(
+  channel: WindowsExtensionFiles, path: string, maxBytes: number, errorCode: string,
+): string | null {
+  const file = channel.bindings.readPrivateFile(path, maxBytes)
+  if (file === undefined) return null
+  try {
+    assertWindowsWorkerMutableFileEvidence(file.evidence, channel.userSid)
+  } catch {
+    assertWindowsReadOnlySystemEvidence(file.evidence, 'file', channel.userSid)
+  }
+  if (file.contents.length > maxBytes) throw Error(errorCode)
+  return UTF8.decode(file.contents)
 }
 
 /**
