@@ -297,7 +297,20 @@ export class ProfileExtensionOperations {
     this.assertOpen()
     const profileId = stage('prepare_profile', () => uuid(authority()))
     if (!kinds.includes(kind) || typeof payload !== 'string' || !payload || Buffer.byteLength(payload) > 32_768) {
-      throw Object.assign(new Error('invalid_input'), { extensionStage: 'prepare_shape' })
+      // Name what the Host actually received: the diagnostic writer only keeps the reason string,
+      // so the shape has to travel inside it (REQ-20261213-0005).
+      let action = 'unparsed'
+      let keys = -1
+      try {
+        const parsed: unknown = JSON.parse(String(payload))
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const row = parsed as Record<string, unknown>
+          action = typeof row.action === 'string' && /^[a-z][a-z-]{0,24}$/u.test(row.action) ? row.action : 'none'
+          keys = Object.keys(row).length
+        }
+      } catch { /* Malformed payloads keep the placeholder values. */ }
+      throw Object.assign(new Error(`invalid_input:${String(kind).slice(0, 8)}:${action}:${keys}`),
+        { extensionStage: 'prepare_shape' })
     }
     for (const [id, plan] of this.plans) if (plan.expiresAt <= this.clock.now()) this.plans.delete(id)
     if (this.plans.size >= 128) throw new Error('busy')
