@@ -24,11 +24,28 @@ export interface WindowsExtensionFiles {
  */
 export function assertWindowsExtensionDirectory(channel: WindowsExtensionFiles, path: string): void {
   if (!channel.bindings.inspectExistingDirectory) throw Error('upgrade_required')
-  assertWindowsHostPrivatePathEvidence(
-    channel.bindings.inspectExistingDirectory(path), 'directory', channel.userSid,
-  )
+  const evidence = channel.bindings.inspectExistingDirectory(path)
+  try {
+    assertWindowsHostPrivatePathEvidence(evidence, 'directory', channel.userSid)
+    return
+  } catch { /* 受保护父目录的子目录会继承 ACE，再按继承私有形状判断 */ }
+  // REQ-20261214-0016: pnpm 在受保护的 Profile 根目录下新建的目录（.bundled-plugins、
+  // node_modules/ds-bot 等）继承了父目录的三条 FULL_CONTROL ACE，但自身 DACL 不受保护、
+  // owner 变成 Administrators。原来的严格断言只认根目录形状，于是任何升级都在
+  // upgradePlan 的目录校验上抛 unavailable。这里在保持同一组授权主体与掩码的前提下
+  // 容忍继承形状（继承与否不影响三个特权主体之外无人可写这一事实）。
+  if (evidence.kind !== 'directory' || evidence.reparsePoint || evidence.linkCount !== 1) throw Error('unavailable')
+  if (evidence.ownerSid !== channel.userSid && evidence.ownerSid !== BUILTIN_ADMINISTRATORS_SID) throw Error('unavailable')
+  if (evidence.access.length !== 3) throw Error('unavailable')
+  const expected = new Set([channel.userSid, LOCAL_SYSTEM_SID, BUILTIN_ADMINISTRATORS_SID])
+  for (const entry of evidence.access) {
+    if (entry.type !== 'allow' || entry.mask !== FULL_CONTROL || !entry.objectInherit
+      || !entry.containerInherit || !expected.delete(entry.sid)) throw Error('unavailable')
+  }
+  if (expected.size !== 0) throw Error('unavailable')
 }
 
+const FULL_CONTROL = 0x1F01FF
 const LOCAL_SYSTEM_SID = 'S-1-5-18'
 const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544'
 const TRUSTED_INSTALLER_SID = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
