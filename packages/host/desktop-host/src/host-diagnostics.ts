@@ -21,6 +21,12 @@ export interface HostDiagnosticRecord {
   readonly reason: string
   /** Control method name, present only when it identifies the rejected operation. */
   readonly method?: string
+  /** Extension phase that refused, present only for the extension surface. */
+  readonly stage?: string
+  /** Extension command action, present only when it names the rejected call. */
+  readonly action?: string
+  /** Extension kind (plugin/mcp/skill), present only when it names the rejected call. */
+  readonly kind?: string
   /** Win32 HRESULT or status value, present only when the platform reported one. */
   readonly status?: number
 }
