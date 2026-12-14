@@ -2030,7 +2030,7 @@ export class HostControlAuthority {
               }
             } catch { /* The executor reports malformed payloads itself. */ }
             const record: import('./host-diagnostics.ts').HostDiagnosticRecord = {
-              event: 'control-session', method: 'profile.extensions.prepare', kind: String(command.kind),
+              event: 'control-session', method: 'profile.extensions.prepare', kind: command.kind,
               reason: outline.keys === undefined ? 'prepare_outline_unavailable' : `keys_${outline.keys}`,
               ...(outline.action === undefined ? {} : { action: outline.action }),
               ...(outline.bytes === undefined ? {} : { stage: `bytes_${outline.bytes}` }),

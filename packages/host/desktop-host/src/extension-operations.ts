@@ -302,14 +302,14 @@ export class ProfileExtensionOperations {
       let action = 'unparsed'
       let keys = -1
       try {
-        const parsed: unknown = JSON.parse(String(payload))
+        const parsed: unknown = JSON.parse(payload)
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const row = parsed as Record<string, unknown>
           action = typeof row.action === 'string' && /^[a-z][a-z-]{0,24}$/u.test(row.action) ? row.action : 'none'
           keys = Object.keys(row).length
         }
       } catch { /* Malformed payloads keep the placeholder values. */ }
-      throw Object.assign(new Error(`invalid_input:${String(kind).slice(0, 8)}:${action}:${keys}`),
+      throw Object.assign(new Error(`invalid_input:${kind.slice(0, 8)}:${action}:${keys}`),
         { extensionStage: 'prepare_shape' })
     }
     for (const [id, plan] of this.plans) if (plan.expiresAt <= this.clock.now()) this.plans.delete(id)
