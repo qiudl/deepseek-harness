@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { runProfilePluginCommand } from '../src/plugin-command.ts'
 import { ProfilePluginExecutor } from '../src/profile-plugin-executor.ts'
-import { captureWindowsPluginTree } from '../src/windows-bundled-plugin-recovery.ts'
+import { assertWindowsPluginTreeCapturable, captureWindowsPluginTree } from '../src/windows-bundled-plugin-recovery.ts'
 import { assertWindowsExtensionDirectory, readWindowsExtensionStateFile, readWindowsExtensionBackupFile } from '../src/windows-extension-files.ts'
 import { assertWindowsWorkerMutableFileEvidence } from '../src/windows-isolated-profile.ts'
 import type { ExtensionReceipt, PluginToggleRecovery } from '../src/extension-operations.ts'
@@ -312,6 +312,29 @@ it('rejects a Windows plugin checkpoint if a listed file disappears during captu
 
   await expect(captureWindowsPluginTree(windows, profile)).rejects.toThrow('unsafe_plugin_tree')
   expect(windows.bindings.readPrivateFile).toHaveBeenCalledWith(plugin, expect.any(Number))
+})
+
+offWindows('refuses a linked plugin file before opening it during backup', async () => {
+  const { root, profile, windows } = commandFixture()
+  const external = join(root, 'external.js')
+  writeFileSync(external, 'outside the plugin tree')
+  symlinkSync(external, join(profile, 'plugin.js'))
+
+  await expect(assertWindowsPluginTreeCapturable(windows, profile)).rejects.toThrow('unsafe_plugin_tree')
+  await expect(captureWindowsPluginTree(windows, profile)).rejects.toThrow('unsafe_plugin_tree')
+  expect(windows.bindings.readPrivateFile).not.toHaveBeenCalled()
+})
+
+it('rejects a plugin tree beyond the checkpoint depth limit', async () => {
+  const { profile, windows } = commandFixture()
+  const withinLimit = join(profile, ...Array<string>(64).fill('child'))
+  mkdirSync(withinLimit, { recursive: true })
+  await expect(assertWindowsPluginTreeCapturable(windows, profile)).resolves.toBeUndefined()
+
+  mkdirSync(join(withinLimit, 'extra'))
+  await expect(assertWindowsPluginTreeCapturable(windows, profile)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  await expect(captureWindowsPluginTree(windows, profile)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  expect(windows.bindings.readPrivateFile).not.toHaveBeenCalled()
 })
 
 it('rejects a Windows plugin checkpoint if a nested directory is a reparse point', async () => {
