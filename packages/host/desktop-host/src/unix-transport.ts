@@ -2009,7 +2009,10 @@ export class HostControlAuthority {
           try {
             profileId = authority()
           } catch (error) {
-            if (error instanceof Error) Object.assign(error, { extensionStage: 'extensions_view_authority' })
+            // Carry the phase in the message: the diagnostic writer keeps only the reason string.
+            if (error instanceof Error && !error.message.includes('@extensions_view_authority')) {
+              throw Object.assign(new Error(`${error.message}@extensions_view_authority`), { extensionStage: 'extensions_view_authority' })
+            }
             throw error
           }
           const command = frame.params.command
