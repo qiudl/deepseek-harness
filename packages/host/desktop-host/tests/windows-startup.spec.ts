@@ -128,7 +128,9 @@ function fixture() {
     viewOrigin: 'http://127.0.0.1:49152', generation: 1,
     bootstrapCookie: { name: 'dsh-auth-test', value: 'v1.test.test' },
   }))
-  const createProfileWorkerFactory = vi.fn(() => createProfileWorker)
+  const createProfileWorkerFactory = vi.fn((
+    _options: Parameters<NonNullable<StartWindowsDesktopHostApplicationDependencies['createProfileWorkerFactory']>>[0],
+  ) => createProfileWorker)
   let transportOptions: StartWindowsHostTransportOptions | undefined
   const startTransport = vi.fn<NonNullable<StartWindowsDesktopHostApplicationDependencies['startTransport']>>(async (
     options,
