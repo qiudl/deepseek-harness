@@ -96,6 +96,41 @@ it.each(['replacement', 'closure', 'cancellation'])('discards analysis after wor
   } finally { release?.(); await workers.disposeAll() }
 })
 
+it('retains a pending analysis when another request to the same worker finishes', async () => {
+  const entered = Promise.withResolvers<AbortSignal>()
+  const blocked = Promise.withResolvers<HostRemoteSessionJson>()
+  const blockedCommand = { action: 'prepare' }
+  const response = { kind: 'prepared' }
+  const workers = new ProfileWorkerSupervisor(async () => ({
+    closeNotifications() {},
+    abort() {},
+    done: Promise.resolve(),
+    collaborationAnalysis: (command, signal) => {
+      if (command === blockedCommand) {
+        entered.resolve(signal)
+        return blocked.promise
+      }
+      return Promise.resolve(response)
+    },
+  }))
+  const input = { profileId: 'profile', profileRoot: '/owned', credentialHandle: 'key', pluginRoots: [] }
+  onTestFinished(() => workers.disposeAll())
+  await workers.start(input)
+  const signal = new AbortController().signal
+  const pending = workers.collaborationAnalysis(input.profileId, blockedCommand, signal)
+  const outcome = Promise.allSettled([pending])
+  try {
+    const owned = await entered.promise
+    await expect(workers.collaborationAnalysis(input.profileId, {}, signal)).resolves.toBe(response)
+    await workers.dispose(input.profileId)
+    expect(owned.reason).toMatchObject({ code: 'stale' })
+  } finally {
+    blocked.resolve(response)
+    await outcome
+  }
+  await expect(pending).rejects.toMatchObject({ code: 'stale' })
+})
+
 it('refuses Source descriptors and complete snapshots belonging to another original message', async () => {
   const target = parseHostCollaborationSourceTarget({ workspace_id: '123e4567-e89b-42d3-a456-426614174000',
     session_id: 'session', source_message_id: 'message', source_revision: '1' })
