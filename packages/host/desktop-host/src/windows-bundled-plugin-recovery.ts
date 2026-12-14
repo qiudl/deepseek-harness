@@ -173,3 +173,46 @@ export async function assertWindowsPluginTreeCapturable(channel: WindowsExtensio
   }
   await visit(root)
 }
+
+/**
+ * Capture a bounded snapshot of an installed plugin tree for upgrade recovery, using ACL evidence
+ * and per-file content digests in place of POSIX inode and mode records.
+ * @param channel Native ACL bindings and expected owner.
+ * @param root Absolute installed plugin directory.
+ * @returns Private snapshot bytes and their SHA-256 digest.
+ */
+export async function captureWindowsPluginTree(
+  channel: WindowsExtensionFiles, root: string,
+): Promise<{ bytes: Buffer; digest: string }> {
+  const entries: { path: string; kind: 'directory' | 'file'; size?: number; digest?: string }[] = []
+  let total = 0
+  const visit = async (directory: string): Promise<void> => {
+    assertWindowsExtensionDirectory(channel, directory)
+    assertWithinBounds(root, directory)
+    const directoryPath = relative(root, directory).split(sep).join('/')
+    if (directoryPath) entries.push({ path: directoryPath, kind: 'directory' })
+    for (const name of (await readdir(directory)).sort()) {
+      if (entries.length >= MAX_ENTRIES) throw Error('unsafe_plugin_tree')
+      const absolute = join(directory, name)
+      const relativePath = relative(root, absolute).split(sep).join('/')
+      if (relativePath.length > 4096) throw Error('unsafe_plugin_tree')
+      const info = await readdir(directory, { withFileTypes: true })
+      const entry = info.find(candidate => candidate.name === name)
+      if (!entry) throw Error('unsafe_plugin_tree')
+      if (entry.isDirectory()) {
+        await visit(absolute)
+        continue
+      }
+      if (!entry.isFile()) throw Error('unsafe_plugin_tree')
+      const content = readWindowsExtensionPrivateBytes(channel, absolute, MAX_BYTES - total)
+      if (!content) throw Error('unsafe_plugin_tree')
+      total += content.length
+      if (total > MAX_BYTES) throw Error('unsafe_plugin_tree')
+      entries.push({ path: relativePath, kind: 'file', size: content.length, digest: digest(content) })
+    }
+  }
+  await visit(root)
+  const bytes = Buffer.from(JSON.stringify({ version: 1, entries }), 'utf8')
+  if (bytes.length > MAX_BYTES) throw Error('unsafe_plugin_tree')
+  return { bytes, digest: digest(bytes) }
+}
