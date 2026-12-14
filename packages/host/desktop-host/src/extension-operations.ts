@@ -280,6 +280,13 @@ export class ProfileExtensionOperations {
       const tagged = error as Error & { extensionStage?: string }
       if (tagged.extensionStage !== undefined) return error
       tagged.extensionStage = name
+      // REQ-20261214-0016: 不得把 HostAuthorityError 降级成普通 Error —— 那样
+      // transport 的 instanceof 分支失效，真实 code 被归成 invalid_input/unavailable。
+      if (error instanceof HostAuthorityError) {
+        return error.diagnosticReason === undefined
+          ? new HostAuthorityError(error.code, `${name}_${error.code}`)
+          : error
+      }
       if (!error.message.includes('@')) return Object.assign(new Error(`${error.message}@${name}`), { extensionStage: name })
       return error
     }
