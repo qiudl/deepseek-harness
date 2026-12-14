@@ -310,12 +310,12 @@ export class ProfileExtensionOperations {
       catch { /* Ordinary executor payloads remain executor-owned. */ }
       const completing = kind === 'plugin' && input?.action === 'complete-package'
       if (input && (completing || input.action === (kind === 'skill' ? 'restore-removal' : kind === 'mcp' ? 'restore-config' : 'restore-toggle'))) {
-        if (Object.keys(input).length !== 2) throw Error('invalid_input')
+        if (Object.keys(input).length !== 2) throw Object.assign(Error('invalid_input'), { extensionStage: 'prepare_restore' })
         restores = uuid(input.operationId)
         const original = this.status(authority, restores)
         if (completing) recoveryMode = 'complete'
         const evidence = completing ? original.pluginPackage : kind === 'skill' ? original.skillRemoval : kind === 'mcp' ? original.mcpRecovery : original.pluginToggleRecovery
-        if (original.kind !== kind || original.state !== 'unknown' || !evidence || original.restoredBy || original.completedBy || original.restores || this.jobs.has(restores)) throw Error('invalid_input')
+        if (original.kind !== kind || original.state !== 'unknown' || !evidence || original.restoredBy || original.completedBy || original.restores || this.jobs.has(restores)) throw Object.assign(Error('invalid_input'), { extensionStage: 'prepare_restore' })
         const validateRestore = completing ? this.executor.validatePluginCompletion?.bind(this.executor) : kind === 'skill' ? this.executor.validateSkillRestore?.bind(this.executor) : kind === 'mcp' ? this.executor.validateMcpRestore?.bind(this.executor) : this.executor.validatePluginRestore?.bind(this.executor)
         const restore = completing ? !!this.executor.completePluginPackage : kind === 'skill' ? !!this.executor.restoreSkillRemoval
           : kind === 'mcp' ? !!this.executor.restoreMcpConfig : !!this.executor.restorePluginToggle
@@ -356,7 +356,11 @@ export class ProfileExtensionOperations {
    * @returns Durably queued or existing receipt.
    */
   commit(authority: () => string, planId: string, operationId: string, signal?: AbortSignal, scriptDigest?: string): ExtensionReceipt {
-    this.assertOpen(); uuid(planId); uuid(operationId)
+    this.assertOpen()
+    try { uuid(planId); uuid(operationId) } catch (error) {
+      if (error instanceof Error) Object.assign(error, { extensionStage: 'commit_ids' })
+      throw error
+    }
     const profileId = uuid(authority())
     const existing = this.store.read(operationId)
     if (existing) {
