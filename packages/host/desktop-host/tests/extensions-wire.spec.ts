@@ -19,6 +19,7 @@ import { UnixHostClient, UnixHostServer } from '../src/unix-transport.ts'
 import { acquireSingleHostLock } from '../src/single-instance.ts'
 import { FileExtensionReceipts, ProfileExtensionOperations } from '../src/extension-operations.ts'
 import { ProfileMcpExecutor } from '../src/profile-mcp-executor.ts'
+import type { HostDiagnosticRecord } from '../src/host-diagnostics.ts'
 
 it('installs MCP through the authenticated socket into the leased Profile and recovers the same receipt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hmcp-')); const uid = process.getuid!()
@@ -74,8 +75,10 @@ it('installs MCP through the authenticated socket into the leased Profile and re
   const operations = new ProfileExtensionOperations(new FileExtensionReceipts(join(root, 'receipts'), uid), executor, clock)
   const ownership = await acquireSingleHostLock({ root, uid, pid: process.pid, processNonce: identity.processNonce })
   const socketPath = join(root, 'host.sock')
+  const diagnostics: HostDiagnosticRecord[] = []
   const server = new UnixHostServer({ socketPath, ownership, expectedUid: uid, allowedDesktopExecutableDigests: new Set(['b'.repeat(64)]),
     attestPeer: async () => ({ uid, executableSignatureDigest: 'b'.repeat(64) }), identity, host, now: clock.now,
+    diagnostics: { record: (entry) => { diagnostics.push(entry) } },
     profilePersistenceGeneration: () => 1, extensions: { operations, mcpRemove: true, mcpUpdate: true, kinds: ['mcp'], inventory: id => executor.inventory(id) } })
   const options = { socketPath, expectedUid: uid, trustedInstallationId: identity.installationId,
     trustedInstallationPublicKey: publicKey, trustedExecutableSignatureDigest: identity.executableSignatureDigest,
@@ -91,6 +94,18 @@ it('installs MCP through the authenticated socket into the leased Profile and re
   const material = Buffer.alloc(32, 9).toString('base64url')
   const local = await client.bootstrapLocalProfile({ keyHandle: 'keychain:wire', unlockMaterial: material })
   const lease = await client.openLocalProfile({ profileSelector: local.profileSelector })
+  const wrongShape = JSON.stringify({ action: 'unknown', value: 'private-fixture' })
+  for (const payload of [wrongShape, '{private-fixture', '["private-fixture"]']) {
+    await expect(client.extensions({ ...lease, command: { action: 'prepare', kind: 'mcp', payload } }))
+      .rejects.toMatchObject({ code: 'unavailable' })
+  }
+  const prepareRecords = diagnostics.filter(record => record.method === 'profile.extensions.prepare')
+  expect(prepareRecords).toEqual([
+    { event: 'control-session', method: 'profile.extensions.prepare', kind: 'mcp',
+      action: 'unknown', reason: 'keys_2', stage: `bytes_${Buffer.byteLength(wrongShape)}` },
+    { event: 'control-session', method: 'profile.extensions.prepare', kind: 'mcp', reason: 'prepare_outline_unavailable' },
+    { event: 'control-session', method: 'profile.extensions.prepare', kind: 'mcp', reason: 'prepare_outline_unavailable' },
+  ])
   const prepared = await client.extensions({ ...lease, command: { action: 'prepare', kind: 'mcp', payload: JSON.stringify({ mcpServers: { demo: { url: endpoint.url } } }) } })
   if (prepared.state !== 'prepared') throw Error('missing plan')
   const operationId = randomUUID()
