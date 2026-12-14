@@ -274,25 +274,24 @@ export class ProfileExtensionOperations {
    * @returns A short-lived plan without payload secrets.
    */
   async prepare(authority: () => string, kind: ExtensionKind, payload: string): Promise<Omit<Plan, 'payload'>> {
+    // The diagnostic writer keeps only the reason string, so every refusal names its phase there.
+    const named = (error: unknown, name: string): unknown => {
+      if (!(error instanceof Error)) return error
+      const tagged = error as Error & { extensionStage?: string }
+      if (tagged.extensionStage !== undefined) return error
+      tagged.extensionStage = name
+      if (!error.message.includes('@')) return Object.assign(new Error(`${error.message}@${name}`), { extensionStage: name })
+      return error
+    }
     const stage = <T>(name: string, run: () => T): T => {
       try {
         return run()
-      } catch (error) {
-        if (error instanceof Error && (error as Error & { extensionStage?: string }).extensionStage === undefined) {
-          (error as Error & { extensionStage?: string }).extensionStage = name
-        }
-        throw error
-      }
+      } catch (error) { throw named(error, name) }
     }
     const stageAsync = async <T>(name: string, run: () => T | Promise<T>): Promise<T> => {
       try {
         return await run()
-      } catch (error) {
-        if (error instanceof Error && (error as Error & { extensionStage?: string }).extensionStage === undefined) {
-          (error as Error & { extensionStage?: string }).extensionStage = name
-        }
-        throw error
-      }
+      } catch (error) { throw named(error, name) }
     }
     this.assertOpen()
     const profileId = stage('prepare_profile', () => uuid(authority()))
@@ -343,10 +342,7 @@ export class ProfileExtensionOperations {
     const revision = await stageAsync('prepare_revision', async () => this.executor.revision(profileId))
     this.assertOpen()
     let recheck: string
-    try { recheck = authority() } catch (error) {
-      if (error instanceof Error) Object.assign(error, { extensionStage: 'prepare_authority' })
-      throw error
-    }
+    try { recheck = authority() } catch (error) { throw named(error, 'prepare_authority') }
     if (recheck !== profileId) throw new Error('unauthorized')
     if (this.plans.size >= 128) throw new Error('busy')
     const plan: Plan = { planId: randomUUID(), profileId, kind, payload, revision,
