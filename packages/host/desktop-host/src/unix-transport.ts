@@ -2009,10 +2009,7 @@ export class HostControlAuthority {
           try {
             profileId = authority()
           } catch (error) {
-            // Carry the phase in the message: the diagnostic writer keeps only the reason string.
-            if (error instanceof Error && !error.message.includes('@extensions_view_authority')) {
-              throw Object.assign(new Error(`${error.message}@extensions_view_authority`), { extensionStage: 'extensions_view_authority' })
-            }
+            if (error instanceof Error) Object.assign(error, { extensionStage: 'extensions_view_authority' })
             throw error
           }
           const command = frame.params.command
@@ -2075,14 +2072,18 @@ export class HostControlAuthority {
           } catch (error) {
             if (error instanceof HostAuthorityError) throw error
             const code = error instanceof Error ? error.message : ''
-            if (code === 'expired') throw new HostAuthorityError('stale')
+            const extensionStage = error instanceof Error
+              ? (error as Error & { extensionStage?: string }).extensionStage : undefined
+            const refusal = (authorityCode: HostAuthorityErrorCode) =>
+              Object.assign(new HostAuthorityError(authorityCode), { extensionStage })
+            if (code === 'expired') throw refusal('stale')
             if (code === 'busy' || code === 'idempotency_conflict' || code === 'unauthorized'
               || code === 'upgrade_required' || code === 'script_approval_required') {
-              throw new HostAuthorityError(code)
+              throw refusal(code)
             }
             // Keep definite refusals distinguishable from transport faults for callers that record them.
-            if (EXTENSION_REFUSALS.has(code)) throw new HostAuthorityError('extension_refused')
-            throw new HostAuthorityError('invalid_input')
+            if (EXTENSION_REFUSALS.has(code)) throw refusal('extension_refused')
+            throw refusal('invalid_input')
           }
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
         } else if (frame.method === 'profile.remote_ui_stream') {

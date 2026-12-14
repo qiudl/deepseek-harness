@@ -274,13 +274,11 @@ export class ProfileExtensionOperations {
    * @returns A short-lived plan without payload secrets.
    */
   async prepare(authority: () => string, kind: ExtensionKind, payload: string): Promise<Omit<Plan, 'payload'>> {
-    // The diagnostic writer keeps only the reason string, so every refusal names its phase there.
     const named = (error: unknown, name: string): unknown => {
-      if (!(error instanceof Error)) return error
-      const tagged = error as Error & { extensionStage?: string }
-      if (tagged.extensionStage !== undefined) return error
-      tagged.extensionStage = name
-      if (!error.message.includes('@')) return Object.assign(new Error(`${error.message}@${name}`), { extensionStage: name })
+      if (error instanceof Error) {
+        const tagged = error as Error & { extensionStage?: string }
+        tagged.extensionStage ??= name
+      }
       return error
     }
     const stage = <T>(name: string, run: () => T): T => {

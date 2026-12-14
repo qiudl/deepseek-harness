@@ -133,7 +133,7 @@ export class HostControlServerSession {
         const action = params?.command?.action
         this.options.diagnostics?.record({
           event: 'control-session',
-          reason: hostDiagnosticReason(error),
+          reason: hostDiagnosticReason(error, request.method === 'profile.extensions' ? stage : undefined),
           ...(typeof stage === 'string' ? { stage } : {}),
           ...(typeof action === 'string' && /^[a-z][a-z-]{0,31}$/u.test(action) ? { action } : {}),
           method: request.method,

@@ -204,6 +204,9 @@ describe('Host diagnostics log', () => {
 
   it('names the rejection by authority code, error name, or the unknown fallback', () => {
     expect(hostDiagnosticReason(new HostAuthorityError('profile_mismatch'))).toBe('profile_mismatch')
+    expect(hostDiagnosticReason(new HostAuthorityError('stale'), 'extensions_view_authority'))
+      .toBe('stale_extensions_view_authority')
+    expect(hostDiagnosticReason(new HostAuthorityError('stale'), 'unknown_phase')).toBe('stale')
     expect(hostDiagnosticReason(new TypeError('carrier text'))).toBe('TypeError')
     expect(hostDiagnosticReason('rejected')).toBe('unknown')
   })
