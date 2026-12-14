@@ -32,6 +32,12 @@ export function assertWindowsExtensionDirectory(channel: WindowsExtensionFiles, 
 const LOCAL_SYSTEM_SID = 'S-1-5-18'
 const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544'
 const TRUSTED_INSTALLER_SID = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+/**
+ * Inheritance placeholders that grant rights only to objects created inside the container. Program
+ * Files carries a CREATOR OWNER GENERIC_ALL ACE for every direct child, and the native evidence
+ * does not expose the inherit-only flag, so these SIDs must be tolerated with any mask.
+ */
+const INHERIT_ONLY_SIDS = new Set(['S-1-3-0', 'S-1-3-4'])
 /** FILE_WRITE_DATA | APPEND | WRITE_EA | WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | ALL. */
 const WINDOWS_WRITE_MASK = 0x2 | 0x4 | 0x10 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
 
@@ -72,8 +78,8 @@ function assertWindowsReadOnlySystemEvidence(
   for (const entry of evidence.access) {
     if (entry.type !== 'allow') throw Error('unavailable')
     if ((entry.mask & WINDOWS_WRITE_MASK) === 0) continue
-    if (!privileged.has(entry.sid)) throw Error('unavailable')
-    systemWriter = true
+    if (!privileged.has(entry.sid) && !INHERIT_ONLY_SIDS.has(entry.sid)) throw Error('unavailable')
+    if (privileged.has(entry.sid)) systemWriter = true
   }
   if (!systemWriter) throw Error('unavailable')
 }
