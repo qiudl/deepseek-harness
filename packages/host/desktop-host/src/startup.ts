@@ -86,7 +86,7 @@ import {
 } from './unix-transport.ts'
 import { ProfileWorkerSupervisor, collaborationWorkerReaders, type ProfileWorkerMaintenancePermit } from './worker-supervisor.ts'
 import { BotProfileUpgrades } from './slark-bot-profile-upgrades.ts'
-import { BotUpgradePolicies } from './slark-bot-upgrade-policy.ts'
+import { BotUpgradePolicies, resolveBundledBotUpgrade } from './slark-bot-upgrade-policy.ts'
 import { ProfileUpgradeJournal } from './profile-upgrade-journal.ts'
 import {
   startWindowsDesktopHostApplicationFromPrivateFiles,
@@ -798,12 +798,9 @@ export async function startDesktopHostApplication(
         return join(root, 'profiles', profileId)
       },
       ...(bundledCatalog === undefined ? {} : {
-        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true) => {
-          const requested = parseBundledPluginSpec(spec)
-          const policy = botPolicies?.target(spec)
-          if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
-          const plugin = bundledCatalog.get(requested.name, requested.version)
-          if (!plugin) throw Error('bundled_plugin_unavailable')
+        upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string,
+          originalDependency: string, repairLegacySource?: true) => {
+          const { plugin, policy } = resolveBundledBotUpgrade(bundledCatalog, botPolicies, packageName, spec)
           requiredProfile(registry, profileId)
           const profileRoot = join(root, 'profiles', profileId)
           const webRoot = join(profileRoot, 'profiles/web')

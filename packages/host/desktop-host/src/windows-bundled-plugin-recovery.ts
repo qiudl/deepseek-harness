@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import { parseDocument } from 'yaml'
-import { archiveInventory, type ArchiveFile } from './bundled-plugin-recovery.ts'
-import { parseBundledPluginSpec, type BundledPluginCatalog } from './bundled-plugins.ts'
+import { archiveParentDirectories, readLegacyBotLockVersion, readRollbackArchive,
+  type ArchiveFile } from './bundled-plugin-recovery.ts'
+import type { BundledPluginCatalog } from './bundled-plugins.ts'
 import { HostAuthorityError } from './types.ts'
 import {
   assertWindowsExtensionDirectory,
@@ -31,11 +31,7 @@ function assertWithinBounds(root: string, path: string): void {
 async function verifyWindowsInstalledFiles(
   channel: WindowsExtensionFiles, root: string, expected: Map<string, ArchiveFile>,
 ): Promise<void> {
-  const directories = new Set<string>()
-  for (const path of expected.keys()) {
-    const parts = path.split('/')
-    for (let length = 1; length < parts.length; length++) directories.add(parts.slice(0, length).join('/'))
-  }
+  const directories = archiveParentDirectories(expected)
   let entries = 0
   let bytes = 0
   const seen = new Set<string>()
@@ -87,15 +83,7 @@ export async function verifyWindowsProfileRollbackArchive(
     assertWindowsExtensionDirectory(channel, directory)
     const bytes = readWindowsExtensionPrivateBytes(channel, join(directory, `${match[1]}.tgz`), MAX_ARCHIVE_BYTES)
     if (!bytes || digest(bytes) !== match[1]) throw new HostAuthorityError('runtime_incompatible')
-    const { files, metadata } = await archiveInventory(bytes, true)
-    const manifest = metadata.get('package.json')
-    if (!manifest) throw new HostAuthorityError('runtime_incompatible')
-    const identity: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest))
-    if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new HostAuthorityError('runtime_incompatible')
-    const row = identity as Record<string, unknown>
-    if (row.name !== packageName || typeof row.version !== 'string') throw new HostAuthorityError('runtime_incompatible')
-    const spec = `bundled:${packageName}@${row.version}`
-    if (!parseBundledPluginSpec(spec)) throw new HostAuthorityError('runtime_incompatible')
+    const { files, spec } = await readRollbackArchive(bytes, packageName)
     if (verifyInstalled) await verifyWindowsInstalledFiles(channel, join(webRoot, 'node_modules', packageName), files)
     return { spec, digest: match[1] }
   } catch (error) {
@@ -121,24 +109,15 @@ export async function verifyWindowsLegacyBundledBotSource(
     if (!source) throw new HostAuthorityError('runtime_incompatible')
     const lockText = readWindowsExtensionStateFile(channel, join(webRoot, 'pnpm-lock.yaml'), 16_777_216, 'unsafe_plugin_state')
     if (lockText === null) throw new HostAuthorityError('runtime_incompatible')
-    const lock = parseDocument(lockText)
-    if (lock.errors.length || lock.warnings.length || !['9', '9.0'].includes(String(lock.get('lockfileVersion')))
-      || lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'specifier']) !== dependency) {
+    const version = readLegacyBotLockVersion(lockText, dependency)
+    if (version.slice(5).replaceAll('\\', '/') !== dependency.slice(5).replaceAll('\\', '/')) {
       throw new HostAuthorityError('runtime_incompatible')
     }
-    const version = lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'version'])
-    if (typeof version !== 'string' || !version.startsWith('file:')
-      || version.slice(5).replaceAll('\\', '/') !== dependency.slice(5).replaceAll('\\', '/')) {
-      throw new HostAuthorityError('runtime_incompatible')
-    }
-    const { files, metadata } = await archiveInventory(source.bytes, true)
-    const manifest = metadata.get('package.json')
-    if (!manifest) throw new HostAuthorityError('runtime_incompatible')
-    const identity = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest)) as Record<string, unknown>
     const { plugin } = source
-    if (identity?.name !== plugin.name || identity.version !== plugin.version) throw new HostAuthorityError('runtime_incompatible')
+    const { files, spec } = await readRollbackArchive(source.bytes, plugin.name)
+    if (spec !== `bundled:${plugin.name}@${plugin.version}`) throw new HostAuthorityError('runtime_incompatible')
     await verifyWindowsInstalledFiles(channel, join(webRoot, 'node_modules', 'ds-bot'), files)
-    return { spec: `bundled:${plugin.name}@${plugin.version}`, digest: plugin.sha256 }
+    return { spec, digest: plugin.sha256 }
   } catch (error) {
     if (error instanceof HostAuthorityError) throw error
     throw new HostAuthorityError('runtime_incompatible')
