@@ -153,7 +153,9 @@ export async function verifyProfileRollbackArchive(webRoot: string, dependency: 
   }
 }
 
-async function verifyInstalledFiles(root: string, uid: number, expected: Map<string, ArchiveFile>, verifyExecutable = false): Promise<void> {
+async function verifyInstalledFiles(
+  root: string, uid: number, expected: Map<string, ArchiveFile>, verifyExecutable = false,
+): Promise<void> {
   const directories = new Set<string>()
   for (const path of expected.keys()) {
     const parts = path.split('/')
@@ -206,7 +208,8 @@ Promise<{ spec: string; digest: string; plugin: BundledPlugin }> {
     if (typeof version !== 'string' || !version.startsWith('file:')
       || resolve(webRoot, version.slice(5)) !== resolve(webRoot, dependency.slice(5))) throw new HostAuthorityError('runtime_incompatible')
     const { files, metadata } = await archiveInventory(source.bytes, true)
-    const manifest = metadata.get('package.json')!
+    const manifest = metadata.get('package.json')
+    if (!manifest) throw new HostAuthorityError('runtime_incompatible')
     const identity = JSON.parse(decoder.decode(manifest)) as Record<string, unknown>
     const { plugin } = source
     if (identity?.name !== plugin.name || identity.version !== plugin.version) throw new HostAuthorityError('runtime_incompatible')

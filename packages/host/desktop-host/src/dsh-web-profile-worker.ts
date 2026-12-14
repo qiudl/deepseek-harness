@@ -76,6 +76,7 @@ const RESERVED_ENV = new Set([
   'DSH_PROFILE_REMOTE_UI_TOKEN',
   'DSH_PROFILE_PRIVATE_TWIN_TOKEN',
   'DSH_PROFILE_PNPM_ENTRYPOINT',
+  'DSH_SQLITE_REPORT_ONLY',
   'DSH_SLARK_EMBEDDED',
 ])
 
@@ -244,6 +245,7 @@ export class DshWebProfileWorkerFactory {
         ...(privateTwinToken === undefined ? {} : { DSH_PROFILE_PRIVATE_TWIN_TOKEN: privateTwinToken }),
         ...(this.options.pnpmEntrypointPath === undefined
           ? {} : { DSH_PROFILE_PNPM_ENTRYPOINT: this.options.pnpmEntrypointPath }),
+        DSH_SQLITE_REPORT_ONLY: '1',
         DSH_SLARK_EMBEDDED: '1',
       },
       stdio: ['ignore', 'pipe', 'ignore'],

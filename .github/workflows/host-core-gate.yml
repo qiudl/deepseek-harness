@@ -3,6 +3,9 @@ on:
   pull_request:
   push:
     branches: [master]
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+
 jobs:
   host-core-slark-sniff:
     runs-on: ubuntu-latest

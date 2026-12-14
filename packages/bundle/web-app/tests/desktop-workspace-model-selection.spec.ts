@@ -1,3 +1,4 @@
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { Peer } from '@deepseek-ai/dsh-client-connection'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { randomUUID } from 'node:crypto'
@@ -11,7 +12,7 @@ import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import TypertGateway from '@deepseek-ai/dsh-api-gateway'
@@ -140,6 +141,7 @@ it('loads the Web plugin from cordis.yml and reads an actual Session without act
   }
   const disposeNativeRoom = ctx.provide('dsBotSlarkNativeRoom' as never, nativeRoom as never)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(TypertGateway)
@@ -162,7 +164,7 @@ it('loads the Web plugin from cordis.yml and reads an actual Session without act
   ctx.workspaceRegistry.get = id => id === target.workspace_id ? workspace : undefined
   const controller = await createSessionTestController(ctx, { defaultModelSelection: () => ({ provider: 'default', model: 'default' }), cwd })
   const resume = vi.spyOn(controller, 'resolveAgent')
-  const session = ctx.sessions.create(target.session_id, { meta: { cwd } })
+  const session = await createLiveSession(ctx, { id: target.session_id, meta: { cwd } })
   session.append('model/selection', { provider: 'actual', model: 'next', reasoningEffort: ReasoningEffortId('high') })
   const seq = session.seq
   await writeFile(join(directory, 'cordis.yml'), JSON.stringify([{ id: 'web-app', name: '@deepseek-ai/dsh-web-app',

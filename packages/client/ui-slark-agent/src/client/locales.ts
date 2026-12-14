@@ -1,4 +1,4 @@
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** Locale namespace for Slark Agent mentions. */
 export const NS = 'slarkAgent'
@@ -1979,7 +1979,7 @@ export const ru = {
   'task.moreWorkspaceMessages': 'Посмотреть больше записей совместной работы',
 } satisfies Record<keyof typeof zh, string>
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Slark Agent mention copy. */
     slarkAgent: keyof typeof zh

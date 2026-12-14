@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { IconMicrophoneOutlineRegular, MenuSurface } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { IconMicrophoneOutlineRegular, MenuSurface } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './NativeDuetButton.module.css'
 
 type Props = PropsRuntime<'conversation.input.right'> & PropsLocale<'slarkAgent'> & {

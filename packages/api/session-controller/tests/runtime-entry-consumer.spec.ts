@@ -36,7 +36,7 @@ async function harness() {
   const facility = new DomainFacility(ctx, { backend: 'json' }), signal = new AbortController().signal
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(JsonlPersistence, { root: join(directory, 'sessions'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('ordinary model pipeline')]))
   const agent = await ctx.agentLoop.create(SessionId('session'), { provider: 'mock', model: 'mock' })
   const sources = await openCollaborationSourceJournal(facility), roots = await openCollaborationRootJournal(facility)
