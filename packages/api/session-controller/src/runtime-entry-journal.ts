@@ -14,12 +14,11 @@ import { RUNTIME_ENTRY_CONTRACT, parseRuntimeEntryBinding, parseRuntimeEntryRece
   type RuntimeEntryBinding, type RuntimeEntryReceipt, type RuntimeEntryManifest } from '@deepseek-ai/dsh-host-control-protocol'
 import { createRuntimeEntryManifest, type RuntimeEntryManifestInputs } from './runtime-entry-manifest.ts'
 
-// Native entry is optional: importing the ordinary Web composition must not load SQLite.
-const requireSqlite = createRequire(import.meta.url)
 let sqliteConstructor: typeof DatabaseSync | undefined
 function openDatabase(...args: ConstructorParameters<typeof DatabaseSync>): DatabaseSync {
+  // Keep SQLite lazy and use a filesystem anchor for Hosts imported from a data URL.
   if (sqliteConstructor === undefined) {
-    const sqlite = requireSqlite('node:sqlite') as typeof import('node:sqlite')
+    const sqlite = createRequire(process.execPath)('node:sqlite') as typeof import('node:sqlite')
     sqliteConstructor = sqlite.DatabaseSync
   }
   return new sqliteConstructor(...args)
