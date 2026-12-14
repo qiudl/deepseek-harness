@@ -132,3 +132,20 @@ export class BotUpgradePolicies {
       && target.sources.some(row => row.version === source.version && row.sha256 === sourceDigest)
   }
 }
+
+/** Resolve a requested bundled Bot and its declared upgrade policy.
+ * @param catalog Active embedding catalog.
+ * @param policies Optional embedding upgrade declarations.
+ * @param packageName Requested Profile package name.
+ * @param spec Requested bundled target.
+ * @returns Catalog archive and policy for the declared target.
+ */
+export function resolveBundledBotUpgrade(catalog: BundledPluginCatalog, policies: BotUpgradePolicies | undefined,
+  packageName: string, spec: string): { plugin: BundledPlugin; policy: BotUpgradePolicy } {
+  const requested = parseBundledPluginSpec(spec)
+  const policy = policies?.target(spec)
+  if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
+  const plugin = catalog.get(requested.name, requested.version)
+  if (!plugin) throw Error('bundled_plugin_unavailable')
+  return { plugin, policy }
+}

@@ -45,6 +45,19 @@ export async function checkedBytes(path: string, uid: number, maximum: number, e
 
 export type ArchiveFile = { size: number; digest: string; executable: boolean }
 
+/** Return the only parent directories needed to store the archive inventory's files.
+ * @param files Inventory keyed by package-relative archive paths.
+ * @returns Allowed package-relative directory paths.
+ */
+export function archiveParentDirectories(files: ReadonlyMap<string, ArchiveFile>): Set<string> {
+  const directories = new Set<string>()
+  for (const path of files.keys()) {
+    const parts = path.split('/')
+    for (let length = 1; length < parts.length; length++) directories.add(parts.slice(0, length).join('/'))
+  }
+  return directories
+}
+
 export async function archiveInventory(bytes: Buffer, captureMetadata = false):
 Promise<{ files: Map<string, ArchiveFile>; metadata: Map<string, Buffer> }> {
   const files = new Map<string, ArchiveFile>()
@@ -89,6 +102,40 @@ Promise<{ files: Map<string, ArchiveFile>; metadata: Map<string, Buffer> }> {
   })
   if (!files.has('package.json')) throw new HostAuthorityError('runtime_incompatible')
   return { files, metadata }
+}
+
+/** Read the identity from an already authenticated rollback archive.
+ * @param bytes Verified archive bytes.
+ * @param packageName Expected package name.
+ * @returns File inventory and exact bundled package specification.
+ */
+export async function readRollbackArchive(bytes: Buffer, packageName: string): Promise<{ files: Map<string, ArchiveFile>; spec: string }> {
+  const { files, metadata } = await archiveInventory(bytes, true)
+  const manifest = metadata.get('package.json')
+  if (!manifest) throw new HostAuthorityError('runtime_incompatible')
+  const identity: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest))
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new HostAuthorityError('runtime_incompatible')
+  const row = identity as Record<string, unknown>
+  if (row.name !== packageName || typeof row.version !== 'string') throw new HostAuthorityError('runtime_incompatible')
+  const spec = `bundled:${packageName}@${row.version}`
+  if (!parseBundledPluginSpec(spec)) throw new HostAuthorityError('runtime_incompatible')
+  return { files, spec }
+}
+
+/** Read the locked Bot archive path after checking the recorded dependency and lockfile format.
+ * @param lockText Verified Profile lockfile text.
+ * @param dependency Exact dependency from the Profile manifest.
+ * @returns File specification from the matching lockfile importer.
+ */
+export function readLegacyBotLockVersion(lockText: string, dependency: string): string {
+  const lock = parseDocument(lockText)
+  if (lock.errors.length || lock.warnings.length || !['9', '9.0'].includes(String(lock.get('lockfileVersion')))
+    || lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'specifier']) !== dependency) {
+    throw new HostAuthorityError('runtime_incompatible')
+  }
+  const version = lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'version'])
+  if (typeof version !== 'string' || !version.startsWith('file:')) throw new HostAuthorityError('runtime_incompatible')
+  return version
 }
 
 /** Read the exact catalog archive's patch without extracting or executing the package.
@@ -136,15 +183,7 @@ export async function verifyProfileRollbackArchive(webRoot: string, dependency: 
       || await realpath(directory) !== directory) throw new HostAuthorityError('runtime_incompatible')
     const bytes = await checkedBytes(join(directory, `${match[1]}.tgz`), uid, MAX_ARCHIVE_BYTES)
     if (digest(bytes) !== match[1]) throw new HostAuthorityError('runtime_incompatible')
-    const { files, metadata } = await archiveInventory(bytes, true)
-    // archiveInventory requires package.json and capture mode records every such file.
-    const manifest = metadata.get('package.json') as Buffer
-    const identity: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest))
-    if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new HostAuthorityError('runtime_incompatible')
-    const row = identity as Record<string, unknown>
-    if (row.name !== packageName || typeof row.version !== 'string') throw new HostAuthorityError('runtime_incompatible')
-    const spec = `bundled:${packageName}@${row.version}`
-    if (!parseBundledPluginSpec(spec)) throw new HostAuthorityError('runtime_incompatible')
+    const { files, spec } = await readRollbackArchive(bytes, packageName)
     if (verifyInstalled) await verifyInstalledFiles(installedRoot ?? join(webRoot, 'node_modules', packageName), uid, files)
     return { spec, digest: match[1] }
   } catch (error) {
@@ -153,12 +192,9 @@ export async function verifyProfileRollbackArchive(webRoot: string, dependency: 
   }
 }
 
-async function verifyInstalledFiles(root: string, uid: number, expected: Map<string, ArchiveFile>, verifyExecutable = false): Promise<void> {
-  const directories = new Set<string>()
-  for (const path of expected.keys()) {
-    const parts = path.split('/')
-    for (let length = 1; length < parts.length; length++) directories.add(parts.slice(0, length).join('/'))
-  }
+async function verifyInstalledFiles(root: string, uid: number, expected: Map<string, ArchiveFile>,
+  verifyExecutable = false): Promise<void> {
+  const directories = archiveParentDirectories(expected)
   let entries = 0; let bytes = 0
   const seen = new Set<string>()
   const visit = async (directory: string): Promise<void> => {
@@ -197,21 +233,14 @@ Promise<{ spec: string; digest: string; plugin: BundledPlugin }> {
     const source = catalog.legacyBotArchive(dependency, webRoot)
     if (!source) throw new HostAuthorityError('runtime_incompatible')
     const decoder = new TextDecoder('utf-8', { fatal: true })
-    const lock = parseDocument(decoder.decode(await checkedBytes(join(webRoot, 'pnpm-lock.yaml'), uid, 16_777_216)))
-    if (lock.errors.length || lock.warnings.length || !['9', '9.0'].includes(String(lock.get('lockfileVersion')))
-      || lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'specifier']) !== dependency) {
-      throw new HostAuthorityError('runtime_incompatible')
-    }
-    const version = lock.getIn(['importers', '.', 'dependencies', 'ds-bot', 'version'])
-    if (typeof version !== 'string' || !version.startsWith('file:')
-      || resolve(webRoot, version.slice(5)) !== resolve(webRoot, dependency.slice(5))) throw new HostAuthorityError('runtime_incompatible')
-    const { files, metadata } = await archiveInventory(source.bytes, true)
-    const manifest = metadata.get('package.json')!
-    const identity = JSON.parse(decoder.decode(manifest)) as Record<string, unknown>
+    const lockText = decoder.decode(await checkedBytes(join(webRoot, 'pnpm-lock.yaml'), uid, 16_777_216))
+    const version = readLegacyBotLockVersion(lockText, dependency)
+    if (resolve(webRoot, version.slice(5)) !== resolve(webRoot, dependency.slice(5))) throw new HostAuthorityError('runtime_incompatible')
     const { plugin } = source
-    if (identity?.name !== plugin.name || identity.version !== plugin.version) throw new HostAuthorityError('runtime_incompatible')
+    const { files, spec } = await readRollbackArchive(source.bytes, plugin.name)
+    if (spec !== `bundled:${plugin.name}@${plugin.version}`) throw new HostAuthorityError('runtime_incompatible')
     await verifyInstalledFiles(join(webRoot, 'node_modules/ds-bot'), uid, files, true)
-    return { spec: `bundled:${plugin.name}@${plugin.version}`, digest: plugin.sha256, plugin }
+    return { spec, digest: plugin.sha256, plugin }
   } catch (error) {
     if (error instanceof HostAuthorityError) throw error
     throw new HostAuthorityError('runtime_incompatible')

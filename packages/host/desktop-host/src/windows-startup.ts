@@ -27,7 +27,7 @@ import { runProfilePluginCommand } from './plugin-command.ts'
 import { inspectPluginScripts } from './plugin-script-preflight.ts'
 import { planPluginToggle } from './plugin-toggle-plan.ts'
 import { composedEntryIds, pluginBundleEntries } from './plugin-bundle-entries.ts'
-import { BundledPluginCatalog, bundledDependencySpec, parseBundledPluginSpec } from './bundled-plugins.ts'
+import { BundledPluginCatalog, bundledDependencySpec } from './bundled-plugins.ts'
 import { prepareBundledPluginUpgrade } from './plugin-upgrade-plan.ts'
 import { waitForPluginRuntime } from './plugin-runtime-ack.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
@@ -69,7 +69,7 @@ import {
 } from './windows-pinned-vault-native.ts'
 import { loadWindowsWorkerIoCancellation } from './windows-worker-io-cancellation.ts'
 import { ProfileWorkerSupervisor, collaborationWorkerReaders } from './worker-supervisor.ts'
-import { BotUpgradePolicies } from './slark-bot-upgrade-policy.ts'
+import { BotUpgradePolicies, resolveBundledBotUpgrade } from './slark-bot-upgrade-policy.ts'
 import { assertWindowsPluginTreeCapturable, verifyWindowsLegacyBundledBotSource, verifyWindowsProfileRollbackArchive } from './windows-bundled-plugin-recovery.ts'
 
 export {
@@ -636,11 +636,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
           ...(bundledCatalog === undefined ? {} : {
             upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string,
               originalDependency: string, repairLegacySource?: true) => {
-              const requested = parseBundledPluginSpec(spec)
-              const policy = botPolicies?.target(spec)
-              if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
-              const plugin = bundledCatalog.get(requested.name, requested.version)
-              if (!plugin) throw Error('bundled_plugin_unavailable')
+              const { plugin, policy } = resolveBundledBotUpgrade(bundledCatalog, botPolicies, packageName, spec)
               const profile = requiredProfile(profileId)
               const root = profileRoot(profileId)
               const web = webRoot(root)
