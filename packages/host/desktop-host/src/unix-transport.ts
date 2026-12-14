@@ -3511,7 +3511,10 @@ export class UnixHostServer {
     const server = this.server
     this.server = undefined
     for (const socket of this.connections) socket.destroy()
-    await this.options.extensions?.operations.dispose()
+    // Closing one transport must not retire the process-scoped extension owner: the Host keeps
+    // serving new connections, and a disposed owner answers every install/update/toggle with
+    // `unavailable` while inventory keeps working (REQ-20261212-0007 / REQ-20261213-0005).
+    await this.options.extensions?.operations.quiesce()
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {
