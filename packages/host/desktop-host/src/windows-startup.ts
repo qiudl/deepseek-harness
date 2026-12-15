@@ -12,8 +12,9 @@ import { rootWorkerOperations } from './root-worker-operations.ts'
 import { TwinBindingReceipts } from './twin-binding-receipts.ts'
 import { createWindowsTwinBindingReceiptFile } from './twin-binding-receipt-files.ts'
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
-import { win32 } from 'node:path'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 } from 'node:path'
 import { parseDocument } from 'yaml'
 import { loadProfileDirectory, loadOverlayPatches, type ProfileLayer } from '@deepseek-ai/dsh-app-boot'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
@@ -654,7 +655,14 @@ async function startWindowsDesktopHostApplicationWithTrust(
               if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
               await assertWindowsPluginTreeCapturable(windowsFiles, win32.join(web, 'node_modules', packageName))
               const { loaded, overlays } = loadComposition(root)
-              if (loaded.skippedBundles.length) throw Error('plugin_bundle_missing')
+              if (loaded.skippedBundles.length) {
+                // REQ-20261214-0016: 运行时日志会被 private twin 刷满，落盘跳过原因。
+                appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+                  `${new Date().toISOString()} pid=${process.pid} skipped_bundles=${
+                    loaded.skippedBundles.map(skipped => `${skipped.packageName}:${skipped.reason}`).join('||')
+                  }\n`)
+                throw Error('plugin_bundle_missing')
+              }
               const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overlays, 'ds-bot-settings-seat-v1')
               const document = parseDocument(plan.patch)
               if (document.errors.length || document.warnings.length) throw Error('invalid_patch')
