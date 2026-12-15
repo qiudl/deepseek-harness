@@ -31,8 +31,8 @@ import { parseHostCollaborationReferenceGrant, parseHostCollaborationReferenceCo
 import type { HostCollaborationReferenceContentTarget, HostCollaborationReferenceContentChunk } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostCollaborationReferenceTarget, HostControlSha256 } from '@deepseek-ai/dsh-host-control-protocol'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { appendFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { parseHostRemoteSessionJson, parseHostWorkspaceModelSelection, parseHostCollaborationSourceDescriptor, parseHostCollaborationSourceSnapshot } from '@deepseek-ai/dsh-host-control-protocol'
@@ -248,7 +248,12 @@ export class DshWebProfileWorkerFactory {
         DSH_SQLITE_REPORT_ONLY: '1',
         DSH_SLARK_EMBEDDED: '1',
       },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    // REQ-20261214-0016: stderr 原先被忽略，ds-bot 等插件在 worker 里的挂载报错被丢弃。
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      try { appendFileSync(join(root, 'web-worker-stderr.log'), chunk) } catch { /* best-effort */ }
     })
     const activated = await this.waitForOrigin(child)
     this.generation += 1
