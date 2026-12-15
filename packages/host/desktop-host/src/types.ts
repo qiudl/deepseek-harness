@@ -1,3 +1,6 @@
+import { appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { HostRootPlanningAttemptDescriptor, HostControlRequestId } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostRootJournalCommand, HostRootJournalMetadata } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostRootSubmissionTarget, HostRootSubmissionDescriptor } from '@deepseek-ai/dsh-host-control-protocol'
@@ -90,6 +93,12 @@ export type HostAuthorityErrorCode =
 /** REQ-20261214-0016: bounded construction-site diagnostics for one unlocated rejection code. */
 let runtimeIncompatibleSites = 0
 
+/** REQ-20261214-0016: the runtime log truncates after a fixed line count per spawn. */
+function recordRuntimeIncompatibleSite(frames: string): void {
+  appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+    `${new Date().toISOString()} pid=${process.pid} ${frames}\n`)
+}
+
 /** Typed failure that Desktop maps onto the Host control protocol vocabulary. */
 export class HostAuthorityError extends Error {
   /**
@@ -104,11 +113,14 @@ export class HostAuthorityError extends Error {
   ) {
     super(`DSH Host authority rejected operation: ${code}`)
     this.name = 'HostAuthorityError'
+    /* v8 ignore start -- REQ-20261214-0016 construction-site diagnostics never change behaviour. */
     if (code === 'runtime_incompatible' && runtimeIncompatibleSites < 40) {
       runtimeIncompatibleSites++
       const frames = (new Error().stack ?? '').split('\n').slice(1, 5).map(line => line.trim()).join(' | ')
       console.warn(`[dsh-host] runtime_incompatible site: ${frames}`)
+      try { recordRuntimeIncompatibleSite(frames) } catch { /* diagnostics never replace the rejection */ }
     }
+    /* v8 ignore stop */
   }
 }
 
