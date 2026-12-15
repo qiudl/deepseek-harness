@@ -90,13 +90,16 @@ export type HostAuthorityErrorCode =
   | 'legacy_verifier_unsupported'
   | 'schema_unsupported'
 
-/** REQ-20261214-0016: bounded construction-site diagnostics for one unlocated rejection code. */
-let runtimeIncompatibleSites = 0
+/** REQ-20261214-0016: bounded construction-site diagnostics for unlocated rejection codes. */
+const authorityErrorSites = new Set<string>()
 
 /** REQ-20261214-0016: the runtime log truncates after a fixed line count per spawn. */
-function recordRuntimeIncompatibleSite(frames: string): void {
+function recordAuthorityErrorSite(code: string, frames: string): void {
+  const key = `${code}|${frames.split(' | ').slice(0, 3).join(' | ')}`
+  if (authorityErrorSites.has(key) || authorityErrorSites.size >= 200) return
+  authorityErrorSites.add(key)
   appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
-    `${new Date().toISOString()} pid=${process.pid} ${frames}\n`)
+    `${new Date().toISOString()} pid=${process.pid} code=${code} ${frames}\n`)
 }
 
 /** Typed failure that Desktop maps onto the Host control protocol vocabulary. */
@@ -114,11 +117,9 @@ export class HostAuthorityError extends Error {
     super(`DSH Host authority rejected operation: ${code}`)
     this.name = 'HostAuthorityError'
     /* v8 ignore start -- REQ-20261214-0016 construction-site diagnostics never change behaviour. */
-    if (code === 'runtime_incompatible' && runtimeIncompatibleSites < 40) {
-      runtimeIncompatibleSites++
+    if (authorityErrorSites.size < 200) {
       const frames = (new Error().stack ?? '').split('\n').slice(1, 5).map(line => line.trim()).join(' | ')
-      console.warn(`[dsh-host] runtime_incompatible site: ${frames}`)
-      try { recordRuntimeIncompatibleSite(frames) } catch { /* diagnostics never replace the rejection */ }
+      try { recordAuthorityErrorSite(code, frames) } catch { /* diagnostics never replace the rejection */ }
     }
     /* v8 ignore stop */
   }
