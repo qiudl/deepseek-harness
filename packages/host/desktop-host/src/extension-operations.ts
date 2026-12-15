@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validPluginPackageRecovery, type PluginPackageRecovery } from './plugin-package-recovery.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
@@ -531,6 +532,11 @@ export class ProfileExtensionOperations {
       if (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)) state = 'unknown'
     } catch (error) {
       this.diagnostics?.record({ event: 'control-session', method: 'profile.extensions', reason: extensionFailureReason(error) })
+      // REQ-20261214-0016: 把原始 executor 错误落盘，避免只剩哈希摘要无法定位。
+      try {
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} executor_error=${error instanceof Error ? error.message : String(error)}\n`)
+      } catch { /* diagnostics never replace the failure */ }
       state = 'unknown'
     }
     finish(state, state === 'unknown' ? 'executor_failed' : undefined)
