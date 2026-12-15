@@ -5,6 +5,9 @@ on:
       upstream_sha:
         description: 'fixed upstream SHA (default: latest upstream master)'
         required: false
+env:
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
+
 jobs:
   drill-probe:
     runs-on: ubuntu-latest
