@@ -6,7 +6,12 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { runProfilePluginCommand } from '../src/plugin-command.ts'
 import { ProfilePluginExecutor } from '../src/profile-plugin-executor.ts'
 import { assertWindowsPluginTreeCapturable, captureWindowsPluginTree } from '../src/windows-bundled-plugin-recovery.ts'
-import { assertWindowsExtensionDirectory, readWindowsExtensionStateFile, readWindowsExtensionBackupFile } from '../src/windows-extension-files.ts'
+import {
+  assertWindowsExtensionDirectory,
+  readWindowsExtensionBackupFile,
+  readWindowsExtensionPrivateBytes,
+  readWindowsExtensionStateFile,
+} from '../src/windows-extension-files.ts'
 import { assertWindowsWorkerMutableFileEvidence } from '../src/windows-isolated-profile.ts'
 import type { ExtensionReceipt, PluginToggleRecovery } from '../src/extension-operations.ts'
 import type { PluginTogglePlan } from '../src/plugin-toggle-plan.ts'
@@ -275,6 +280,22 @@ it('refuses worker files with denied, incomplete, or duplicated ACL principals',
   }
   // Duplicate expected principals cannot satisfy the complete three-principal set.
   expect(() => { assertWindowsWorkerMutableFileEvidence(mutableEvidence(), 'S-1-5-18') }).toThrow()
+})
+
+it('checks the length of plugin bytes returned by the Windows native reader', () => {
+  const { profile, windows } = commandFixture()
+  const path = join(profile, 'plugin.js')
+  const contents = Buffer.from('plugin')
+  writeFileSync(path, contents)
+  windows.bindings.readPrivateFile.mockImplementation(file => ({
+    contents: readFileSync(file),
+    evidence: mutableEvidence(),
+  }))
+
+  expect(readWindowsExtensionPrivateBytes(windows, path, contents.length)).toEqual(contents)
+  expect(() => readWindowsExtensionPrivateBytes(windows, path, contents.length - 1))
+    .toThrow('unsafe_plugin_archive')
+  expect(windows.bindings.readPrivateFile).toHaveBeenLastCalledWith(path, contents.length - 1)
 })
 
 it('captures a stable, content-bound inventory of the Windows plugin tree', async () => {
