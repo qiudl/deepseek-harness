@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import * as fs from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import * as timers from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { watchConfig } from '../src/watch-config.ts'
 import Hmr from '../src/index.ts'
@@ -19,11 +20,15 @@ const configWatch = vi.hoisted(() => ({
 }))
 vi.mock('node:fs', async (importOriginal) => {
   const native = await importOriginal<typeof import('node:fs')>()
-  return { ...native, realpathSync: vi.fn(native.realpathSync) }
+  return { ...native, realpathSync: vi.fn(native.realpathSync), statSync: vi.fn(native.statSync) }
 })
 vi.mock('node:fs/promises', async (importOriginal) => {
   const native = await importOriginal<typeof import('node:fs/promises')>()
   return { ...native, stat: vi.fn(native.stat), realpath: vi.fn(native.realpath) }
+})
+vi.mock('node:timers/promises', async (importOriginal) => {
+  const native = await importOriginal<typeof import('node:timers/promises')>()
+  return { ...native, setTimeout: vi.fn(native.setTimeout) }
 })
 vi.mock('chokidar', async (importOriginal) => {
   const native = await importOriginal<typeof import('chokidar')>()
@@ -170,6 +175,174 @@ describe('HMR exact config paths', () => {
     }
   })
 
+  it('reconciles exact macOS config changes and preserves native refresh ordering', async ({ task }) => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-missed-'))
+    hmrRoots.push(root)
+    const target = join(root, 'target')
+    const alias = join(root, 'alias')
+    mkdirSync(target)
+    symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const folder = join(alias, 'later', 'nested')
+    const filename = join(folder, 'plugins.yml')
+    const observed: string[] = []
+    const ctx = new Context()
+    const previousFactory = configWatch.create
+    let watcher!: FSWatcher
+    configWatch.create = (_paths, options) => {
+      watcher = new FSWatcher(options)
+      vi.spyOn(watcher, 'add').mockReturnValue(watcher)
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    try {
+      const close = await watchConfig(ctx, filename, { awaitWriteFinish: { stabilityThreshold: 80, pollInterval: 20 } }, () => {
+        try { observed.push(readFileSync(filename, 'utf8')) }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          observed.push('missing')
+        }
+      })
+      mkdirSync(folder, { recursive: true })
+      const publication = join(folder, 'publication.tmp')
+      const time = new Date(1700000000000)
+      const publish = (content: string) => {
+        writeFileSync(publication, content)
+        utimesSync(publication, time, time)
+        renameSync(publication, filename)
+      }
+      writeFileSync(join(folder, 'sibling.yml'), 'ignored')
+      publish('one')
+      await eventually(() => observed.length === 1, 'config creation was missed', task.timeout)
+      watcher.emit('add', filename)
+      expect(observed).toEqual(['one'])
+      publish('two')
+      watcher.emit('change', filename)
+      expect(observed).toEqual(['one', 'two'])
+      // Another publication during this turn has no native notification. The
+      // prior callback must have credited only the version it observed.
+      publish('six')
+      await eventually(() => observed.length === 3, 'the same-mtime atomic replacement was missed', task.timeout)
+      unlinkSync(filename)
+      await eventually(() => observed.length === 4, 'config removal was missed', task.timeout)
+      expect(observed).toEqual(['one', 'two', 'six', 'missing'])
+      await close()
+      publish('new')
+      await new Promise<void>(resolve => setTimeout(resolve, 160))
+      expect(observed).toEqual(['one', 'two', 'six', 'missing'])
+    } finally {
+      configWatch.create = previousFactory
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps native and fallback refresh active after a macOS reconciliation error', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-reconcile-error-'))
+    hmrRoots.push(root)
+    const filename = join(root, 'plugins.yml')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const refresh = vi.fn()
+    const failure = Object.assign(new Error('config cannot be read'), { code: 'EACCES' })
+    const read = vi.mocked(fsPromises.stat).mockClear()
+    const readSync = vi.mocked(fs.statSync).mockClear()
+    const logger = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const previousFactory = configWatch.create
+    onTestFinished(() => {
+      configWatch.create = previousFactory
+      read.mockRestore()
+      readSync.mockRestore()
+      logger.mockRestore()
+    })
+    const watcher = new FSWatcher({ awaitWriteFinish: false })
+    let lookupsBeforeReady = 0
+    configWatch.create = () => {
+      lookupsBeforeReady = read.mock.calls.length
+      read.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    const close = await watchConfig(ctx, filename, { awaitWriteFinish: false }, refresh)
+    try {
+      await vi.waitFor(() => { expect(read.mock.calls.length).toBeGreaterThanOrEqual(lookupsBeforeReady + 3) })
+      expect(logger).toHaveBeenCalledExactlyOnceWith(failure)
+      expect(refresh).not.toHaveBeenCalled()
+      readSync.mockImplementationOnce(() => { throw failure })
+      watcher.emit('change', filename)
+      expect(logger).toHaveBeenCalledTimes(2)
+      expect(refresh).toHaveBeenCalledOnce()
+      writeFileSync(filename, 'published after the lookup recovered')
+      await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(2) })
+      unlinkSync(filename)
+      await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(3) })
+    } finally { await close() }
+  })
+
+  it('reports an unexpected macOS scheduler failure and keeps native events active', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-reconcile-delay-'))
+    hmrRoots.push(root)
+    const filename = join(root, 'plugins.yml')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const refresh = vi.fn()
+    const failure = new Error('config reconciliation scheduler failed')
+    const delay = vi.mocked(timers.setTimeout)
+    const logger = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const previousFactory = configWatch.create
+    onTestFinished(() => {
+      configWatch.create = previousFactory
+      delay.mockRestore()
+      logger.mockRestore()
+    })
+    const watcher = new FSWatcher()
+    configWatch.create = () => {
+      delay.mockRejectedValueOnce(failure)
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    const close = await watchConfig(ctx, filename, {}, refresh)
+    try {
+      await vi.waitFor(() => { expect(logger).toHaveBeenCalledExactlyOnceWith(failure) })
+      expect(refresh).not.toHaveBeenCalled()
+      watcher.emit('change', filename)
+      expect(refresh).toHaveBeenCalledOnce()
+    } finally { await close() }
+  })
+
+  it('refreshes native watches without macOS reconciliation on Linux', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-native-only-'))
+    hmrRoots.push(root)
+    const filename = join(root, 'plugins.yml')
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    onTestFinished(() => { Object.defineProperty(process, 'platform', { value: platform }) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const refresh = vi.fn()
+    const watcher = new FSWatcher()
+    const previousFactory = configWatch.create
+    onTestFinished(() => { configWatch.create = previousFactory })
+    configWatch.create = () => {
+      queueMicrotask(() => { watcher.emit('ready') })
+      return watcher
+    }
+    const close = await watchConfig(ctx, filename, {}, refresh)
+    try {
+      watcher.emit('change', join(root, 'sibling.yml'))
+      expect(refresh).not.toHaveBeenCalled()
+      watcher.emit('change', filename)
+      expect(refresh).toHaveBeenCalledOnce()
+    } finally { await close() }
+  })
+
   it('observes add, change, and unlink outside its module roots', { timeout: 20_000 }, async ({ task, onTestFailed }) => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-'))
     hmrRoots.push(dir)
@@ -279,6 +452,28 @@ describe('HMR exact config paths', () => {
     await disposal
     expect(maxActive).toBe(1)
     expect(calls).toBe(2)
+  })
+
+  it('refreshes a native event queued as the previous refresh finishes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-hmr-config-handoff-'))
+    hmrRoots.push(dir)
+    const filename = join(dir, 'plugins.yml')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const watcher = new FSWatcher()
+    const previousFactory = configWatch.create
+    onTestFinished(() => { configWatch.create = previousFactory })
+    configWatch.create = () => { queueMicrotask(() => { watcher.emit('ready') }); return watcher }
+    const first = Promise.withResolvers<undefined>()
+    const refresh = vi.fn<() => Promise<undefined>>().mockResolvedValue(undefined).mockReturnValueOnce(first.promise)
+    await watchConfig(ctx, filename, {}, refresh)
+
+    watcher.emit('change', filename)
+    first.resolve(undefined)
+    queueMicrotask(() => { watcher.emit('unlink', filename) })
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 
   it('observes consecutive writes after the previous configuration was applied', async () => {

@@ -1,6 +1,8 @@
 /** Exact-path watching for live profile patch files outside Cordis module roots. */
 import { dirname, relative, resolve, sep } from 'node:path'
+import { statSync, type BigIntStats } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { watch, type ChokidarOptions } from 'chokidar'
 import type { Context } from '@deepseek-ai/cordis'
 
@@ -24,6 +26,19 @@ async function findWatchRoot(filename: string): Promise<{ filename: string; root
   }
 }
 
+function versionOf(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+}
+
+async function configVersion(filename: string): Promise<string | undefined> {
+  try {
+    return versionOf(await stat(filename, { bigint: true }))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
 /**
  * Watch one patch path and its parent chain without subscribing to sibling files or directories.
  * Missing parents are observed as they appear; refresh callbacks run serially.
@@ -40,6 +55,8 @@ export async function watchConfig(
   inTransaction: () => boolean = () => false,
 ): Promise<() => Promise<void>> {
   const target = await findWatchRoot(filename)
+  const reconciliation = process.platform === 'darwin' ? new AbortController() : undefined
+  const initialVersion = reconciliation ? await configVersion(target.filename) : undefined
   const paths = registrations.get(ctx) ?? new Set<string>()
   registrations.set(ctx, paths)
   if (paths.has(target.filename)) throw new Error(`config path already registered: ${filename}`)
@@ -55,9 +72,12 @@ export async function watchConfig(
   paths.add(target.filename)
   const state = { dirty: false }
   let running: Promise<void> | undefined
-  const onChange = (path: string) => {
-    const observed = resolve(path)
-    if (observed !== filename && observed !== target.filename) return
+  let creation: Promise<void> | undefined
+  let reportedVersion = initialVersion
+  let reportedByFallback = false
+  let nativeRevision = 0
+  let disposed = false
+  const onChange = () => {
     state.dirty = true
     if (running) return
     running = (async () => {
@@ -71,14 +91,38 @@ export async function watchConfig(
           ctx.logger.warn(error)
         }
       }
-    })().finally(() => { running = undefined })
+    })().finally(() => {
+      running = undefined
+      // A native event can arrive after the loop exits and before this callback.
+      if (state.dirty && !disposed) onChange()
+    })
   }
-  watcher.on('add', onChange)
-  watcher.on('change', onChange)
-  watcher.on('unlink', onChange)
+  const onNativeChange = (path: string) => {
+    const observed = resolve(path)
+    if (disposed || (observed !== filename && observed !== target.filename)) return
+    if (!reconciliation) {
+      onChange()
+      return
+    }
+    nativeRevision++
+    // Capture the version before invoking refresh, which enters the HMR queue
+    // synchronously and can itself publish another configuration.
+    try {
+      const info = statSync(target.filename, { bigint: true, throwIfNoEntry: false })
+      const version = info && versionOf(info)
+      if (reportedByFallback && version === reportedVersion) return
+      reportedByFallback = false
+      reportedVersion = version
+    } catch (error) {
+      onError(error)
+    }
+    onChange()
+  }
+  watcher.on('add', onNativeChange)
+  watcher.on('change', onNativeChange)
+  watcher.on('unlink', onNativeChange)
   const ready = Promise.withResolvers<void>()
   let pending = true
-  let disposed = false
   watcher.once('ready', () => { pending = false; ready.resolve() })
   const onError = (error: unknown): void => {
     // A watcher error after disposal is not actionable: this registration's
@@ -89,6 +133,7 @@ export async function watchConfig(
   watcher.on('error', onError)
   const dispose = async () => {
     disposed = true
+    reconciliation?.abort()
     // `close()` drops every listener but leaves a scheduled write-settle poll;
     // its straggler stats a file this teardown is deleting, which Windows
     // reports as EPERM, and an 'error' emission with no listener is rethrown
@@ -96,12 +141,52 @@ export async function watchConfig(
     const closing = watcher.close()
     watcher.on('error', onError)
     await closing
+    await creation
     paths.delete(target.filename)
     if (!inTransaction()) await running
   }
   try {
     await ready.promise
-    return ctx.effect(() => dispose, 'hmr.watchConfig()')
+    const release = ctx.effect(() => dispose, 'hmr.watchConfig()')
+    // macOS can miss a target publication even when the parent watcher is ready.
+    if (reconciliation && !reconciliation.signal.aborted) {
+      const signal = reconciliation.signal
+      const settle = watcher.options.awaitWriteFinish
+      const stopped = () => signal.aborted
+      creation = (async () => {
+        let candidate = initialVersion
+        let since = performance.now()
+        let addedFile = initialVersion !== undefined
+        let lookupFailed = false
+        while (!stopped()) {
+          try {
+            const revision = nativeRevision
+            const version = await configVersion(target.filename)
+            if (stopped()) return
+            if (version === undefined) addedFile = false
+            else if (!addedFile) {
+              watcher.add(target.filename)
+              addedFile = true
+            }
+            const now = performance.now()
+            if (version !== candidate || lookupFailed) { candidate = version; since = now }
+            lookupFailed = false
+            if (revision === nativeRevision && version !== reportedVersion &&
+              (version === undefined || now - since >= (settle ? settle.stabilityThreshold : 0))) {
+              reportedVersion = version
+              reportedByFallback = true
+              onChange()
+            }
+          } catch (error) {
+            // Replacement can race a lookup while the native watcher is silent.
+            if (!lookupFailed) onError(error)
+            lookupFailed = true
+          }
+          await delay(settle ? settle.pollInterval : 100, undefined, { signal, ref: false })
+        }
+      })().catch((error: unknown) => { if (!stopped()) onError(error) })
+    }
+    return release
   } catch (error) {
     await dispose()
     throw error
