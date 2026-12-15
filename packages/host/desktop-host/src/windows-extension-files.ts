@@ -5,6 +5,7 @@ import {
   type WindowsHostRegistrationFileBindings,
 } from './windows-host-registration.ts'
 import { assertWindowsWorkerMutableFileEvidence } from './windows-isolated-profile.ts'
+import { HostAuthorityError } from './types.ts'
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
@@ -36,8 +37,11 @@ export function assertWindowsExtensionDirectory(channel: WindowsExtensionFiles, 
   // 容忍继承形状（继承与否不影响三个特权主体之外无人可写这一事实）。
   const reject = (why: string): never => {
     // REQ-20261214-0016: 形状不符时留下紧凑证据（不含路径），否则只能看到 unavailable。
-    console.warn(`[dsh-host] extension directory evidence rejected: ${why} kind=${evidence.kind} reparse=${evidence.reparsePoint} links=${evidence.linkCount} owner=${evidence.ownerSid} protected=${evidence.daclProtected} n=${evidence.access.length} aces=${evidence.access.map(e => `${e.sid}:${e.type}:0x${e.mask.toString(16)}:${e.objectInherit ? 1 : 0}${e.containerInherit ? 1 : 0}`).join(',')}`)
-    throw Error('unavailable')
+    throw new HostAuthorityError('unavailable',
+      `directory_evidence:${why}:kind=${evidence.kind}:reparse=${String(evidence.reparsePoint)}`
+      + `:links=${evidence.linkCount}:owner=${evidence.ownerSid}:protected=${String(evidence.daclProtected)}`
+      + `:n=${evidence.access.length}:aces=${evidence.access.map(e => `${e.sid}:${e.type}:0x${e.mask.toString(16)}`
+        + `:${e.objectInherit ? 1 : 0}${e.containerInherit ? 1 : 0}`).join(',')}`)
   }
   if (evidence.kind !== 'directory' || evidence.reparsePoint || evidence.linkCount !== 1) return reject('shape')
   if (evidence.ownerSid !== channel.userSid && evidence.ownerSid !== BUILTIN_ADMINISTRATORS_SID) return reject('owner')

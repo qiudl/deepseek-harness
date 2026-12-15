@@ -94,12 +94,12 @@ export type HostAuthorityErrorCode =
 const authorityErrorSites = new Set<string>()
 
 /** REQ-20261214-0016: the runtime log truncates after a fixed line count per spawn. */
-function recordAuthorityErrorSite(code: string, frames: string): void {
-  const key = `${code}|${frames.split(' | ').slice(0, 3).join(' | ')}`
+function recordAuthorityErrorSite(code: string, reason: string, frames: string): void {
+  const key = `${code}|${reason}|${frames.split(' | ').slice(0, 3).join(' | ')}`
   if (authorityErrorSites.has(key) || authorityErrorSites.size >= 200) return
   authorityErrorSites.add(key)
   appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
-    `${new Date().toISOString()} pid=${process.pid} code=${code} ${frames}\n`)
+    `${new Date().toISOString()} pid=${process.pid} code=${code} reason=${reason} ${frames}\n`)
 }
 
 /** Typed failure that Desktop maps onto the Host control protocol vocabulary. */
@@ -118,8 +118,8 @@ export class HostAuthorityError extends Error {
     this.name = 'HostAuthorityError'
     /* v8 ignore start -- REQ-20261214-0016 construction-site diagnostics never change behaviour. */
     if (authorityErrorSites.size < 200) {
-      const frames = (new Error().stack ?? '').split('\n').slice(1, 5).map(line => line.trim()).join(' | ')
-      try { recordAuthorityErrorSite(code, frames) } catch { /* diagnostics never replace the rejection */ }
+      const frames = (new Error().stack ?? '').split('\n').slice(1, 6).map(line => line.trim()).join(' | ')
+      try { recordAuthorityErrorSite(code, diagnosticReason ?? '-', frames) } catch { /* diagnostics never replace the rejection */ }
     }
     /* v8 ignore stop */
   }
