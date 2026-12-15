@@ -655,13 +655,20 @@ async function startWindowsDesktopHostApplicationWithTrust(
               if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
               await assertWindowsPluginTreeCapturable(windowsFiles, win32.join(web, 'node_modules', packageName))
               const { loaded, overlays } = loadComposition(root)
-              if (loaded.skippedBundles.length) {
-                // REQ-20261214-0016: 运行时日志会被 private twin 刷满，落盘跳过原因。
+              // REQ-20261214-0016: 只要目标 bundle 还在组合里就允许升级；其它 bundle 的兼容性
+              // 问题（例如 Windows profile 里的旧 dsh-worktable）不应当卡住 ds-bot 的升级。
+              if (loaded.skippedBundles.some(skipped => skipped.packageName === packageName)) {
                 appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
-                  `${new Date().toISOString()} pid=${process.pid} skipped_bundles=${
-                    loaded.skippedBundles.map(skipped => `${skipped.packageName}:${skipped.reason}`).join('||')
+                  `${new Date().toISOString()} pid=${process.pid} target_skipped=${packageName}:${
+                    loaded.skippedBundles.find(skipped => skipped.packageName === packageName)?.reason ?? 'unknown'
                   }\n`)
                 throw Error('plugin_bundle_missing')
+              }
+              if (loaded.skippedBundles.length) {
+                appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+                  `${new Date().toISOString()} pid=${process.pid} other_skipped_bundles=${
+                    loaded.skippedBundles.map(skipped => `${skipped.packageName}:${skipped.reason}`).join('||')
+                  }\n`)
               }
               const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overlays, 'ds-bot-settings-seat-v1')
               const document = parseDocument(plan.patch)
