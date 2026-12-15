@@ -710,7 +710,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
               context.guard(); context.signal.throwIfAborted()
               try {
                 const { loaded, overlays } = loadComposition(profileRoot(profileId))
-                expected = pluginBundleEntries(loaded.layers, [...loaded.patches, ...overlays], packageName)
+                expected = pluginBundleEntries(loaded.layers, [...loaded.patches, ...overlays], packageName,
+                  packageName === 'ds-bot' ? new Set(['ui-settings-general']) : undefined)
                 break
               } catch (error) {
                 if (!(error instanceof Error && error.message === 'plugin_bundle_missing') || Date.now() >= deadline) throw error
