@@ -145,7 +145,7 @@ export function readWindowsExtensionStateFile(
 ): string | null {
   const file = channel.bindings.readPrivateFile(path, maxBytes)
   if (file === undefined) return null
-  assertWindowsWorkerMutableFileEvidence(file.evidence, channel.userSid)
+  assertWindowsWorkerMutableFileEvidence(file.evidence, channel.userSid, { allowHardlinks: true })
   if (file.contents.length > maxBytes) throw Error(errorCode)
   return UTF8.decode(file.contents)
 }
@@ -163,7 +163,7 @@ export function readWindowsExtensionPrivateBytes(
 ): Buffer | null {
   const file = channel.bindings.readPrivateFile(path, maxBytes)
   if (file === undefined) return null
-  assertWindowsWorkerMutableFileEvidence(file.evidence, channel.userSid)
+  assertWindowsWorkerMutableFileEvidence(file.evidence, channel.userSid, { allowHardlinks: true })
   if (file.contents.length > maxBytes) throw Error('unsafe_plugin_archive')
   return file.contents
 }
