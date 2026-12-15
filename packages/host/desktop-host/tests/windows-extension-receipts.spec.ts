@@ -70,6 +70,15 @@ it('rejects unsafe directory and file evidence before replacing any receipt', ()
   expect(f.bindings.replacePrivateFile).not.toHaveBeenCalled()
 })
 
+it('reads the legacy operations array and rewrites it as receipts', () => {
+  const old = receipt()
+  const f = fixture(Buffer.from(JSON.stringify({ version: 1, operations: [old] })))
+  const store = f.store()
+  expect(store.read(old.operationId)?.state).toBe(old.state)
+  store.write({ ...old, state: 'succeeded', updatedAt: 2 })
+  expect(JSON.parse(f.bytes()!.toString('utf8'))).toEqual({ version: 1, receipts: [{ ...old, state: 'succeeded', updatedAt: 2 }] })
+})
+
 it('rejects corrupt, duplicate and oversized durable data without treating it as empty', () => {
   const a = receipt()
   for (const source of [Buffer.from('{'), Buffer.from([0xff]), Buffer.from('null'), Buffer.from('[]'), Buffer.from('{}'),

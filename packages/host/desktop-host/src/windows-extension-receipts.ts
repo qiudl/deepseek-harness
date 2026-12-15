@@ -37,14 +37,19 @@ export class WindowsExtensionReceipts implements ExtensionReceiptStore {
     const value: unknown = JSON.parse(UTF8.decode(bytes))
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid_receipts')
     const record = value as Record<string, unknown>
-    if (Object.keys(record).length !== 2 || record.version !== 1 || !Array.isArray(record.receipts)) throw Error('invalid_receipts')
+    // REQ-20261214-0016: 早期 Windows Host 把回执数组写在 `operations` 键下；升级后的
+    // 文件保持旧形状读取，下一次原子替换统一写回 `receipts`。
+    const receipts = Array.isArray(record.receipts) ? record.receipts
+      : Array.isArray(record.operations) ? record.operations
+        : undefined
+    if (Object.keys(record).length !== 2 || record.version !== 1 || receipts === undefined) throw Error('invalid_receipts')
     const seen = new Set<string>()
-    for (const receipt of record.receipts) {
+    for (const receipt of receipts) {
       validateExtensionReceipt(receipt)
       if (Buffer.byteLength(JSON.stringify(receipt)) > 65_536 || seen.has(receipt.operationId)) throw Error('invalid_receipt')
       seen.add(receipt.operationId)
     }
-    return record.receipts as ExtensionReceipt[]
+    return receipts as ExtensionReceipt[]
   }
   private all(): ExtensionReceipt[] {
     this.directory()
