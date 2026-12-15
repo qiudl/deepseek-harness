@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import type { TypertGateway } from '@deepseek-ai/dsh-api-gateway'
 
-import { parseHostBotChatSubmission, parseHostBotAttachmentSubmission, parseHostBotRoomSubmission,
+import { parseHostBotChatSubmission, parseHostBotAttachmentSubmission, parseHostBotRoomSubmission, parseHostBotRoomReplyRequest,
   encodeHostControlFrame, HOST_CONTROL_MAX_FRAME_BYTES,
   type HostRemoteSessionControlProof } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotRoomUpdateRequest, parseHostBotSettingsUpdateRequest } from '@deepseek-ai/dsh-host-control-protocol'
@@ -25,6 +25,37 @@ function remoteProof(control: DesktopSessionControl, sessionId: string): HostRem
 }
 
 describe('Desktop remote Session bridge', () => {
+  it('dispatches a group reply only with the current room write proof', async () => {
+    const control = new DesktopSessionControl()
+    const roomId = 'room-1'
+    const requestId = randomUUID()
+    const proof = remoteProof(control, roomId)
+    const request = parseHostBotRoomReplyRequest({ roomId, requestId, text: 'Reply', replyToMessageId: 'origin' })
+    const result = { roomId, requestId, state: 'pending' }
+    const send = vi.fn(async (): Promise<unknown> => result)
+    const invoke = vi.fn(() => { throw Error('no generic Session prompt') })
+    const executor = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }),
+      undefined, control, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, send)
+    const command = { operation: 'bot.room.reply.send' as const,
+      command_id: randomUUID() as never, session_id: roomId, control: proof, request }
+    const signal = new AbortController().signal
+    await expect(executor.execute({ ...command, control: { ...proof, generation: randomUUID() } }, signal))
+      .rejects.toThrow()
+    const foreignReply = parseHostBotRoomReplyRequest({ ...request, roomId: 'room-2' })
+    await expect(executor.execute({ ...command, request: foreignReply }, signal))
+      .rejects.toThrow('desktop Bot room reply: Session mismatch')
+    expect(send).not.toHaveBeenCalled()
+
+    const withoutReply = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
+    await expect(withoutReply.execute(command, signal)).resolves.toBeNull()
+    expect(invoke).not.toHaveBeenCalled()
+    await expect(executor.execute(command, signal)).resolves.toEqual(result)
+    expect(send).toHaveBeenCalledWith(request, signal)
+    send.mockResolvedValueOnce({ ...result, roomId: 'other' })
+    await expect(executor.execute(command, signal)).rejects.toThrow()
+  })
   it('edits model provider credentials only under the controlled Bot Session', async () => {
     const control = new DesktopSessionControl()
     const proof = remoteProof(control, 'chat-1')
@@ -320,6 +351,15 @@ describe('Desktop remote Session bridge', () => {
       session_id: 'room-1', control: proof, request }
     const receipt = { operation: 'bot.room.receipt' as const, command_id: randomUUID() as never, request }
     const signal = new AbortController().signal
+    const otherRoom = parseHostBotRoomSubmission({ ...request, roomId: 'room-2' })
+    await expect(executor.execute({ ...send, request: otherRoom }, signal))
+      .rejects.toThrow('desktop Bot room: Session mismatch')
+    expect(botRoom).not.toHaveBeenCalled()
+
+    const withoutRoomProvider = new DesktopRemoteSessionExecutor(gatewayFixture({ invoke }), undefined, control)
+    await expect(withoutRoomProvider.execute(send, signal)).resolves.toBeNull()
+    await expect(withoutRoomProvider.execute(receipt, signal)).resolves.toBeNull()
+
     await expect(executor.execute(send, signal)).resolves.toEqual(result)
     await expect(executor.execute(receipt, signal)).resolves.toEqual(result)
     expect(botRoom).toHaveBeenCalledTimes(2)

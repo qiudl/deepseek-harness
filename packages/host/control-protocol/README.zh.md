@@ -54,6 +54,8 @@ kind: "package-reference"
 
 `profile.remote_ui_read.bot_room_history` 单独发布 `bot/room-history`。请求仅包含群 ID、序号游标和 1–20 的页大小。响应包含修订号、已保留序号窗口、裁剪标记以及带真实作者身份的展示用消息字段。严格解析拒绝多余字段、被替换的群、无效作者和乱序消息。已签名的能力声明与本地 SDK 标志必须同时存在。
 
+`profile.remote_session.bot_room_reply` 发布 `bot.room.reply.send`。发送要求持有同一房间的控制证明，并绑定引用的消息、请求 UUID 和回复正文。`profile.remote_ui_read.bot_room_reply` 发布两个读取入口。`bot/room-reply-targets` 列出单个房间内长度受限的消息摘录，`bot/room-reply-receipt` 查询同一房间和请求 UUID 的处理结果。只有已记录回执包含新消息 ID。
+
 `profile.remote_ui_read.bot_memory` 单独发布已有 Bot 的 `bot/memory` 读取。精确参数包含 Bot 身份、稳定页游标、1–20 的页大小，以及是否启动摘要。插件仅返回有界的条目字段、摘要状态和范围用量；每页小于 60 KiB，以适配 64 KiB Host 控制帧。记忆摘要指纹变化会使游标过期。提供者缺失、记忆关闭与 Bot 不存在保持不同语义。此读取不授予记忆写入；消费方同时要求已签名的能力声明和本地 SDK 标志。
 
 `profile.remote_ui_read.bot_room_memory` 单独发布已有群的 `bot/room-memory` 读取。它使用精确群选择器和相同上限的稳定分页游标，回包只暴露群记忆条目与群用量。Bot 记忆能力不授予群记忆读取权限。
@@ -117,6 +119,10 @@ Bot/Session 坐标解析器只接受有界的精确 `bot_id`、`session_id`；�
 `profile.native_room` 在当前 Account Profile 下只接收一个已有 DS Bot 房间 ID。Host 用安装密钥签署插件核实的房间 ID、独立桥接 Source、Account 绑定、安装与进程身份及签发时间；客户端验证签名，拒绝过期或错配响应。多余字段或与房间 Session 相同的 Source Session 均被拒绝。桥接 Source 用于 Slark 注册，不会把房间 Session 变成 Slark 协作 Session。
 
 `profile.native_room_operation` 为同一 Account Profile 传递一条私有的 `join`、`messages`、`turns`、`ack` 或 `leave` 命令。响应重复准确的房间与操作范围。消息和轮次每页最多三条，每条消息正文最多占用 16,000 个 JSON 编码的 UTF-8 字节，以适配 64 KiB 控制帧。读取轮次本身不会执行工作或授予 Slark 群成员资格。Host 使用安装密钥签署每个 `turns` 页面，将房间、群、成员周期、游标、选中的轮次 ID、顺序与当前 Account/Host 身份绑定。受理轮次前必须验证此断言。
+
+`profile.native_turn_relay_v1` 表示 Host 支持在 `turns` 请求中协商 `relay_version: 1`。仅协商后的页面可以包含父回合。安装签名覆盖 Profile worker 返回的父回合标识。旧版页面保留原格式。一次 `turn-ack` 只可为一个精确回合传递一项停发原因。可用原因包括 `budget_limit`、`parent_unverified`、`already_admitted` 和 `mirror_authority_denied`。
+
+私有 `mirror-membership` 操作根据绑定和评审挑战读取当前房间成员名单。Host 以当前 Account 的身份对名单及请求的群消息尾段签名。`mirror-membership-submit` 将未过期的原始安装断言交给同一 Account 的 worker 评审。若请求执行期间 Profile 发生变更，Host 会取消请求。
 
 `HostBotGroupCommand` 和 `HostBotGroupResponse` 校验 Profile worker 私有 Bot 群投递、回执、单条结果补读、结果确认及成员周期撤权。命令把投递或结果绑定到群 UUID、准确的 Bot ID 和成员周期；投递还包含消息序号、载荷摘要及最多 16,000 字符的正文。结果分页每次至多返回一条有界结果及稳定序号游标。响应必须匹配请求作用域，投递响应还须匹配摘要。worker 路由要求私有令牌；这些类型本身不授予 Slark 群权限。
 

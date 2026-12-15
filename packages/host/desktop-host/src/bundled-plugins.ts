@@ -22,8 +22,8 @@ const archiveName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.tgz$/u
 const sha256 = /^[0-9a-f]{64}$/u
 const entryId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
 const MAX_CATALOG_BYTES = 65_536
-// macOS keeps 34 versioned pins for recovery and adds one plugin for the private Workbench pilot.
-const MAX_CATALOG_PLUGINS = 35
+// Allow the signed desktop release catalog and one private Workbench pilot.
+const MAX_CATALOG_PLUGINS = 37
 const MAX_ARCHIVE_BYTES = 33_554_432
 /** Profile-owned, content-addressed archive directory relative to `profiles/web`. */
 export const BUNDLED_ARCHIVE_DIRECTORY = '.bundled-plugins'
@@ -119,16 +119,16 @@ export class BundledPluginCatalog {
     const path = resolve(webRoot, dependency.slice(5))
     const plugin = this.plugins.find(row => row.name === 'ds-bot' && row.file === basename(path))
     if (!plugin) return
-    let source: BundledPluginCatalog = this
-    if (path !== join(this.root, plugin.file)) {
-      const runtime = dirname(this.root)
-      const resources = dirname(runtime)
-      const defaults = join(resources, 'dsh-default-plugins')
-      if (basename(this.root) !== 'private-twin-plugins' || basename(runtime) !== 'dsh-runtime'
-        || basename(resources) !== 'Resources' || basename(dirname(resources)) !== 'Contents'
-        || path !== join(defaults, plugin.file) || realpathSync(defaults) !== defaults) return
-      source = BundledPluginCatalog.load(defaults, this.uid)
+    if (path === join(this.root, plugin.file)) {
+      return realpathSync(path) === path ? { plugin, bytes: this.readArchive(plugin) } : undefined
     }
+    const runtime = dirname(this.root)
+    const resources = dirname(runtime)
+    const defaults = join(resources, 'dsh-default-plugins')
+    if (basename(this.root) !== 'private-twin-plugins' || basename(runtime) !== 'dsh-runtime'
+      || basename(resources) !== 'Resources' || basename(dirname(resources)) !== 'Contents'
+      || path !== join(defaults, plugin.file) || realpathSync(defaults) !== defaults) return
+    const source = BundledPluginCatalog.load(defaults, this.uid)
     const prior = source.get(plugin.name, plugin.version)
     if (!prior || prior.file !== plugin.file || prior.sha256 !== plugin.sha256 || realpathSync(path) !== path) return
     return { plugin, bytes: source.readArchive(prior) }

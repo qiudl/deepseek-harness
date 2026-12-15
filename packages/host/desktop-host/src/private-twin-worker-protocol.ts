@@ -303,7 +303,7 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
   const base = { ticket: opaque(fields.ticket), botId: id(fields.botId), sessionId: id(fields.sessionId),
     callId: id(fields.callId), rootCallId: id(fields.rootCallId), sourceMessageId: id(fields.sourceMessageId) }
   if (op === 'slark-read') {
-    if (command.operation !== 'claim' || command.slarkRead !== true) return invalid()
+    if (command.slarkRead !== true) return invalid()
     record(fields, [...sourceFields, 'name', 'arguments'])
     const method = slarkReadMethods.find(name => name === fields.name)
     const args = record(fields.arguments)
@@ -311,7 +311,7 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
     return { request: { ...base, operation: op, name: method, arguments: args } }
   }
   const receiptRecovery = Object.hasOwn(fields, 'receiptRecovery')
-  if (receiptRecovery && (command.operation !== 'claim' || command.receiptRecovery !== true || fields.receiptRecovery !== true)) return invalid()
+  if (receiptRecovery && (command.receiptRecovery !== true || fields.receiptRecovery !== true)) return invalid()
   record(fields, [...sourceFields, op === 'send' ? 'content' : 'receipt', ...(receiptRecovery ? ['receiptRecovery'] : [])])
   return { request: op === 'send'
     ? { ...base, operation: op, content: text(fields.content, maxQuestionBytes), ...(receiptRecovery ? { receiptRecovery: true } : {}) }

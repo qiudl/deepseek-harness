@@ -229,6 +229,33 @@ it('loads the Web plugin from cordis.yml and reads an actual Session without act
     value: { claim: { generation: string; epoch: number } }
   }
   const control = { controller_id: controllerId, generation: acquired.value.claim.generation, epoch: acquired.value.claim.epoch }
+  const room = { roomId: target.session_id }
+  const reply = { ...room, requestId: randomUUID(), text: 'Reply to the original', replyToMessageId: 'original' }
+  const receiptRequest = { ...room, requestId: reply.requestId }
+  const replyCommand = { operation: 'bot.room.reply.send', command_id: randomUUID(),
+    session_id: room.roomId, control, request: reply }
+  const postReplyUi = (endpoint: string, args: object) => fetch(chatUrl, { method: 'POST',
+    headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ endpoint, payload: { args } }) })
+  expect(await (await postRemote(replyCommand)).json()).toEqual({ value: null })
+  expect(await (await postReplyUi('bot/room-reply-targets', room)).json()).toEqual({ value: null })
+  expect(await (await postReplyUi('bot/room-reply-receipt', receiptRequest)).json()).toEqual({ value: null })
+  const replyTargets = { ...room, targets: [{ messageId: reply.replyToMessageId, who: 'Operator', text: 'Original' }] }
+  const replyReceipt = { ...receiptRequest, state: 'recorded', messageId: 'reply-1' }
+  const replyService = {
+    sendLocalBotRoomReply: vi.fn(async (input: typeof reply, _signal: AbortSignal) =>
+      ({ roomId: input.roomId, requestId: input.requestId, state: 'pending' })),
+    readLocalBotRoomReplyTargets: vi.fn(async (_input: typeof room, _signal: AbortSignal) => replyTargets),
+    readLocalBotRoomReplyReceipt: vi.fn(async (_input: typeof receiptRequest, _signal: AbortSignal) => replyReceipt),
+  }
+  Object.assign(botService, replyService)
+  expect((await postRemote({ ...replyCommand, control: { ...control, epoch: control.epoch + 1 } })).status).toBe(409)
+  expect(replyService.sendLocalBotRoomReply).not.toHaveBeenCalled()
+  expect(await (await postRemote(replyCommand)).json()).toEqual({ value: { ...receiptRequest, state: 'pending' } })
+  expect(await (await postReplyUi('bot/room-reply-targets', room)).json()).toEqual({ value: replyTargets })
+  expect(await (await postReplyUi('bot/room-reply-receipt', receiptRequest)).json()).toEqual({ value: replyReceipt })
+  expect(replyService.sendLocalBotRoomReply).toHaveBeenCalledExactlyOnceWith(reply, expect.any(AbortSignal))
+  expect(replyService.readLocalBotRoomReplyTargets).toHaveBeenCalledExactlyOnceWith(room, expect.any(AbortSignal))
+  expect(replyService.readLocalBotRoomReplyReceipt).toHaveBeenCalledExactlyOnceWith(receiptRequest, expect.any(AbortSignal))
   const sendCommand = { operation: 'bot.chat.send', command_id: randomUUID(), session_id: target.session_id, control, request }
   expect((await postRemote({ ...sendCommand, control: { ...control, epoch: control.epoch + 1 } })).status).toBe(409)
   expect(botService.sendLocalBotChat).not.toHaveBeenCalled()

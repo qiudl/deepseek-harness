@@ -45,3 +45,16 @@ it('signs the exact native turn page and rejects changed coordinates', () => {
   expect(() => parseHostNativeRoomTurnAssertion({ ...assertion, private_context: 'secret' }))
     .toThrow('native_room_turn_assertion_invalid')
 })
+
+
+it('retains a relay parent in signed bytes and refuses self-parenting', () => {
+  const selected = assertion.selection.turns[0]
+  const withParent = (parent: string) => ({ ...assertion, selection: { ...assertion.selection,
+    turns: [{ ...selected, parent_turn_id: parent }] } })
+  const relay = parseHostNativeRoomTurnAssertion(withParent(assertion.selection.member_id))
+  expect(relay.selection.turns[0]?.parent_turn_id).toBe(assertion.selection.member_id)
+  expect(encodeHostNativeRoomTurnAssertionPayload(relay))
+    .not.toEqual(encodeHostNativeRoomTurnAssertionPayload(assertion))
+  expect(() => parseHostNativeRoomTurnAssertion(withParent(selected.turn_id)))
+    .toThrow('native_room_turn_assertion_invalid')
+})

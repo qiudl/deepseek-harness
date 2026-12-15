@@ -1,10 +1,73 @@
 /** Native plugin fixtures inside the real Loader, journal, workspace and HTTP composition. */
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { Context, Service, symbols } from '@deepseek-ai/cordis'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { collaborationJournalDigest, describeCollaborationSource } from '@deepseek-ai/dsh-api-session-controller'
-import { parseHostNativeRoomPreparationTarget, type HostNativeRoomPreparationTarget } from '@deepseek-ai/dsh-host-control-protocol'
+import { encodeHostMirrorMembershipAssertion, parseHostMirrorMembershipAssertion, parseHostNativeRoomCommand,
+  parseHostNativeRoomPreparationTarget, type HostNativeRoomPreparationTarget } from '@deepseek-ai/dsh-host-control-protocol'
 import { expect, vi } from 'vitest'
+
+/** Check optional relay methods through the actual private WebApp route.
+ * @param ctx WebApp's Loader context.
+ * @param origin Private server's owned loopback origin.
+ */
+export async function nativeRoomRelayLoaderChecks(ctx: Context, origin: string): Promise<void> {
+  const id = randomUUID(), computerId = randomUUID(), issuedAt = Date.now(), keys = generateKeyPairSync('ed25519')
+  const publicKey = keys.publicKey.export({ format: 'jwk' }).x
+  if (!publicKey) throw Error('missing fixture public key')
+  const target = { operation: 'mirror-membership' as const, room_id: 'native-room', binding_id: id,
+    review_revision: '1', challenge_id: randomUUID(), slark_audience: 'https://slark.example',
+    expires_at: issuedAt + 30_000 }
+  const members = ['bot:fixture', 'user:' + id]
+  const roster = { state: 'mirror_membership' as const, room_id: target.room_id, binding_id: id, workspace_id: id,
+    members, members_digest: createHash('sha256').update(JSON.stringify(members)).digest('hex') }
+  const proof = parseHostMirrorMembershipAssertion({
+    schema_version: 1, purpose: 'channel_mirror_membership', target, roster,
+    authority_environment_id: id, account_binding_handle: 'fixture-binding', authority_binding_version: 1,
+    account_issuer: 'https://accounts.example.test', account_subject: id, installation_id: id,
+    installation_public_key: publicKey, host_instance_id: id, process_nonce: 'A'.repeat(43),
+    issued_at: issuedAt, signature: 'A'.repeat(86),
+  })
+  const submission = parseHostNativeRoomCommand({ operation: 'mirror-membership-submit', actor_id: id,
+    computer_id: computerId, assertion: { ...proof,
+      signature: sign(null, encodeHostMirrorMembershipAssertion(proof), keys.privateKey).toString('base64url') } })
+  if (submission.operation !== 'mirror-membership-submit') throw Error('missing parsed mirror submission')
+  const post = (body: object, headers: Record<string, string> = {}) =>
+    fetch(`${origin}/internal/desktop-native-room-operations`, { method: 'POST',
+      headers: { authorization: `Bearer ${'A'.repeat(43)}`, 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body) })
+  const submit = async () => {
+    const nonce = randomBytes(32).toString('base64url')
+    const prepare = await post({}, { 'x-dsh-native-prepare': nonce,
+      'x-dsh-native-prepare-until': (process.hrtime.bigint() + 5_000_000_000n).toString() })
+    expect(prepare.status).toBe(204)
+    expect(prepare.headers.get('x-dsh-native-prepared')).toBe(nonce)
+    const response = await post(submission, { 'x-dsh-native-drain': nonce })
+    expect(response.headers.get('x-dsh-native-settled')).toBe(nonce)
+    return response
+  }
+  const mirrorMembership = vi.fn(async (input: { includeGroupTail?: true }) =>
+    input.includeGroupTail ? { ...roster, group_tail_seq: 1, group_backlog: [] } : roster)
+  const submitMirrorMembership = vi.fn(async (_input: { signal: AbortSignal }) => ({ state: 'verified' }))
+  expect(ctx.get('dsBotSlarkNativeRoom')).toBeUndefined()
+  ctx.set('dsBotSlarkNativeRoom', {})
+  try {
+    expect(await (await post(target)).json()).toEqual({ state: 'unavailable' })
+    expect(await (await submit()).json()).toEqual({ state: 'unavailable' })
+    ctx.set('dsBotSlarkNativeRoom', { mirrorMembership, submitMirrorMembership })
+    expect(await (await post(target)).json()).toEqual(roster)
+    expect(await (await post({ ...target, include_group_tail: true, group_after_seq: 1 })).json())
+      .toEqual({ ...roster, group_tail_seq: 1, group_backlog: [] })
+    const coordinates = { roomId: target.room_id, bindingId: target.binding_id, slarkAudience: target.slark_audience }
+    expect(mirrorMembership.mock.calls).toEqual([[coordinates], [{ ...coordinates, includeGroupTail: true, groupAfterSeq: 1 }]])
+    expect(await (await submit()).json()).toEqual({ state: 'verified' })
+    expect(submitMirrorMembership).toHaveBeenCalledOnce()
+    const input = submitMirrorMembership.mock.calls[0]?.[0]
+    expect(input).toMatchObject({ actorId: id, computerId, assertion: submission.assertion })
+    expect(input?.signal).toBeInstanceOf(AbortSignal)
+  } finally { ctx.set('dsBotSlarkNativeRoom', undefined) }
+}
 
 /** Exercise the private route mounted by WebApp with actual persisted Source and fence owners.
  * @param ctx Loader-mounted services, with a keyless model adapter.

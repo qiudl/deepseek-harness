@@ -1,10 +1,12 @@
+import { encodeHostMirrorMembershipAssertion, type HostMirrorMembershipCommand } from '@deepseek-ai/dsh-host-control-protocol'
 import { ProfileWorkerSupervisor } from '../src/worker-supervisor.ts'
 import type { NativeRoomPreparationReceiver } from '../src/types.ts'
 import { readFileSync } from 'node:fs'
 import { parseHostNativeRoomPreparationTarget, parseHostNativeRoomPreparationProof, parseHostCollaborationSourceSnapshot, encodeHostNativeRoomPreparationProofPayload, type HostNativeRoomPreparationTarget, type HostNativeRoomPreparationWorkerRead } from '@deepseek-ai/dsh-host-control-protocol'
 import { verifyNativeRoomPreparationSignatures } from '../src/native-room-preparation-signing.ts'
 import { parseHostNativeRoomRetirementTarget, encodeHostNativeRoomRetirementProofPayload, type HostNativeRoomRetirementReply } from '@deepseek-ai/dsh-host-control-protocol'
-import { generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +19,8 @@ import { DesktopHost } from '../src/desktop-host.ts'
 import { ProfileRegistry } from '../src/profile-registry.ts'
 import { HostControlAuthority, UnixHostClient } from '../src/unix-transport.ts'
 import { registryFileFixture } from './registry-file-fixture.ts'
+import { NativeRoomDrain } from '../src/native-room-drain.ts'
+import { createDesktopNativeRoomOperations } from '../../../bundle/web-app/src/desktop-native-room-operations.ts'
 
 async function fixture(supported = true) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-twin-groups-'))
@@ -428,4 +432,186 @@ it.skipIf(process.platform === 'win32')('refuses the original worker after dispo
     await expect(f.client.prepareNativeRoomPhase({ ...f.input, target: f.preparation })).rejects.toMatchObject({ code: 'stale' })
     expect(abort).toHaveBeenCalledOnce()
   } finally { await disposing }
+})
+
+
+it.skipIf(process.platform === 'win32')('signs the actual mirror roster for the review challenge and rejects a replay', async () => {
+  const f = await fixture()
+  const command: HostMirrorMembershipCommand = { operation: 'mirror-membership',
+    binding_id: randomUUID(), room_id: 'room-1', review_revision: '7',
+    slark_audience: 'https://slark.example.test', challenge_id: randomUUID(), expires_at: 2000, include_group_tail: true, group_after_seq: 50 }
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(f.operate).not.toHaveBeenCalled()
+  await f.grant()
+  const workspace_id = f.page.workspace_id
+  const members = ['bot:operator', 'user:' + workspace_id]
+  const roster = { state: 'mirror_membership' as const, room_id: command.room_id, binding_id: command.binding_id,
+    workspace_id, members, members_digest: createHash('sha256').update(JSON.stringify(members)).digest('hex'),
+    group_tail_seq: 52, group_backlog: [
+      { seq: 51, event_id: randomUUID(), kind: 'local_skip' as const },
+      { seq: 52, event_id: randomUUID(), kind: 'same_binding_echo' as const, origin_channel_seq: 7 },
+    ] }
+  f.operate.mockResolvedValue(roster)
+  const result = await f.client.operateNativeRoom({ ...f.input, command })
+  if (result.state !== 'mirror_membership') throw Error('expected signed roster')
+  expect(result.assertion.target).toEqual(command)
+  expect(result.assertion.roster).toEqual(roster)
+  expect(verify(null, encodeHostMirrorMembershipAssertion(result.assertion), f.keys.publicKey,
+    Buffer.from(result.assertion.signature, 'base64url'))).toBe(true)
+
+  f.alter((frame) => {
+    if (frame.type !== 'result' || frame.method !== 'profile.native_room_operation' ||
+      !('membership_assertion' in frame.result)) return frame
+    return { ...frame, result: { ...frame.result, membership_assertion: result.assertion } }
+  })
+  await expect(f.client.operateNativeRoom({ ...f.input, command: { ...command, challenge_id: randomUUID() } }))
+    .rejects.toMatchObject({ code: 'profile_mismatch' })
+  f.alter(undefined)
+  f.operate.mockResolvedValue({ ...roster, group_backlog: roster.group_backlog.slice(1) })
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'unavailable' })
+  f.operate.mockResolvedValue({ ...roster, binding_id: randomUUID() })
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'profile_mismatch' })
+  const submit = { operation: 'mirror-membership-submit' as const, actor_id: 'actor',
+    computer_id: 'computer', assertion: result.assertion }
+  f.operate.mockResolvedValue({ state: 'verified' })
+  await expect(f.client.operateNativeRoom({ ...f.input, command: submit })).resolves.toEqual({ state: 'verified' })
+  const calls = f.operate.mock.calls.length
+  const capabilities = f.client.inspection.capabilities
+  expect(Reflect.set(f.client.inspection, 'capabilities',
+    capabilities.filter(capability => capability !== 'profile.native_turn_relay_v1'))).toBe(true)
+  for (const legacyCommand of [command, submit]) {
+    await expect(f.client.operateNativeRoom({ ...f.input, command: legacyCommand }))
+      .rejects.toMatchObject({ code: 'upgrade_required' })
+  }
+  expect(f.operate.mock.calls).toHaveLength(calls)
+  expect(Reflect.set(f.client.inspection, 'capabilities', capabilities)).toBe(true)
+  await expect(f.client.operateNativeRoom({ ...f.input,
+    command: { ...submit, assertion: { ...result.assertion, signature: 'A'.repeat(86) } },
+  })).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(f.operate.mock.calls).toHaveLength(calls)
+  f.operate.mockResolvedValue(roster)
+  f.time.value = command.expires_at
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
+  await expect(f.client.operateNativeRoom({ ...f.input, command: submit })).rejects.toMatchObject({ code: 'stale' })
+  expect(f.operate.mock.calls).toHaveLength(calls)
+  f.time.value = 1000
+  await expect(f.client.operateNativeRoom({ ...f.input, command: { ...command, expires_at: 61_001 } }))
+    .rejects.toMatchObject({ code: 'stale' })
+  expect(f.operate.mock.calls).toHaveLength(calls)
+
+  f.operate.mockImplementationOnce(async () => {
+    await Promise.resolve()
+    f.time.value = command.expires_at
+    return roster
+  })
+  await expect(f.client.operateNativeRoom({ ...f.input, command })).rejects.toMatchObject({ code: 'stale' })
+  expect(f.operate.mock.calls).toHaveLength(calls + 1)
+  f.time.value = 1000
+  const worker = { signal: undefined as AbortSignal | undefined }
+  const workerSignal = () => worker.signal
+  const token = 'A'.repeat(43)
+  const exited = new AbortController()
+  const drain = new NativeRoomDrain()
+  const operations = createDesktopNativeRoomOperations()
+  const releaseProvider = Promise.withResolvers<boolean>()
+  let completeNormally = true
+  let holdSettlement = false
+  let settlementReceipts = 0
+  const server = createServer((req, res) => {
+    if (req.headers['x-dsh-native-settlement']) {
+      res.once('finish', () => { if (res.statusCode === 204) settlementReceipts += 1 })
+    }
+    void operations.handle(req, res, token, (_command, signal) => {
+      if (completeNormally) return Promise.resolve({ state: 'verified' })
+      worker.signal = signal
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          if (holdSettlement) {
+            void releaseProvider.promise.then(() => { reject(Error('worker_cancelled')) })
+          } else reject(Error('worker_cancelled'))
+        }, { once: true })
+      })
+    })
+  })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  onTestFinished(async () => {
+    releaseProvider.resolve(true)
+    exited.abort()
+    server.closeAllConnections()
+    await operations.dispose()
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('expected worker listener')
+  const origin = `http://127.0.0.1:${String(address.port)}`
+  const route = '/internal/desktop-native-room-operations'
+  const nonce = randomBytes(32).toString('base64url')
+  const authorization = `Bearer ${token}`
+  const prepare = (identity: string, expiresAt = process.hrtime.bigint() + 10_000_000_000n) =>
+    fetch(origin + route, { method: 'POST', headers: { authorization, 'x-dsh-native-prepare': identity,
+      'x-dsh-native-prepare-until': expiresAt.toString() } })
+  const latePreparation = randomBytes(32).toString('base64url')
+  expect((await prepare(latePreparation, process.hrtime.bigint())).status).toBe(410)
+  const lateSubmit = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization, 'x-dsh-native-drain': latePreparation } })
+  expect(lateSubmit.status).toBe(422)
+  for (let attempt = 0; attempt < 70; attempt += 1) {
+    const identity = randomBytes(32).toString('base64url')
+    const prepared = await prepare(identity)
+    expect(prepared.status).toBe(204)
+    expect(prepared.headers.get('x-dsh-native-prepared')).toBe(identity)
+    const response = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+      headers: { authorization, 'x-dsh-native-drain': identity } })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ state: 'verified' })
+  }
+  completeNormally = false
+  expect((await prepare(nonce)).status).toBe(204)
+  const proof = await fetch(origin + route, { method: 'POST',
+    headers: { authorization, 'x-dsh-native-settlement': nonce } })
+  expect(proof.status).toBe(204)
+  expect(proof.headers.get('x-dsh-native-settled')).toBe(nonce)
+  const refused = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization, 'x-dsh-native-drain': nonce } })
+  expect(refused.status).toBe(422)
+  expect(workerSignal()).toBeUndefined()
+  f.operate.mockImplementation(async (_profile, target, signal) =>
+    drain.run({ origin, token, signal, stopped: () => false, exited: exited.signal, cancelUnsettledRequest: true }, async (post) => {
+      const response = await post(route, target)
+      if (!response.ok) throw Error('worker_refused')
+      return { state: 'verified' }
+    }))
+  for (let attempt = 0; attempt < 9; attempt += 1) {
+    worker.signal = undefined
+    const revoked = expect(f.client.operateNativeRoom({ ...f.input, command: submit }))
+      .rejects.toMatchObject({ code: 'stale' })
+    await vi.waitFor(() => { expect(workerSignal()).toBeInstanceOf(AbortSignal) })
+    f.host.revokeProfile(f.profile.profileId)
+    await revoked
+    await vi.waitFor(() => {
+      expect(workerSignal()?.aborted).toBe(true)
+      expect(settlementReceipts).toBeGreaterThanOrEqual(attempt + 2)
+    })
+  }
+
+  worker.signal = undefined
+  holdSettlement = true
+  const rejected = expect(f.client.operateNativeRoom({ ...f.input, command: submit }))
+    .rejects.toMatchObject({ code: 'unavailable' })
+  await vi.waitFor(() => { expect(workerSignal()).toBeInstanceOf(AbortSignal) })
+  const preparedBeforeDispose = randomBytes(32).toString('base64url')
+  expect((await prepare(preparedBeforeDispose)).status).toBe(204)
+  let disposed = false
+  const closing = operations.dispose().then(() => { disposed = true })
+  expect(workerSignal()?.aborted).toBe(true)
+  const refusedAfterDispose = await fetch(origin + route, { method: 'POST', body: JSON.stringify(submit),
+    headers: { authorization, 'x-dsh-native-drain': preparedBeforeDispose } })
+  expect(refusedAfterDispose.status).toBe(503)
+  expect(refusedAfterDispose.headers.get('x-dsh-native-settled')).toBe(preparedBeforeDispose)
+  await Promise.resolve()
+  expect(disposed).toBe(false)
+  releaseProvider.resolve(true)
+  await rejected
+  await closing
+  expect(disposed).toBe(true)
 })
