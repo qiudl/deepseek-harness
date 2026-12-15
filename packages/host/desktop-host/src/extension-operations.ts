@@ -532,10 +532,13 @@ export class ProfileExtensionOperations {
       if (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)) state = 'unknown'
     } catch (error) {
       this.diagnostics?.record({ event: 'control-session', method: 'profile.extensions', reason: extensionFailureReason(error) })
-      // REQ-20261214-0016: 把原始 executor 错误落盘，避免只剩哈希摘要无法定位。
+      // REQ-20261214-0016: 把原始 executor 错误和构造栈落盘，避免只剩哈希摘要无法定位。
       try {
+        const frames = error instanceof Error && error.stack
+          ? error.stack.split('\n').slice(0, 6).map(line => line.trim()).join(' | ')
+          : ''
         appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
-          `${new Date().toISOString()} pid=${process.pid} executor_error=${error instanceof Error ? error.message : String(error)}\n`)
+          `${new Date().toISOString()} pid=${process.pid} executor_error=${error instanceof Error ? error.message : String(error)} ${frames}\n`)
       } catch { /* diagnostics never replace the failure */ }
       state = 'unknown'
     }
