@@ -14,6 +14,7 @@ it('validates exact private twin commands and bounded upload fragments', () => {
   expect(parseHostPrivateTwinCommand(finish)).toEqual(finish)
   for (const value of [
     null, [], { operation: 'other' }, { operation: 'claim', [Symbol()]: 'extra' },
+    { operation: 'claim', slarkRead: false }, { operation: 'claim', receiptRecovery: 'true' },
     Object.defineProperty({ operation: 'claim' }, 'ticket', { get() { throw Error('untrusted getter') } }),
     { operation: 'check', ticket: 'YQ' }, { operation: 'check', ticket: '!' },
     { operation: 'read', ticket, offset: -1 }, { operation: 'read', ticket, offset: PRIVATE_TWIN_CONTROL_REQUEST_BYTES },

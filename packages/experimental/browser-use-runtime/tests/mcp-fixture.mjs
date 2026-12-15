@@ -1,5 +1,5 @@
 /** Private stdio browser fixture; each process owns independent state. */
-import { appendFileSync, existsSync, watch } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -21,13 +21,15 @@ lines.on('line', line => {
       if (mode === 'hold') return
       {
         const respond = () => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Legacy browser fixture' } }) + '\n')
-        if (mode === 'gate' && !existsSync(join(root, 'release'))) {
-          const watcher = watch(root, () => {
-            if (!existsSync(join(root, 'release'))) return
-            watcher.close()
+        const release = join(root, 'release')
+        if (mode === 'gate' && !existsSync(release)) {
+          // The test controls this file directly. The fixture must also see its creation when a watch event is lost.
+          const pending = setInterval(() => {
+            if (!existsSync(release)) return
+            clearInterval(pending)
             respond()
-          })
-          if (existsSync(join(root, 'release'))) { watcher.close(); respond() }
+          }, 20)
+          pending.unref()
         } else respond()
       }
       break

@@ -183,3 +183,57 @@ export async function nativePreparationLoaderChecks(ctx: Context, origin: string
     expect(native.prepare).not.toHaveBeenCalled()
   } finally { ctx.set('dsBotSlarkNativeRoom', undefined) }
 }
+
+/** Verify that the Loader's private route dispatches only the exact native room command.
+ * @param ctx Loader-mounted services.
+ * @param origin Owned loopback server.
+ */
+export async function nativeRoomOperationLoaderChecks(ctx: Context, origin: string): Promise<void> {
+  const roomId = 'native-room', memberId = '10000000-0000-4000-8000-000000000001', cycle = 3
+  const groupId = '40000000-0000-4000-8000-000000000004', turnId = '30000000-0000-4000-8000-000000000003'
+  const projectId = 'project-1', agentId = 'agent-1', name = 'Guide'
+  const base = { room_id: roomId, member_id: memberId, cycle }
+  const coordinates = { roomId, memberId, cycle }
+  const resultFields = { group_id: groupId, turn_id: turnId, turn_order: 1, trigger_room_seq: 2,
+    project_id: projectId, agent_id: agentId, reply_message_id: 'reply-1', status: 'completed',
+    result_digest: 'a'.repeat(64), chunk_index: 0, chunk_count: 1, chunk_text: 'Complete', chunk_digest: 'b'.repeat(64) }
+  const cases = [
+    { method: 'joinAgent', command: { operation: 'join', ...base, group_id: groupId, project_id: projectId, agent_id: agentId, name },
+      input: { ...coordinates, groupId, projectId, agentId, name }, reply: { state: 'joined', joined_room_seq: 0 } },
+    { method: 'roomMessages', command: { operation: 'messages', ...base, after_seq: 0, limit: 1 },
+      input: { ...coordinates, afterSeq: 0, limit: 1 }, reply: { state: 'ok', room_id: roomId, next_seq: 0, last_seq: 0, messages: [] } },
+    { method: 'roomTurns', command: { operation: 'turns', ...base, after_seq: 0, limit: 1 },
+      input: { ...coordinates, afterSeq: 0, limit: 1 }, reply: { state: 'turns', ...base, group_id: groupId, next_seq: 0, turns: [] } },
+    { method: 'acknowledgeTurns', command: { operation: 'turn-ack', ...base, turn_ids: [turnId] },
+      input: { ...coordinates, turnIds: [turnId] }, reply: { state: 'turns_acknowledged', turn_ids: [turnId] } },
+    { method: 'acknowledgeMessages', command: { operation: 'ack', ...base, through_seq: 2 },
+      input: { ...coordinates, throughSeq: 2 }, reply: { state: 'acknowledged', through_seq: 2 } },
+    { method: 'appendAgentResultChunk', command: { operation: 'agent-result-chunk', ...base, ...resultFields },
+      input: { ...coordinates, groupId, turnId, turnOrder: 1, triggerRoomSeq: 2, projectId, agentId,
+        replyMessageId: 'reply-1', status: 'completed', resultDigest: resultFields.result_digest, chunkIndex: 0,
+        chunkCount: 1, chunkText: 'Complete', chunkDigest: resultFields.chunk_digest },
+      reply: { state: 'recorded', turn_id: turnId, chunk_index: 0, room_seq: 3 } },
+    { method: 'leaveAgent', command: { operation: 'leave', ...base },
+      input: coordinates, reply: { state: 'left', left_room_seq: 3 } },
+  ]
+  const service = Object.fromEntries(cases.map(item => [item.method, vi.fn(async () => item.reply)]))
+  const nonce = Buffer.alloc(32, 10).toString('base64url')
+  const post = (command: object, authorization = `Bearer ${'A'.repeat(43)}`) =>
+    fetch(`${origin}/internal/desktop-native-room-operations`, { method: 'POST',
+      headers: { authorization, 'content-type': 'application/json', 'x-dsh-native-drain': nonce },
+      body: JSON.stringify(command) })
+  try {
+    const leave = { operation: 'leave', ...base }
+    expect((await post(leave)).status).toBe(422)
+    ctx.set('dsBotSlarkNativeRoom', service)
+    expect((await post(leave, 'Bearer other')).status).toBe(403)
+    expect(service.leaveAgent).not.toHaveBeenCalled()
+    for (const item of cases) {
+      const response = await post(item.command)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('x-dsh-native-settled')).toBe(nonce)
+      expect(await response.json()).toEqual(item.reply)
+      expect(service[item.method]).toHaveBeenCalledExactlyOnceWith(item.input)
+    }
+  } finally { ctx.set('dsBotSlarkNativeRoom', undefined) }
+}

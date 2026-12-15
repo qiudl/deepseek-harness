@@ -1197,9 +1197,8 @@ export class SessionController extends TypertRemoteService {
     supported: boolean
     record: CollaborationExecutionRecord | null
   }> {
-    const parsed = parseRuntimeEntryAnalysisCommand({ action: 'root_execution_journal', purpose: 'runtime_entry', operation: value })
-    if (parsed.action !== 'root_execution_journal') throw Error('runtime_entry_execution_invalid')
-    const operation = parsed.operation, host = this.ctx.get('runtimeEntryConsumerHost'), owned = AbortSignal.any([signal, this.collaborationLifetime.signal])
+    const { operation } = parseRuntimeEntryAnalysisCommand({ action: 'root_execution_journal', purpose: 'runtime_entry', operation: value })
+    const host = this.ctx.get('runtimeEntryConsumerHost'), owned = AbortSignal.any([signal, this.collaborationLifetime.signal])
     const sessionId = SessionId(operation.target.session_id), workspaceId = WorkspaceId(operation.target.workspace_id)
     const agent = this.ctx.agents.get(sessionId), session = this.ctx.sessions.get(sessionId),
       workspace = this.ctx.workspaceRegistry.get(workspaceId)
@@ -1227,9 +1226,8 @@ export class SessionController extends TypertRemoteService {
       && record.root.source_digest === header.source_snapshot_digest && record.receipt.invocation_id === header.invocation_id
       && record.selection.plan_id === header.plan_id && record.selection.task_id === header.task_id
       && record.selection.task_revision === header.task_revision)
-    if (matches.length !== 1) throw Error('runtime_entry_execution_missing')
-    const execution = matches[0]
-    if (!execution) throw Error('runtime_entry_execution_missing')
+    const [execution, duplicate] = matches
+    if (execution === undefined || duplicate !== undefined) throw Error('runtime_entry_execution_missing')
     const consumers = await this.openConsumptionJournal(); current()
     const existing = consumers.read({ namespace_id: header.namespace_id, root_task_id: execution.root.root_task_id,
       root_trace_id: execution.root.root_trace_id, execution_command_id: execution.execution_command_id,
@@ -1240,7 +1238,7 @@ export class SessionController extends TypertRemoteService {
     const snapshot = await host.readLoadedSession(agent); current()
     if (!snapshot || snapshot.session !== session || !snapshot.isCurrent() || snapshot.prefixLogDigest === undefined)
       return { supported: false, record: null }
-    return { supported: true, record: matches[0] ?? null }
+    return { supported: true, record: execution }
   }
 
   /** Read the original native candidate's consumer identity without restoring an Agent or reading feedback bodies.

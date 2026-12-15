@@ -1,5 +1,6 @@
 import { DesktopRemoteTerminalStreams } from '../src/desktop-remote-terminal-stream.ts'
 import { DesktopSessionControl } from '../src/desktop-session-control.ts'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -21,6 +22,81 @@ function responseFixture<T extends object>(value: T): T & ServerResponse {
 }
 
 describe('Desktop remote UI read-only bridge', () => {
+  const botId = 'main', roomId = 'room-1', sessionId = 'own-main'
+  const messageAttachment = { botId, sessionId, eventSeq: 7, attachmentId: `sha256:${'a'.repeat(64)}` }
+
+  it.each([
+    ['bot/rooms', { afterRoomId: '', limit: 1 }, 'Bot room reader'],
+    ['bot/room-history', { roomId, afterSeq: 0, limit: 1 }, 'Bot room history reader'],
+    ['bot/room-details', { roomId }, 'Bot room details reader'],
+    ['bot/settings', { botId }, 'Bot settings reader'],
+    ['bot/memory', { botId, cursor: null, limit: 20, summarize: false }, 'Bot memory reader'],
+    ['bot/room-memory', { roomId, cursor: null, limit: 20, summarize: false }, 'group memory reader'],
+    ['bot/schedules', { cursor: null, limit: 20 }, 'Bot schedules reader'],
+    ['bot/schedule-history', { sessionId, id: 'task-1', limit: 20, before: null }, 'Bot schedule history reader'],
+    ['bot/about', { fresh: true }, 'Bot About reader'],
+    ['bot/usage', { rangeDays: 7, timeZone: 'UTC', cursor: null, limit: 20 }, 'Bot usage reader'],
+    ['bot/general', {}, 'Bot general settings reader'],
+    ['bot/providers', {}, 'Bot provider reader'],
+    ['bot/connectors', {}, 'Bot connector reader'],
+    ['bot/feedback', {}, 'Bot feedback reader'],
+    ['bot/feedback-log', { offset: 0, digest: null }, 'Bot feedback log reader'],
+    ['bot/secrets', { after: '', limit: 50 }, 'Bot secrets reader'],
+    ['bot/capability-library', { after: '', limit: 20 }, 'Bot capability library reader'],
+    ['bot/folders', { botId, path: null }, 'Bot folder reader'],
+    ['bot/avatar', { botId, offset: 0 }, 'Bot avatar reader'],
+    ['bot/attachment-preview', { ...messageAttachment, offset: 0 }, 'Bot attachment preview reader'],
+    ['bot/attachment-download-open', messageAttachment, 'Bot attachment download'],
+    ['bot/attachment-download-read', { transferId: '11111111-1111-4111-8111-111111111111', offset: 0 }, 'Bot attachment download'],
+  ] as const)('refuses %s when its dedicated Worker reader is unavailable', async (endpoint, args, reader) => {
+    const invoke = vi.fn()
+    const executor = new DesktopRemoteUiExecutor(gatewayFixture({ invoke }), () => [])
+    await expect(executor.execute(endpoint, { args }, new AbortController().signal))
+      .rejects.toThrow(`desktop remote UI: ${reader} unavailable`)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('routes bounded feedback, Secrets metadata and capability pages through their dedicated Worker readers', async () => {
+    const invoke = vi.fn()
+    const logBytes = Buffer.from('x'.repeat(48_000) + 'tail')
+    const logArgs = { offset: 48_000, digest: createHash('sha256').update(logBytes).digest('hex') }
+    const log = { digest: logArgs.digest, total: logBytes.length,
+      chunk: logBytes.subarray(logArgs.offset).toString('base64'), nextOffset: null }
+    const secret = { name: 'API_KEY', purpose: 'build', scope: 'all', requestedBy: null,
+      createdAt: 1, updatedAt: 2, lastUsedAt: null }
+    const secrets = { entries: [secret], nextCursor: null }
+    const capabilities = { revision: 4, entries: [], nextCursor: null }
+    const readLog = vi.fn(async (): Promise<unknown> => log)
+    const readSecrets = vi.fn(async (): Promise<unknown> => secrets)
+    const readCapabilities = vi.fn(async (): Promise<unknown> => capabilities)
+    const executor = new DesktopRemoteUiExecutor(gatewayFixture({ invoke }), () => [],
+      undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, readLog, readSecrets, readCapabilities)
+    const signal = new AbortController().signal
+    const reads = [
+      ['bot/feedback-log', logArgs, readLog, log, { ...log, digest: 'f'.repeat(64) }, 'invalid_bot_feedback_log_result'],
+      ['bot/secrets', { after: '', limit: 50 }, readSecrets, secrets,
+        { ...secrets, entries: [{ ...secret, value: 'fixture-secret' }] }, 'invalid_bot_secrets_result'],
+      ['bot/capability-library', { after: '', limit: 20 }, readCapabilities, capabilities,
+        { ...capabilities, nextCursor: 'different-page' }, 'invalid_bot_capabilities_result'],
+    ] as const
+    for (const [endpoint, args, read, value, invalid, error] of reads) {
+      await expect(executor.execute(endpoint, { args }, signal)).resolves.toEqual(value)
+      expect(read).toHaveBeenCalledWith(args, signal)
+      read.mockResolvedValueOnce(invalid)
+      await expect(executor.execute(endpoint, { args }, signal)).rejects.toThrow(error)
+    }
+    const cancelled = new AbortController()
+    readLog.mockImplementationOnce(async () => {
+      cancelled.abort(Error('read cancelled'))
+      return log
+    })
+    await expect(executor.execute('bot/feedback-log', { args: logArgs }, cancelled.signal)).rejects.toThrow('read cancelled')
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
   it('reads only an existing Bot own-chat selection and never invokes the generic gateway', async () => {
     const invoke = vi.fn(), read = vi.fn(async () => ({ revision: 4, defaultBotId: 'z',
       bot: { botId: 'z', actorRef: 'deepseek-bot:z', displayName: 'Main Bot', sessionId: 'current-part' } }))

@@ -222,6 +222,25 @@ it('rejects mismatched scope/project/coordinator/partition and command/digest', 
   ])
     assert.throws(() => codec.parseHostTaskCoordinationScope({ ...original.directive.scope, canonicalRef }))
 })
+it('rejects invalid scope identifiers, issuer origins and reference tags', () => {
+  const scope = vectors.inputs[0].directive.scope
+  for (const patch of [
+    { botId: '../bot' },
+    { environmentKey: 'e'.repeat(129) },
+    { accountIssuer: 'https://[' },
+    { accountIssuer: 'https://issuer.example/account' },
+    { canonicalRef: null },
+    { canonicalRef: { kind: 'unsupported' } },
+    { fromCoordinatorRef: { side: 'unsupported' } },
+  ])
+    assert.throws(() => codec.parseHostTaskCoordinationScope({ ...scope, ...patch }), /invalid_task_coordination/u)
+})
+it('rejects a fence receipt whose key does not match its installation', () => {
+  assert.throws(
+    () => codec.parseHostTaskCoordinationFenceAck({ ...vectors.fenceAcks[0]!, keyId: uuid }),
+    /invalid_task_coordination/u,
+  )
+})
 it('rejects cross-purpose, wrong audience/schema, unsupported command/grant and raw bodies', () => {
   const d = vectors.inputs[0].directive
   for (const change of [
@@ -422,6 +441,7 @@ it('hashes the full inventory independently of page order and never truncates th
   )
   assert.throws(() => codec.hostTaskCoordinationInventoryDigest([items[0], items[0]]))
   assert.throws(() => codec.hostTaskCoordinationInventoryDigest([{ ...items[0], body: 'forbidden' }]))
+  assert.throws(() => codec.hostTaskCoordinationInventoryDigest([{ ...items[0], kind: 'unsupported' }]))
   const sparse = [items[0], items[1]]
   Reflect.deleteProperty(sparse, '0')
   assert.throws(() => codec.hostTaskCoordinationInventoryDigest(sparse))

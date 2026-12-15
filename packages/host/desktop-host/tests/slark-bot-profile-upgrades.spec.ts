@@ -26,7 +26,7 @@ const posixIt = it.skipIf(process.platform === 'win32') // These are the POSIX p
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 type Failure = 'none' | 'install' | 'after-activation' | 'after-selection' | 'rollback-interrupted' | 'store-loss' | 'preparation' | 'revoked'
 
-async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind: 'local-anonymous' | 'account' = 'local-anonymous', legacy = false) {
+async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind: 'local-anonymous' | 'account' = 'local-anonymous', legacy = false, sourceManifestVersion = sourceVersion) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bot-profile-upgrade-')))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const uid = process.getuid!(), profileRoot = join(root, 'profile'), control = join(root, 'control')
@@ -37,7 +37,8 @@ async function fixture(failure: Failure = 'none', sourceVersion = '0.2.0', kind:
   const source = async (version: string, target: boolean) => {
     const staging = join(root, `code-${version}`), pkg = join(staging, 'package')
     await mkdir(join(pkg, 'src/host'), { recursive: true, mode: 0o700 })
-    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'ds-bot', version, type: 'module', dsh: { bundle: { patch: 'cordis.patch.yml' } } }), { mode: 0o600 })
+    const manifestVersion = target ? version : sourceManifestVersion
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'ds-bot', version: manifestVersion, type: 'module', dsh: { bundle: { patch: 'cordis.patch.yml' } } }), { mode: 0o600 })
     await writeFile(join(pkg, 'cordis.patch.yml'), '- insert: [{id: bot, name: ds-bot}]\n', { mode: 0o600 })
     await writeFile(join(pkg, 'src/host/constants.js'), 'export const TEXT_KEPT=2000\n', { mode: 0o600 })
     await writeFile(join(pkg, 'src/host/store.js'), `import {readFile,writeFile} from 'node:fs/promises';
@@ -231,14 +232,73 @@ posixIt('requires explicit legacy upgrade intent and preserves the original acco
   expect(hash(await readFile(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`)))).toBe(f.old.sha256)
 })
 
-posixIt('refuses a legacy lockfile pointing at a different archive before any Profile write', async () => {
+posixIt.each([
+  ['different archive path', (value: string) => value.replace(/version: .*$/mu, 'version: "file:elsewhere.tgz"')],
+  ['wrong lockfile schema', (value: string) => value.replace("lockfileVersion: '9.0'", "lockfileVersion: '6.0'")],
+  ['changed declared source', (value: string) => value.replace(/specifier: .*$/mu, 'specifier: "file:different-bot.tgz"')],
+  ['registry version', (value: string) => value.replace(/version: .*$/mu, 'version: "0.3.8"')],
+  ['invalid UTF-8', (value: string) => Buffer.concat([Buffer.from(`${value}# invalid comment byte `), Buffer.from([0xff, 0x0a])])],
+] as const)('refuses %s during legacy Bot rollback verification', async (_reason, corrupt) => {
   const f = await fixture('none', '0.3.8-slark.0', 'account', true)
   const lock = join(f.web, 'pnpm-lock.yaml')
-  const content = await readFile(lock, 'utf8')
-  await writeFile(lock, content.replace(/version: .*$/mu, 'version: "file:elsewhere.tgz"'))
+  const original = await readFile(lock, 'utf8')
+  const invalid = corrupt(original)
+  expect(invalid).not.toEqual(original)
+  await writeFile(lock, invalid)
   await expect(f.start(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
   expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
-  expect(await readFile(join(f.originalHome, 'state.json'), 'utf8')).toBe(f.original)
+  await expect(readFile(join(f.originalHome, 'state.json'), 'utf8')).resolves.toBe(f.original)
+  await expect(readFile(lock)).resolves.toEqual(typeof invalid === 'string' ? Buffer.from(invalid) : invalid)
+  await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+posixIt('reads the catalog-owned legacy archive and refuses an identical copy at another path', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+  const archive = await readFile(f.old.file)
+  const catalog = f.options.catalog
+  const ownedSource = `file:${relative(f.web, f.old.file)}`
+  const owned = catalog.legacyBotArchive(ownedSource, f.web)
+  expect(owned?.plugin).toMatchObject({ name: 'ds-bot', version: f.old.version, sha256: f.old.sha256 })
+  expect(owned?.bytes).toEqual(archive)
+
+  const foreignCopy = join(f.root, 'ds-bot-' + f.old.version + '.tgz')
+  await cp(f.old.file, foreignCopy)
+  expect(await readFile(foreignCopy)).toEqual(archive)
+  for (const source of [
+    `file:${foreignCopy}`,
+    `file:${f.old.file}missing`,
+    `ds-bot@${f.old.version}`,
+    `file:${f.old.file}\0`,
+  ]) {
+    expect(catalog.legacyBotArchive(source, f.web)).toBeUndefined()
+  }
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+  await expect(readFile(join(f.originalHome, 'state.json'), 'utf8')).resolves.toBe(f.original)
+})
+
+posixIt('refuses a legacy embedding whose catalog digest disagrees with the current catalog', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', true)
+  const path = join(f.root, 'Slark.app/Contents/Resources/dsh-default-plugins/catalog.v1.json')
+  const original = await readFile(path, 'utf8')
+  expect(original).toContain(f.old.sha256)
+  await writeFile(path, original.replace(f.old.sha256, '0'.repeat(64)))
+  await expect(f.start(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+  await expect(readFile(join(f.originalHome, 'state.json'), 'utf8')).resolves.toBe(f.original)
+  await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+posixIt('rejects a legacy rollback archive whose package version disagrees with its catalog', async () => {
+  const f = await fixture('none', '0.3.8-slark.0', 'account', true, '0.3.7')
+  const ownedSource = `file:${relative(f.web, f.old.file)}`
+  expect(f.options.catalog.legacyBotArchive(ownedSource, f.web)?.plugin).toMatchObject({
+    name: 'ds-bot', version: f.old.version, sha256: f.old.sha256,
+  })
+
+  await expect(f.start(true)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+
+  expect(f.calls()).toEqual({ installCalls: 0, rollbackCalls: 0 })
+  await expect(readFile(join(f.originalHome, 'state.json'), 'utf8')).resolves.toBe(f.original)
   await expect(stat(join(f.web, '.bundled-plugins', `${f.old.sha256}.tgz`))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 

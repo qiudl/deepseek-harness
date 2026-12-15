@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
@@ -678,6 +679,23 @@ describe('PythonPtcRuntime — seam descriptors and misuse', () => {
 })
 
 describe('PythonPtcRuntime — process identity', () => {
+  it('reads the proc start time after a process name containing a closing parenthesis', () => {
+    const pid = 1234
+    const fields = ['S', ...Array.from({ length: 18 }, () => '0'), '883221', '0']
+    const read = vi.spyOn(fs, 'readFileSync').mockReturnValueOnce(`${pid} (fixture ) command) ${fields.join(' ')}`)
+      .mockImplementationOnce(() => { throw Error('fixture process exited') })
+    const platform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      expect(readProcessStart(pid)).toBe('883221')
+      expect(readProcessStart(pid)).toBeUndefined()
+      expect(read.mock.calls).toEqual([[`/proc/${pid}/stat`, 'utf8'], [`/proc/${pid}/stat`, 'utf8']])
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+      read.mockRestore()
+    }
+  })
+
   it('reads a live process start time and distinguishes it from an absent pid', () => {
     // The teardown guard signals `-child.pid` with a RAW `process.kill`, which
     // (unlike `child.kill()`) has no handle check, so it would reach a recycled

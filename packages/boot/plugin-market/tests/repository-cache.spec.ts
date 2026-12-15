@@ -182,10 +182,13 @@ it('stops a fetch once the repository grows past its limit, and deletes the repo
 })
 
 it('refuses a repository that a completed fetch left past its limit', async () => {
-  // Distinct files make distinct trees, so the fetch adds one tree object per directory.
-  const source = repository('e2', Object.fromEntries(Array.from({ length: 1000 }, (_value, index) => [`dir${String(index)}/f.txt`, String(index)])))
+  // Distinct names keep the tree itself over the limit even when the fetch omits every blob.
+  const treeEntries = Object.fromEntries(Array.from({ length: 96 }, (_, index) =>
+    [`${createHash('sha512').update(String(index)).digest('hex')}.txt`, 'shared contents']))
+  const source = repository('e2', { ...treeEntries, 'README.md': 'readable' })
   const repositories = cache({ maxRepositoryBytes: 4096, sizePollMs: 3_600_000 })
-  await expect(repositories.read(source.url, source.commit, 'dir0/f.txt', 100, signal)).rejects.toMatchObject({ reason: 'too-large' })
+  await expect(repositories.read(source.url, source.commit, 'README.md', 100, signal)).rejects.toMatchObject({ reason: 'too-large' })
+  await repositories.settled()
   expect(readdirSync(join(root, 'cache'))).toEqual([])
 })
 

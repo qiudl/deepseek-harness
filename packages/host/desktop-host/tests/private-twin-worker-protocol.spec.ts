@@ -135,3 +135,39 @@ it('transports only bounded Slark read invocations and replies through the claim
   }
   expect(() => parsePrivateTwinWorkerResult({ ...result, result: { content: '字'.repeat(65_536) } })).toThrow()
 })
+
+it('associates a reservation acknowledgment with the original Worker command', () => {
+  const reserve = { operation: 'reserve', ticket, receipt: Buffer.alloc(32, 71).toString('base64url') } as const
+  expect(parsePrivateTwinWorkerCommand(reserve)).toEqual(reserve)
+  expect(parsePrivateTwinWorkerReply(reserve, { reserved: true })).toEqual({ reserved: true })
+  expect(() => parsePrivateTwinWorkerReply(reserve, { reserved: false }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerReply(reserve, { completed: true }))
+    .toThrow('invalid_private_twin_worker_frame')
+})
+
+it('keeps the original attestation failure reason in the closed Worker result', () => {
+  const rejected = { state: 'unavailable', code: 'parent_rejected' }
+  const unavailable = { ...rejected, reason: 'main_bot_attestation_unavailable' }
+  expect(parsePrivateTwinWorkerResult(rejected)).toEqual(rejected)
+  expect(parsePrivateTwinWorkerResult(unavailable)).toEqual(unavailable)
+  expect(() => parsePrivateTwinWorkerResult({ ...rejected, reason: 'unknown' }))
+    .toThrow('invalid_private_twin_worker_frame')
+  expect(() => parsePrivateTwinWorkerResult({ ...unavailable, code: 'twin_offline' }))
+    .toThrow('invalid_private_twin_worker_frame')
+})
+
+it('carries receipt recovery only on Worker replies to an opted-in claim', () => {
+  const recover = { operation: 'claim', receiptRecovery: true } as const
+  expect(parsePrivateTwinWorkerCommand(recover)).toEqual(recover)
+  for (const request of [
+    { ...source, operation: 'send', content: 'recover the original receipt', receiptRecovery: true },
+    { ...source, operation: 'read', receipt: ticket, receiptRecovery: true },
+  ]) {
+    expect(parsePrivateTwinWorkerReply(recover, { request })).toEqual({ request })
+    expect(() => parsePrivateTwinWorkerReply(claim, { request }))
+      .toThrow('invalid_private_twin_worker_frame')
+    expect(() => parsePrivateTwinWorkerReply(recover, { request: { ...request, receiptRecovery: false } }))
+      .toThrow('invalid_private_twin_worker_frame')
+  }
+})

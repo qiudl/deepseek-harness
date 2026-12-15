@@ -15,6 +15,8 @@ import LlmRuntime, { LlmAdapter, ToolCallId, createUserMessage } from '@deepseek
 import type { GenerateOptions, PreparedAdapterCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CollaborationExecutionCommandId } from '@deepseek-ai/dsh-api-session-controller/src/collaboration-root-execution-journal.ts'
+import type { CollaborationTaskExecutions } from '@deepseek-ai/dsh-api-session-controller/src/collaboration-task-coordination.ts'
+import { collaborationTaskDurabilityProjection } from '@deepseek-ai/dsh-api-session-controller/src/collaboration-task-durability.ts'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
@@ -54,7 +56,7 @@ class OneNativeCall extends LlmAdapter {
 
 it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'composition_unsupported',
   'composition_native', 'executor_replaced', 'executor_disposed', 'executor_frozen', 'executor_accessor', 'executor_nonconfigurable', 'executor_custom',
-  'executor_owned', 'executor_changed_prestart', 'provider_removed_prestart', 'executor_overwritten', 'executor_removed', 'binding_conflict', 'early_finish', 'flush_denied', 'tampered_call_id', 'unknown_tool', 'parallel', 'allowed'] as const)('closes an already-prepared call at %s before its body despite an awaited wrapper replacing its signal', async (mode) => {
+  'executor_owned', 'executor_changed_prestart', 'provider_removed_prestart', 'executor_overwritten', 'executor_removed', 'binding_conflict', 'early_finish', 'flush_denied', 'result_not_durable', 'tampered_call_id', 'unknown_tool', 'parallel', 'allowed'] as const)('observes native call admission and settlement at %s despite an awaited wrapper replacing its signal', async (mode) => {
   const root = await mkdtemp(join(tmpdir(), 'req0006-task-drain-loader-')), cwd = await realpath(root)
   const ctx = new Context(), entered = barrier(), release = barrier(), dispatched = barrier()
   const bodies = new Map<string, number>(), prepared = new Set<string>()
@@ -139,7 +141,25 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
   const parent = mode === 'account' ? await taskFixture() : undefined
   let view = Object.freeze({ commandId: brandString<CollaborationExecutionCommandId>('original-command'),
     sessionId: SessionId('root-a'), turn: 1, signal: currentSignal })
-  const reader = { read: (sessionId: SessionId, turn: number) => sessionId === view.sessionId && turn === view.turn ? view : null }
+  const reader: CollaborationTaskExecutions = {
+    read: (sessionId, turn) => sessionId === view.sessionId && turn === view.turn ? view : null,
+  }
+  if (mode === 'result_not_durable') {
+    const projection = await ctx.sessionProjections.register(collaborationTaskDurabilityProjection)
+    reader.captureDurable = async (commandId, agent) => {
+      expect(commandId).toBe(view.commandId)
+      expect(agent.id).toBe(view.sessionId)
+      const durable = await ctx.agentLoop.readOriginalInvocationEntrySession(agent)
+      if (!durable?.prefixLogDigest) throw Error('missing fixture durable Session prefix')
+      const state = projection.stateOf(agent.session)
+      // The observer sees the call coordinate before its result is acknowledged.
+      const observed = state.end === null ? { ...state, pairs: state.pairs.map(pair => ({
+        ...pair, resultSeq: null, resultDigest: null,
+      })) } : state
+      return { turn: view.turn, eventCount: durable.logOffset, prefixDigest: durable.prefixLogDigest,
+        state: observed, isCurrent: () => durable.isCurrent() }
+    }
+  }
   const removeReader = ctx.provide('collaborationTaskExecutions', reader)
   ctx.tools.guard((exec) => {
     if (exec.agent) prepared.add(exec.agent.id)
@@ -242,7 +262,8 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     // An unrelated old completion cannot discard the original request's retained restriction.
     await ctx.serial('task-coordination/consumer-finished', { ...startIdentity, signal: new AbortController().signal })
   }
-  const allowed = mode === 'flush_denied' || mode === 'allowed' || mode === 'composition_native' || mode === 'binding_conflict' || mode === 'parallel' || mode === 'executor_owned'
+  const allowed = mode === 'flush_denied' || mode === 'result_not_durable' || mode === 'allowed' || mode === 'composition_native'
+    || mode === 'binding_conflict' || mode === 'parallel' || mode === 'executor_owned'
   const start = async () => {
     await ctx.serial('task-coordination/consumer-start', { commandId: view.commandId, agent: a, signal: currentSignal })
     a.followup(createUserMessage({ content: [{ type: 'text', text: 'start original root A' }], source: { kind: 'user' } }))
@@ -252,6 +273,10 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
       const outsideAdmission = await ctx.tools.execute({ agent: a, log: { turn: 1, step: 0 }, signal: currentSignal,
         calls: [{ type: 'tool-call', id: ToolCallId('conditional-outside-admission'), name: 'conditional_step', arguments: '{}' }] })
       expect(outsideAdmission.results[0]?.result.isError).toBe(true)
+    }
+    if (mode === 'result_not_durable') {
+      expect(native.calls(view.commandId).map(call => call.state)).toEqual(['returned_not_durable'])
+      await expect(ctx.serial('task-coordination/consumer-settling', startIdentity)).rejects.toThrow('result_not_durable')
     }
     await ctx.serial('task-coordination/consumer-finished', { commandId: view.commandId, agent: a, signal: currentSignal })
   }

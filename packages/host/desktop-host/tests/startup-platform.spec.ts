@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { generateKeyPairSync } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import {
   startConfiguredDesktopHostApplication,
@@ -102,6 +103,50 @@ describe('Desktop Host platform startup', () => {
     await expect(startConfiguredDesktopHostApplication(input)).rejects.toBeDefined()
   })
 
+  it('passes configured runtime policies to the Windows startup adapter without changing the JSON', async () => {
+    const { publicKey } = generateKeyPairSync('ed25519')
+    const keyring = {
+      version: 1,
+      environmentId: '11111111-1111-4111-8111-111111111112',
+      issuer: 'https://slark.example.test',
+      keys: [{
+        kid: 'dsh-assertion-startup-fixture',
+        publicKeyPem: publicKey.export({ format: 'pem', type: 'spki' }),
+        validFrom: 1,
+        validUntil: 2_000_000_000_000,
+      }],
+    }
+    const policies = {
+      runtimeEntryOriginsJson: JSON.stringify({
+        schemaVersion: 1,
+        implementationDigest: '5'.repeat(64),
+        compositionDigest: '6'.repeat(64),
+        artifactPins: [
+          { path: `${root}\\runtime-entry.js`, sha256: '5'.repeat(64) },
+          { path: `${root}\\runtime-entry-journal.js`, sha256: '6'.repeat(64) },
+        ],
+      }),
+      botGroupPublicKeyringsJson: JSON.stringify([keyring]),
+      taskCoordinationEnvironmentsJson: JSON.stringify([
+        { audience: 'urn:slark:task-coordination:v1', environmentKey: 'production', keyring },
+      ]),
+      projectOperationMemoryEnvironmentsJson: JSON.stringify([
+        { audience: 'urn:slark:project-memory:v1', environmentKey: 'production', keyring },
+      ]),
+    }
+    const startupReached = Error('Windows startup adapter reached')
+    const startWindows = vi.fn(async (_config: WindowsDesktopHostPrivateFileConfig) => {
+      throw startupReached
+    })
+
+    await expect(startConfiguredDesktopHostApplication(Object.assign(config(), policies), {
+      platform: 'win32',
+      startWindows,
+    })).rejects.toBe(startupReached)
+
+    expect(startWindows).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(policies))
+  })
+
   it('owns the selected application for exactly one Cordis effect lifetime', async () => {
     const close = vi.fn(async () => undefined)
     let dispose: (() => Promise<void>) | undefined
@@ -142,6 +187,18 @@ describe('Desktop Host platform startup', () => {
     expect(windowsDesktopHostConfig(config())).not.toHaveProperty('enablePrivateTwin')
     expect(windowsDesktopHostConfig(Object.assign({}, config(), { enablePrivateTwin: false })))
       .not.toHaveProperty('enablePrivateTwin')
+  })
+
+  it('forwards configured authority projections to Windows and keeps unconfigured projections absent', () => {
+    const authority = {
+      runtimeEntryOriginsJson: '{"schemaVersion":1,"origins":[]}',
+      botGroupPublicKeyringsJson: '[]',
+      taskCoordinationEnvironmentsJson: '[{"environmentId":"task-coordination"}]',
+      projectOperationMemoryEnvironmentsJson: '[{"environmentId":"project-memory"}]',
+    } satisfies Partial<Config>
+    expect(windowsDesktopHostConfig(Object.assign({}, config(), authority))).toMatchObject(authority)
+    const minimal = windowsDesktopHostConfig(config())
+    for (const key of Object.keys(authority)) expect(minimal).not.toHaveProperty(key)
   })
 
   it.each([

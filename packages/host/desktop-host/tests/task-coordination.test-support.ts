@@ -91,11 +91,12 @@ export async function taskFixture() {
     version: 1 as const, environmentId: account.authorityEnvironmentId, issuer: 'https://cloud.test', keys: [{ kid: 'dsh-assertion-fixture-task-key',
       publicKeyPem: cloud.publicKey.export({ format: 'pem', type: 'spki' }).toString(), validFrom: time.value - 1000,
       validUntil: time.value + 3600000 }] } }
-  const create = (command: unknown, scopeValue: unknown = scope): HostTaskCoordinationInput => {
+  const create = (command: unknown, scopeValue: unknown = scope,
+    nonce = randomBytes(32).toString('base64url')): HostTaskCoordinationInput => {
     const operation = (command as HostTaskCoordinationCommands).operation
     const selectedScope = { ...parseHostTaskCoordinationScope(scopeValue), acceptedCoordinationEpoch: operation === 'attach' ? '1' : '2' }
     const directive = { schemaVersion: 1, purpose: 'task_coordination', issuer: environment.keyring.issuer, keyId: 'dsh-assertion-fixture-task-key',
-      requestId: randomUUID(), nonce: randomBytes(32).toString('base64url'), issuedAt: time.value, expiresAt: time.value + 15000,
+      requestId: randomUUID(), nonce, issuedAt: time.value, expiresAt: time.value + 15000,
       audience: environment.audience, scope: selectedScope, scopeDigest: hostTaskCoordinationScopeDigest(selectedScope),
       floorDigest: hostTaskCoordinationFloorDigest(selectedScope), accountBindingId: account.accountBindingHandle,
       accountBindingVersion: account.authorityBindingVersion, peer, operation,

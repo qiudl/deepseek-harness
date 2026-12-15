@@ -19,7 +19,7 @@ import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-a
 import { RuntimeEntryConsumer } from '../src/runtime-entry-consumer.ts'
 import { type RuntimeEntryOriginalMetadata } from '../src/runtime-entry.ts'
 import { DesktopRuntimeEntryOrigin } from '../../../bundle/web-app/src/desktop-runtime-entry-origin.ts'
-import { RuntimeEntryJournal } from '../src/runtime-entry-journal.ts'
+import { readRuntimeEntryWitnessByAttempt, RuntimeEntryJournal } from '../src/runtime-entry-journal.ts'
 import { openRuntimeEntryFeedbackMetadata } from '../src/runtime-entry-feedback-metadata.ts'
 import { openCollaborationConsumptionJournal } from '../src/collaboration-consumption-journal.ts'
 import { openCollaborationSourceJournal, describeCollaborationSource,
@@ -216,6 +216,41 @@ it.each(['unsupported', 'cancelled', 'changed', 'no_header',
   expect(h.counts()).toEqual({ grants: 0, bodyReads: 0 })
   expect(h.consumers.records()).toHaveLength(0)
   expect(h.journal.count()).toBe(0)
+})
+it('refuses a driver that provides the entry method without its generation', async () => {
+  const h = await harness()
+  const legacy = new Proxy(h.agent, {
+    has: (target, key) => key !== 'originalInvocationEntryGeneration' && Reflect.has(target, key),
+  })
+  expect('startOriginalInvocationEntry' in legacy).toBe(true)
+  expect(await h.consumer.prepare({ ...h.args, agent: legacy })).toEqual({ kind: 'unsupported' })
+  expect(h.counts()).toEqual({ grants: 0, bodyReads: 0 })
+  expect(h.consumers.records()).toHaveLength(0)
+})
+
+it('returns the committed start receipt when the post-idle reader has no result', async () => {
+  const h = await harness(), prepared = await h.consumer.prepare(h.args)
+  if (prepared.kind !== 'prepared') throw Error('missing preparation')
+  const read = vi.spyOn(h.consumers, 'read')
+  onTestFinished(() => { read.mockRestore() })
+  const beforeWake = vi.fn()
+  const original = await h.startOptions.requestOriginalMetadata(prepared.record.command)
+  const result = await prepared.start({ ...h.startOptions,
+    requestOriginalMetadata: async () => original, beforeWake,
+    afterIdle: async () => { read.mockReturnValueOnce(undefined) },
+  })
+  const committed = h.consumers.read(prepared.binding)
+  expect(committed).toMatchObject({ state: 'started' })
+  expect(result).toMatchObject({ kind: 'started', record: committed })
+  expect(beforeWake).toHaveBeenCalledExactlyOnceWith(committed)
+  expect(h.counts()).toEqual({ grants: 1, bodyReads: 1 })
+  const { consumerAttemptId, consumerCommandId } = original.metadata.binding
+  const path = join(h.directory, 'entry.sqlite')
+  expect(readRuntimeEntryWitnessByAttempt(path, consumerAttemptId, consumerCommandId))
+    .toEqual(h.journal.byAttempt(consumerAttemptId))
+  expect(h.journal.byAttempt(consumerAttemptId)?.receipt.binding.consumerCommandId).toBe(consumerCommandId)
+  expect(() => readRuntimeEntryWitnessByAttempt(path, consumerAttemptId, randomUUID()))
+    .toThrow('runtime_entry_original_mismatch')
 })
 it('rejects changed local terminal/execution association before preparing a command or requesting dispatch', async () => {
   const h = await harness()

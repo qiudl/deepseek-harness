@@ -16,11 +16,14 @@ async function fixture() {
   const account = { authorityEnvironmentId: randomUUID(), accountBindingHandle: 'original-binding', authorityBindingVersion: 1,
     issuer: 'https://account.test', subject: randomUUID(), keyHandle: 'original-key', unlockMaterial: Buffer.alloc(32,
       9).toString('base64url') }
+  const otherSubject = randomUUID()
   const host = new DesktopHost({ registry, clock, runtimeGeneration: 1, ensureProfileWorker: async () => {},
-    verifyAccountAccessToken: () => ({ issuer: account.issuer, subject: account.subject }) })
+    verifyAccountAccessToken: token => ({
+      issuer: account.issuer, subject: token === 'other-account-token' ? otherSubject : account.subject,
+    }) })
   const ownerId = randomUUID()
   const granted = await host.ensureAccountProfile({ ...account, ownerId, accountAccessToken: 'controlled-token' })
-  return { host, registry, account, ownerId, granted }
+  return { host, registry, account, ownerId, granted, otherSubject }
 }
 
 it('aborts the original awaited request on owner revoke and keeps another owner live', async () => {
@@ -37,6 +40,30 @@ it('aborts the original awaited request on owner revoke and keeps another owner 
   })).rejects.toMatchObject({ code: 'unauthorized' })
 })
 
+it('lets another Account finish while the selected Profile is revoked', async () => {
+  const f = await fixture()
+  const otherAccount = { ...f.account, subject: f.otherSubject, accountBindingHandle: 'other-binding', keyHandle: 'other-key' }
+  const otherOwner = randomUUID()
+  const other = await f.host.ensureAccountProfile({
+    ...otherAccount, ownerId: otherOwner, accountAccessToken: 'other-account-token',
+  })
+  expect(other.profileId).not.toBe(f.granted.profileId)
+
+  const request = new AbortController().signal
+  await expect(f.host.withCollaborationAccountRequest({ ...f.account, ownerId: f.ownerId }, request,
+    async (profileId, signal) => {
+      expect(profileId).toBe(f.granted.profileId)
+      await expect(f.host.withCollaborationAccountRequest({ ...otherAccount, ownerId: otherOwner }, request,
+        async (otherProfileId, otherSignal) => {
+          expect(otherProfileId).toBe(other.profileId)
+          f.host.revokeProfile(profileId)
+          expect(signal.reason).toMatchObject({ code: 'stale' })
+          otherSignal.throwIfAborted()
+          return 'other account result'
+        })).resolves.toBe('other account result')
+    })).rejects.toMatchObject({ code: 'stale' })
+})
+
 it.each(['registry_rotation', 'profile_revoke',
   'original_abort'] as const)('cancels the live request at %s and never revives it on a later grant', async (boundary) => {
   const f = await fixture(), own = new AbortController(), proof = { ...f.account, ownerId: f.ownerId }
@@ -50,6 +77,23 @@ it.each(['registry_rotation', 'profile_revoke',
       ownerId: f.ownerId, accountAccessToken: 'controlled-token' })
     expect(signal.aborted).toBe(true)
   })).rejects.toThrow()
+})
+
+it('cancels the Account request when the owner restores the Profile by its selector', async () => {
+  const f = await fixture()
+  const proof = { ...f.account, ownerId: f.ownerId }
+  const signal = new AbortController().signal
+
+  await expect(f.host.withCollaborationAccountRequest(proof, signal, async (profileId, owned) => {
+    await expect(f.host.restoreProfile({ ...proof, profileId, bindingGeneration: f.granted.bindingGeneration }))
+      .resolves.toEqual(f.granted)
+    expect(owned.reason).toMatchObject({ code: 'unauthorized' })
+  })).rejects.toMatchObject({ code: 'unauthorized' })
+
+  let invoked = false
+  await expect(f.host.withCollaborationAccountRequest(proof, signal, async () => { invoked = true }))
+    .rejects.toMatchObject({ code: 'unauthorized' })
+  expect(invoked).toBe(false)
 })
 
 it('removes settled request ownership and rejects an unverified current Account before invoking the worker', async () => {

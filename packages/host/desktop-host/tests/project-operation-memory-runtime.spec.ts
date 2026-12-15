@@ -748,16 +748,22 @@ describe.skipIf(process.platform === 'win32')('POSIX private memory composition'
     original.resumeRef.snapshotId = 'snapshot_1'
     original.resumeRef.queryDigest = queryDigest
     f.state.prepareResult = original
-    const search = await f.call(
-      f.signed('search', {
-        query,
-        queryDigest,
-        limit: 10,
-        maxBytes: 8192,
-        cursor: Buffer.from('owned cursor').toString('base64url'),
-      }),
-    )
+    const searchCommand = {
+      query,
+      queryDigest,
+      limit: 10,
+      maxBytes: 8192,
+      cursor: Buffer.from('owned cursor').toString('base64url'),
+    }
+    const search = await f.call(f.signed('search', searchCommand))
     expect(search).toMatchObject({ status: 'ok', operation: 'search', result: { materialVersions: [] } })
+    const signatures = f.counts().signatures
+    f.state.workerMutation = output => replaceFixtureValue(output, ['result', 'items', 0, 'snippet'], 'fixture text')
+    expect(await f.call(f.signed('search', searchCommand))).toMatchObject({
+      status: 'error', code: 'capability_unavailable',
+    })
+    expect(f.counts().signatures).toBe(signatures)
+    f.state.workerMutation = undefined
     expect(
       await f.call(
         f.signed('evidence', {

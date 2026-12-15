@@ -5,7 +5,8 @@ afterEach(() => {
   vi.resetModules()
 })
 
-describe.skipIf(process.platform !== 'linux')('Linux libc execve binding', () => {
+// Node's libuv lookup decodes the fixture's errno values using the host's table.
+describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('Linux libc execve binding with stubbed symbols', () => {
   it.each([undefined, 'pipe'] as const)('preserves inherited stdio with control %s and reports execve errno', async (control) => {
     const nativeExecve = vi.fn(() => -1)
     const nativeFcntl = vi.fn((fd: number, command: number) => {

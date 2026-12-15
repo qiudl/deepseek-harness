@@ -94,22 +94,20 @@ const bool = scalar((value: unknown) => {
 function object<const F extends Record<string, Codec<unknown>>>(
   fields: F,
 ): Codec<Readonly<{ [K in keyof F]: Value<F[K]> }>> {
-  const keys = Object.keys(fields)
+  const entries = Object.entries(fields)
   const parse = (value: unknown) => {
     if (
       !value ||
       typeof value !== 'object' ||
       Object.getPrototypeOf(value) !== Object.prototype ||
-      Reflect.ownKeys(value).length !== keys.length
+      Reflect.ownKeys(value).length !== entries.length
     )
       return invalid()
     const descriptors = Object.getOwnPropertyDescriptors(value),
       result: Record<string, unknown> = {}
-    for (const key of keys) {
+    for (const [key, field] of entries) {
       const d = descriptors[key]
       if (!d || !d.enumerable || !('value' in d)) return invalid()
-      const field = fields[key]
-      if (!field) return invalid()
       result[key] = field.parse(d.value)
     }
     return Object.freeze(result) as Readonly<{ [K in keyof F]: Value<F[K]> }>
@@ -118,11 +116,7 @@ function object<const F extends Record<string, Codec<unknown>>>(
     parse,
     tuple: (value) => {
       const parsed = parse(value)
-      return keys.map((key) => {
-        const field = fields[key]
-        if (!field) return invalid()
-        return field.tuple(parsed[key])
-      })
+      return entries.map(([key, field]) => field.tuple(parsed[key]))
     },
   }
 }

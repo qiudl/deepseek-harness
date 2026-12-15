@@ -1,7 +1,7 @@
 /** Real SQLite writer and DSBot mixed allocator; the generated Cloud key is a component fixture, never a production claim. */
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  rmSync, writeFileSync } from 'node:fs'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -16,7 +16,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { RuntimeEntryFactory } from '@deepseek-ai/dsh-api-session-controller/src/runtime-entry.ts'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { RuntimeEntryJournal } from '@deepseek-ai/dsh-api-session-controller/src/runtime-entry-journal.ts'
+import { readRuntimeEntryWitness, RuntimeEntryJournal } from '@deepseek-ai/dsh-api-session-controller/src/runtime-entry-journal.ts'
 import { parseRuntimeEntryBinding, parseRuntimeEntryObservation, parseRuntimeEntryAttribution,
   encodeRuntimeEntryAttribution, runtimeEntryObservationDigest, runtimeEntryReceiptDigest,
   type RuntimeEntryObservation } from '@deepseek-ai/dsh-host-control-protocol'
@@ -38,10 +38,13 @@ async function harness(grantDuration = 60000, actualDriver = false) {
   const source = await import(/* @vite-ignore */ pathToFileURL(join(dsbotRoot, 'src/host/project-operation-journal.js')).href) as {
     openProjectOperationJournal(path: string): Promise<SourceJournal>
   }
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'entry-publication-main-'))), pluginHome = join(directory, 'bot')
+  const temporary = mkdtempSync(join(tmpdir(), 'entry-publication-main-'))
+  onTestFinished(() => { rmSync(temporary, { recursive: true, force: true }) })
+  const directory = realpathSync(temporary), pluginHome = join(directory, 'bot')
   const journalPath = join(directory, 'entry.sqlite'), journal = new RuntimeEntryJournal(journalPath)
+  onTestFinished(() => { journal.close() })
   const sourceJournal = await source.openProjectOperationJournal(join(pluginHome, 'project-operations.sqlite'))
-  onTestFinished(() => { sourceJournal.close(); journal.close(); rmSync(directory, { recursive: true, force: true }) })
+  onTestFinished(() => { sourceJournal.close() })
   const now = Date.now(), parsed = parseRuntimeEntryBinding(fixture.values.binding)
   const binding = parseRuntimeEntryBinding({ ...parsed, grantIssuedAt: now - 1000, grantExpiresAt: now + grantDuration })
   const write = { binding, implementationDigest: digest, compositionDigest: digest,
@@ -108,12 +111,13 @@ async function harness(grantDuration = 60000, actualDriver = false) {
       cloudCalls++
       const observation = parseRuntimeEntryObservation(raw), mapping = observation.sourceEventMapping
       if (!mapping) throw Error('actual mapping missing')
+      const issuedAt = Date.now()
       const claim = parseRuntimeEntryAttribution({ schemaVersion: 1, purpose: 'project_operation_runtime_entry_attribution',
         issuer: 'https://cloud.fixture.test', keyId: 'fixture-cloud', authorityEnvironmentId: binding.authorityEnvironmentId,
         accountIssuer: observation.accountIssuer, accountSubject: observation.accountSubject,
         accountBindingId: observation.accountBindingId, accountBindingVersion: observation.accountBindingVersion,
         hostProfileId: binding.hostProfileId, botId: binding.botId, installationId: observation.peer.installationId,
-        publicKey: observation.peer.publicKey, requestId: observation.requestId, issuedAt: Date.now(), expiresAt: Date.now() + 120000,
+        publicKey: observation.peer.publicKey, requestId: observation.requestId, issuedAt, expiresAt: issuedAt + 120000,
         observationDigest: runtimeEntryObservationDigest(observation), entryReceiptDigest: candidate.entryReceiptDigest,
         manifestDigest: candidate.manifestDigest, binding, entryId: candidate.entryId, projectId: candidate.projectId,
         sourceEventId: mapping.sourceEventId, sourceRevision: mapping.sourceRevision, payloadDigest: mapping.payloadDigest,
@@ -158,7 +162,17 @@ describe('Main runtime entry publication', () => {
 })
 describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controlled Cloud signer)', () => {
   it('reads the real mixed allocator mapping independently, then permits historical observation only after source publication', async () => {
-    const h = await harness(), main = new AccountRuntimeEntryOrigin(h.options)
+    const h = await harness()
+    const main = new AccountRuntimeEntryOrigin({
+      ...h.options,
+      async registerObservation(value, signal) {
+        let instant = Date.now()
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => instant++)
+        try {
+          return await h.options.registerObservation(value, signal)
+        } finally { clock.mockRestore() }
+      },
+    })
     await expect(main.observe(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
     const publication = await main.bind(h.request, h.signal)
     expect(Object.keys(publication)).toHaveLength(10)
@@ -217,7 +231,7 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     expect(h.cloudCalls()).toBe(1)
     expect(h.journal.count()).toBe(1)
   })
-  it.each(['unknown_schema', 'unknown_schema_empty_shm', 'empty_shm', 'malformed_wal'] as const)(
+  it.each(['unknown_schema', 'unknown_schema_empty_shm', 'empty_shm', 'malformed_wal', 'truncated_main'] as const)(
     'rejects %s while preserving every original file and cleaning private snapshots', async (mode) => {
       const h = await harness()
       if (mode.startsWith('unknown_schema')) {
@@ -227,13 +241,34 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
       const home = copySource(h)
       if (mode.includes('empty_shm')) writeFileSync(join(home, 'project-operations.sqlite-shm'), Buffer.alloc(0))
       if (mode === 'malformed_wal') writeFileSync(join(home, 'project-operations.sqlite-wal'), Buffer.from('invalid WAL bytes'))
+      if (mode === 'truncated_main') truncateSync(join(home, 'project-operations.sqlite'), 64)
       const before = directoryState(home), snapshots = trackSnapshots()
       const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome: home })
       await expect(main.bind(h.request, h.signal)).rejects.toThrow()
+      if (mode === 'truncated_main') expect(snapshots).toEqual([])
       expect(directoryState(home)).toEqual(before)
       expect(h.cloudCalls()).toBe(0)
       expect(snapshots.every(path => !existsSync(path))).toBe(true)
     })
+  it('rejects an oversized combined source before creating a private snapshot', async () => {
+    const h = await harness(), pluginHome = copySource(h)
+    const paths = ['', '-wal', '-shm'].map(suffix => join(pluginHome, 'project-operations.sqlite' + suffix))
+    for (const path of paths) truncateSync(path, 43 * 1024 * 1024)
+    const fileState = (path: string) => {
+      const { ino, size, mtimeMs, ctimeMs } = lstatSync(path)
+      return { ino, size, mtimeMs, ctimeMs }
+    }
+    const files = paths.map(fileState)
+    const snapshots = trackSnapshots()
+    const sign = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome, sign })
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(snapshots).toEqual([])
+    expect(paths.map(fileState)).toEqual(files)
+    expect(sign).not.toHaveBeenCalled()
+    expect(h.cloudCalls()).toBe(0)
+  })
   it('rejects a malformed WAL even when checkpointed main already contains the candidate', async () => {
     const h = await harness(), writer = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
     writer.exec('PRAGMA wal_checkpoint(FULL)'); writer.close()
@@ -268,26 +303,35 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     expect(directoryState(h.pluginHome)).toEqual(changed)
     expect(h.journal.count()).toBe(1)
   })
-  it('rejects mutation while source descriptors are copied and cleans every partial snapshot', async () => {
-    const h = await harness(), snapshots = trackSnapshots(), write = fs.writeFileSync.bind(fs)
-    let changed: ReturnType<typeof directoryState> | undefined
-    const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
-      write(...args)
-      if (changed === undefined && typeof args[0] === 'string' && args[0].includes('dsh-runtime-entry-read-')) {
-        const writer = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
-        writer.exec('UPDATE journal_meta SET last_sequence=last_sequence+1 WHERE id=1'); writer.close()
-        changed = directoryState(h.pluginHome)
-      }
-    })
-    syncBuiltinESMExports()
-    onTestFinished(() => { spy.mockRestore(); syncBuiltinESMExports() })
-    const main = new AccountRuntimeEntryOrigin(h.options)
-    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
-    expect(changed).toBeDefined()
-    expect(directoryState(h.pluginHome)).toEqual(changed)
-    expect(h.cloudCalls()).toBe(0)
-    expect(snapshots.every(path => !existsSync(path))).toBe(true)
-  })
+  it.each(['database', 'directory entries'] as const)(
+    'rejects changes to the source %s while copying a snapshot', async (change) => {
+      const h = await harness(), snapshots = trackSnapshots(), write = fs.writeFileSync.bind(fs)
+      const original = directoryState(h.pluginHome)
+      let changed: ReturnType<typeof directoryState> | undefined
+      const spy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+        write(...args)
+        if (changed === undefined && typeof args[0] === 'string' && args[0].includes('dsh-runtime-entry-read-')) {
+          if (change === 'directory entries') write(join(h.pluginHome, 'source-note.txt'), 'added by the owner', { flag: 'wx', mode: 0o600 })
+          else {
+            const writer = new DatabaseSync(join(h.pluginHome, 'project-operations.sqlite'))
+            try { writer.exec('UPDATE journal_meta SET last_sequence=last_sequence+1 WHERE id=1') }
+            finally { writer.close() }
+          }
+          changed = directoryState(h.pluginHome)
+        }
+      })
+      syncBuiltinESMExports()
+      onTestFinished(() => { spy.mockRestore(); syncBuiltinESMExports() })
+      const main = new AccountRuntimeEntryOrigin(h.options)
+      await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+      expect(changed).toBeDefined()
+      if (change === 'directory entries') expect(changed?.filter(file => file.name !== 'source-note.txt')).toEqual(original)
+      expect(directoryState(h.pluginHome)).toEqual(changed)
+      expect(h.cloudCalls()).toBe(0)
+      expect(snapshots.length).toBeGreaterThan(0)
+      expect(snapshots.every(path => !existsSync(path))).toBe(true)
+    },
+  )
   it('rejects changed original task metadata before any Cloud request', async () => {
     const h = await harness(), main = new AccountRuntimeEntryOrigin(h.options)
     h.wrongTask()
@@ -301,6 +345,28 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     } })
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('actual_worker_replaced')
     expect(h.journal.count()).toBe(1)
+  })
+  it('rejects a stale original metadata reader during Cloud registration', async () => {
+    const h = await harness(), before = directoryState(h.pluginHome)
+    const original = h.journal.read(h.candidate.entryId)
+    let authorized = true
+    const main = new AccountRuntimeEntryOrigin({ ...h.options,
+      readOriginalMetadata: async (command, signal) => {
+        const metadata = await h.options.readOriginalMetadata(command, signal)
+        return metadata && { ...metadata, isCurrent: () => authorized && metadata.isCurrent() }
+      },
+      registerObservation: async (observation, signal) => {
+        const pair = await h.options.registerObservation(observation, signal)
+        authorized = false
+        return pair
+      },
+    })
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(h.cloudCalls()).toBe(1)
+    expect(() => { h.options.captureCurrentLease().assertCurrent() }).not.toThrow()
+    expect(directoryState(h.pluginHome)).toEqual(before)
+    expect(h.journal.read(h.candidate.entryId)).toEqual(original)
   })
   it('rejects an altered schema and writes no Cloud claim', async () => {
     const h = await harness(), path = join(h.pluginHome, 'project-operations.sqlite')
@@ -322,6 +388,46 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     chmodSync(wal, 0o644)
     const main = new AccountRuntimeEntryOrigin(h.options)
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(h.cloudCalls()).toBe(0)
+  })
+  it.each(['empty', 'hard-linked', 'symlinked'] as const)(
+    'rejects a copied WAL sidecar marked %s without changing the database files',
+    async (shape) => {
+      const h = await harness(), pluginHome = copySource(h)
+      const wal = join(pluginHome, 'project-operations.sqlite-wal')
+      const alias = join(h.directory, 'wal-alias')
+      if (shape === 'empty') truncateSync(wal, 0)
+      else if (shape === 'hard-linked') linkSync(wal, alias)
+      else {
+        renameSync(wal, alias)
+        symlinkSync(alias, wal)
+      }
+      const files = directoryState(pluginHome)
+      const sign = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+      const main = new AccountRuntimeEntryOrigin({ ...h.options, pluginHome, sign })
+      const snapshots = trackSnapshots()
+      await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+      expect(snapshots).toEqual([])
+      expect(directoryState(pluginHome)).toEqual(files)
+      expect(sign).not.toHaveBeenCalled()
+      expect(h.cloudCalls()).toBe(0)
+    },
+  )
+  it('requires the real Bot source to be inside the original Profile directory', async () => {
+    const h = await harness(), profileRoot = join(h.directory, 'current-profile')
+    mkdirSync(profileRoot, { mode: 0o700 })
+    const entryJournalPath = join(profileRoot, 'entry.sqlite')
+    copyFileSync(h.options.entryJournalPath, entryJournalPath)
+    expect(readRuntimeEntryWitness(entryJournalPath, h.candidate.entryId)?.receipt.entryId).toBe(h.candidate.entryId)
+    const files = directoryState(h.pluginHome)
+    const snapshots = trackSnapshots()
+    const sign = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, profileRoot, entryJournalPath, sign })
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(snapshots).toEqual([])
+    expect(directoryState(h.pluginHome)).toEqual(files)
+    expect(sign).not.toHaveBeenCalled()
     expect(h.cloudCalls()).toBe(0)
   })
   it('rejects an Account from another environment before signing or calling Cloud', async () => {
@@ -382,9 +488,47 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
     } })
     await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
   })
-  it('rejects actual artifact replacement before any private reads', async () => {
+  it('requires the current installation signer before registering an observation', async () => {
+    const h = await harness(), other = generateKeyPairSync('ed25519')
+    const signWithOtherKey = vi.fn((bytes: Uint8Array) => sign(null, bytes, other.privateKey).toString('base64url'))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, sign: signWithOtherKey })
+    const before = directoryState(h.pluginHome)
+
+    await expect(main.bind(h.request, h.signal)).rejects.toThrow('unavailable')
+    expect(signWithOtherKey).toHaveBeenCalledOnce()
+    expect(h.cloudCalls()).toBe(0)
+    expect(directoryState(h.pluginHome)).toEqual(before)
+  })
+  it('rejects an artifact generation change even when the replacement bytes match', async () => {
+    const h = await harness(), [native, ...pins] = h.options.artifactPins
+    if (!native) throw Error('missing native artifact pin')
+    const active = join(h.directory, 'project-operation-native-entry.js')
+    const replacement = join(h.directory, 'replacement.js')
+    copyFileSync(native.path, active)
+    copyFileSync(native.path, replacement)
+    const originalInode = lstatSync(active).ino
+    const read = fs.readFileSync.bind(fs)
+    const reader = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+      const result = read(...args)
+      if (args[0] === active) renameSync(replacement, active)
+      return result
+    })
+    syncBuiltinESMExports()
+    try {
+      expect(() => new AccountRuntimeEntryOrigin({ ...h.options, artifactPins: [{ ...native, path: active }, ...pins] }))
+        .toThrow('unavailable')
+    } finally {
+      reader.mockRestore()
+      syncBuiltinESMExports()
+    }
+    expect(lstatSync(active).ino).not.toBe(originalInode)
+    expect(readFileSync(active)).toEqual(readFileSync(native.path))
+    expect(h.cloudCalls()).toBe(0)
+  })
+  it.each(['changed bytes', 'directory'] as const)('rejects an artifact pin with %s before any private reads', async (change) => {
     const h = await harness(), alien = join(h.directory, 'project-operation-native-entry.js')
-    writeFileSync(alien, 'changed implementation', { mode: 0o600 })
+    if (change === 'directory') mkdirSync(alien, { mode: 0o700 })
+    else writeFileSync(alien, 'changed implementation', { mode: 0o600 })
     expect(() => new AccountRuntimeEntryOrigin({ ...h.options,
       artifactPins: h.options.artifactPins.map(p => p.path.endsWith('/project-operation-native-entry.js') ? { ...p, path: alien } : p) }))
       .toThrow('unavailable')
@@ -392,6 +536,26 @@ describe.skipIf(!dsbotRoot)('actual DSBot independent mapping readback (controll
 })
 
 describe.skipIf(!dsbotRoot)('unary original candidate reconciliation (controlled Cloud signer)', () => {
+  it('declines a missing entry, retained pair, or original authorization before signing', async () => {
+    const h = await harness(), signing = vi.fn((bytes: Uint8Array) => h.options.sign(bytes))
+    const main = new AccountRuntimeEntryOrigin({ ...h.options, sign: signing })
+    const unknownEntry = randomUUID()
+    const original = h.journal.read(h.candidate.entryId)
+    await expect(main.observe(unknownEntry, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.observeCandidate(unknownEntry, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.bindPair(unknownEntry, null, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.bindPair(h.candidate.entryId, null, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.observePublished(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
+    await expect(main.bind({ ...h.request, sourceRevision: '2' }, h.signal)).rejects.toThrow('unavailable')
+    const missingMetadata = new AccountRuntimeEntryOrigin({
+      ...h.options, sign: signing, readOriginalMetadata: async () => undefined,
+    })
+    await expect(missingMetadata.observeCandidate(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
+    expect(signing).not.toHaveBeenCalled()
+    expect(h.cloudCalls()).toBe(0)
+    expect(h.journal.read(h.candidate.entryId)).toEqual(original)
+  })
+
   it('observes the real candidate, accepts only its stored signed pair, and leaves publication to the actual consumer', async () => {
     const h = await harness(), main = new AccountRuntimeEntryOrigin(h.options)
     const original = h.journal.read(h.candidate.entryId)
@@ -407,6 +571,8 @@ describe.skipIf(!dsbotRoot)('unary original candidate reconciliation (controlled
     await expect(main.observe(h.candidate.entryId, h.signal)).rejects.toThrow('unavailable')
     h.sourceJournal.publishRuntimeEntry({ entryId: h.candidate.entryId, publication })
     await expect(main.observe(h.candidate.entryId, h.signal)).resolves.toMatchObject({ receipt: original?.receipt })
+    if (!pair || typeof pair !== 'object') throw Error('missing signed fixture pair')
+    await expect(main.bindPair(h.candidate.entryId, { ...pair, unexpected: true }, h.signal)).rejects.toThrow('unavailable')
     await expect(main.bindPair(h.candidate.entryId, { observation, attribution: {} }, h.signal)).rejects.toThrow()
     h.revoke()
     await expect(main.bindPair(h.candidate.entryId, pair, h.signal)).rejects.toThrow('replaced')

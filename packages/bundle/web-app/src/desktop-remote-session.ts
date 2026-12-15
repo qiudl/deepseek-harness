@@ -30,7 +30,7 @@ import { parseHostBotSettingsUpdateRequest, parseHostBotSettingsUpdateReceipt,
   type HostBotSettingsUpdateRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotGeneralSettingsUpdateRequest, parseHostBotGeneralSettingsUpdateResult,
   type HostBotGeneralSettingsUpdateRequest } from '@deepseek-ai/dsh-host-control-protocol'
-import { parseHostBotProvidersMutationRequest, parseHostBotProviders,
+import { parseHostBotProviderDiscovery, parseHostBotProvidersMutationRequest, parseHostBotProviders,
   type HostBotProvidersMutationRequest } from '@deepseek-ai/dsh-host-control-protocol'
 import { parseHostBotConnectorsMutationRequest, parseHostBotConnectors,
   type HostBotConnectorsMutationRequest } from '@deepseek-ai/dsh-host-control-protocol'
@@ -225,7 +225,7 @@ export class DesktopRemoteSessionExecutor {
         if (!this.mutateBotProviders) return null
         const value = await this.mutateBotProviders(request, signal)
         signal.throwIfAborted()
-        return parseHostBotProviders(value)
+        return request.kind === 'discover' ? parseHostBotProviderDiscovery(value) : parseHostBotProviders(value)
       }
       case 'bot.connectors.mutate': {
         signal.throwIfAborted()

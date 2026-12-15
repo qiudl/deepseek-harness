@@ -115,6 +115,12 @@ describe.skipIf(process.platform === 'win32')('actual committed Native crash rec
     expect(() => { native = new DesktopRuntimeEntryHost(profile.ctx, configuration, [keyring], f.checkpoint.profileId,
       workerId, lifetime.signal) }).toThrow()
     expect(native).toBeUndefined()
+    vi.stubEnv('DSH_HOME', undefined)
+    expect(() => createDesktopRuntimeEntryLocator(profile.ctx, configuration, f.checkpoint.profileId, lifetime.signal))
+      .toThrow('runtime_entry_unavailable')
+    vi.stubEnv('DSH_HOME', f.root)
+    expect(() => createDesktopRuntimeEntryLocator(profile.ctx, configuration, '', lifetime.signal))
+      .toThrow('runtime_entry_unavailable')
     const cold = createDesktopRuntimeEntryLocator(profile.ctx, configuration, f.checkpoint.profileId, lifetime.signal)
     expect(await cold(f.checkpoint.operation, new AbortController().signal)).toEqual({ entryId: f.checkpoint.entryId })
     const readBefore = snapshot(f.root)
@@ -156,6 +162,19 @@ describe.skipIf(process.platform === 'win32')('actual committed Native crash rec
       new AbortController().signal)).rejects.toThrow('execution_missing')
     const wrongProfile = createDesktopRuntimeEntryLocator(profile.ctx, configuration, randomUUID(), lifetime.signal)
     await expect(wrongProfile(operation, new AbortController().signal)).rejects.toThrow('unavailable')
+    const unknownDelivery = { ...operation, delivery_id: randomUUID() }
+    await expect(cold(unknownDelivery, new AbortController().signal)).resolves.toEqual({ entryId: null })
+
+    const emptyRoot = realpathSync(mkdtempSync(join(tmpdir(), 'req0006-empty-native-journal-')))
+    onTestFinished(() => { rmSync(emptyRoot, { recursive: true, force: true }) })
+    new RuntimeEntryJournal(join(emptyRoot, 'runtime-entry.sqlite')).close()
+    const emptyBefore = snapshot(emptyRoot)
+    vi.stubEnv('DSH_HOME', emptyRoot)
+    const withoutWitness = createDesktopRuntimeEntryLocator(profile.ctx, configuration, f.checkpoint.profileId, lifetime.signal)
+    vi.stubEnv('DSH_HOME', f.root)
+    await expect(withoutWitness(operation, new AbortController().signal)).resolves.toEqual({ entryId: null })
+    expect(snapshot(emptyRoot)).toEqual(emptyBefore)
+
     expect(readRuntimeEntryWitnessByAttempt(f.checkpoint.path, randomUUID(), f.checkpoint.commandId)).toBeUndefined()
     expect(() => readRuntimeEntryWitnessByAttempt(f.checkpoint.path, f.checkpoint.attemptId, randomUUID())).toThrow('original_mismatch')
     expect(snapshot(f.root)).toEqual(unchanged)
@@ -165,6 +184,9 @@ describe.skipIf(process.platform === 'win32')('actual committed Native crash rec
     expect(profile.adapter.requests).toHaveLength(0)
     expect(await profile.ctx.sessionController.inspectRuntimeEntryConsumer(operation, new AbortController().signal)).toEqual(original)
     expect(hash(JSON.stringify(readRuntimeEntryWitness(f.checkpoint.path, f.checkpoint.entryId)))).toBe(f.checkpoint.witnessDigest)
+    await profile.close()
+    delete f.resources.close
+    await expect(cold(operation, new AbortController().signal)).rejects.toThrow('runtime_entry_unavailable')
   })
   it('cold attempt reader refuses draft, unknown, WAL and corrupt sources without touching their complete files', async () => {
     const f = await crash()

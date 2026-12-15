@@ -1671,8 +1671,8 @@ describe('FaceModelEmitter', { timeout: 60_000 }, () => {
     expect(artifact.js).toMatchSnapshot()
     expect(artifact.dts).toMatchSnapshot()
 
-    // The one case that runs generated code against the real zod package resolves it from beside this directory.
-    const root = mkdtempSync(join(import.meta.dirname, '.generated-model-'))
+    // Keep generated declarations out of the concurrent source lint scan while resolving the real Zod package.
+    const root = mkdtempSync(join(import.meta.dirname, '..', 'node_modules', '.generated-model-'))
     onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
     const modulePath = join(root, 'host.mjs')
     writeFileSync(modulePath, artifact.js)

@@ -59,10 +59,13 @@ describe('profile worker child process', () => {
   it('issues a private capability only to the managed Profile worker', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-private-twin-profile-'))
     const entry = join(root, 'worker.mjs')
+    const responseClosed = join(root, 'main-bot-response-closed')
     const ticket = Buffer.alloc(32, 72).toString('base64url')
     const cookie = `dsh-auth-${'a'.repeat(43)}=v1.${'b'.repeat(8)}.${'c'.repeat(43)}; Max-Age=60; Path=/; Expires=Wed, 01 Jan 2031 00:00:00 GMT; HttpOnly; SameSite=Strict`
     writeFileSync(entry, `
       import { createServer } from 'node:http'
+      import { writeFileSync } from 'node:fs'
+      let mainBotRequests = 0
       const server = createServer(async (req, res) => {
         if (req.url === '/?token=fixture') return res.writeHead(303, { location: '/', 'set-cookie': ${JSON.stringify(cookie)} }).end()
         if (req.url !== '/internal/slark-private-twin') return res.writeHead(req.headers.cookie ? 200 : 401).end()
@@ -76,6 +79,19 @@ describe('profile worker child process', () => {
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
             operation: 'slark-read', ticket: ${JSON.stringify(ticket)}, botId: 'bot', sessionId: 'part',
             sourceMessageId: 'user', callId: 'call', rootCallId: 'call', name: 'channels.list', arguments: { project_id: 'project' } } }))
+        if (value.operation === 'claim' && req.headers['x-dsh-receipt-recovery'] === '1')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ request: {
+            operation: 'read', ticket: ${JSON.stringify(ticket)}, receipt: ${JSON.stringify(ticket)}, botId: 'bot',
+            sessionId: 'part', sourceMessageId: 'user', callId: 'call', rootCallId: 'call', receiptRecovery: true } }))
+        if (value.operation === 'main-bot') {
+          if (++mainBotRequests === 1) return res.writeHead(409).end()
+          res.once('close', () => writeFileSync(${JSON.stringify(responseClosed)}, 'closed', { mode: 0o600 }))
+          res.writeHead(501).write('legacy Worker does not implement main-bot')
+          return
+        }
+        if (value.operation === 'finish' && value.result.state === 'unavailable')
+          return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            completed: value.result.code === 'parent_rejected' && value.result.reason === 'main_bot_attestation_unavailable' }))
         if (value.operation === 'execution-session-prepare')
           return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
             sessionId: value.receipt, presetId: 'private-workbench-turn' }))
@@ -101,7 +117,10 @@ describe('profile worker child process', () => {
           : { completed: value.result.answer.length === 131072 })
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result))
       })
-      server.listen(0, '127.0.0.1', () => console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture'))
+      server.listen(0, '127.0.0.1', () => {
+        process.stdout.write('Profile worker initialized\\n' +
+          'dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture\\n')
+      })
     `, { mode: 0o600 })
     const options = { nodeExecutablePath: process.execPath, dshEntrypointPath: entry,
       ...(process.platform === 'darwin' ? {} : { attestListener: (pid: number, origin: string) => {
@@ -136,10 +155,18 @@ describe('profile worker child process', () => {
     await expect(call({ operation: 'claim', slarkRead: true }, signal)).resolves.toMatchObject({
       request: { operation: 'slark-read', ticket, name: 'channels.list', arguments: { project_id: 'project' } },
     })
+    await expect(call({ operation: 'claim', receiptRecovery: true }, signal)).resolves.toMatchObject({
+      request: { operation: 'read', ticket, receipt: ticket, receiptRecovery: true },
+    })
+    await expect(call({ operation: 'main-bot' }, signal)).resolves.toEqual({ unavailable: true })
+    await expect(call({ operation: 'main-bot' }, signal)).resolves.toEqual({ unavailable: true })
+    await vi.waitFor(() => { expect(readFileSync(responseClosed, 'utf8')).toBe('closed') })
     await expect(call({ operation: 'check', ticket }, signal)).resolves.toEqual({ current: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: '"'.repeat(131072) } }, signal))
       .resolves.toEqual({ completed: true })
     await expect(call({ operation: 'finish', ticket, result: { state: 'replied', answer: 'x'.repeat(131073) } }, signal)).rejects.toThrow()
+    await expect(call({ operation: 'finish', ticket, result: { state: 'unavailable',
+      code: 'parent_rejected', reason: 'main_bot_attestation_unavailable' } }, signal)).resolves.toEqual({ completed: true })
     const receipt = '875b290c-dcea-4dc0-8009-d38d8c3eec3d'
     await expect(call({ operation: 'execution-session-prepare', receipt }, signal))
       .resolves.toEqual({ sessionId: receipt, presetId: 'private-workbench-turn' })
@@ -160,6 +187,29 @@ describe('profile worker child process', () => {
     await expect(call({ operation: 'claim' }, signal)).rejects.toMatchObject({ code: 'stale' })
     await worker.done
     await expect(call({ operation: 'claim' }, signal)).rejects.toThrow()
+  })
+
+  it('discards a legacy Main Bot response if the worker stops before the reply is processed', async () => {
+    const factory = new DshWebProfileWorkerFactory({
+      nodeExecutablePath: process.execPath, dshEntrypointPath: process.execPath,
+    })
+    const privateTwinOperation = Reflect.get(factory, 'privateTwinOperation') as (
+      origin: string, token: string, command: { operation: 'main-bot' },
+      signal: AbortSignal, stopped: () => boolean, exited: AbortSignal,
+    ) => Promise<unknown>
+    const cancel = vi.fn(() => Promise.reject(new Error('already closed')))
+    let stopped = false
+    const response = new Response(new ReadableStream({ cancel }), { status: 501 })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => {
+      stopped = true
+      return Promise.resolve(response)
+    })
+    onTestFinished(() => { fetch.mockRestore() })
+
+    await expect(privateTwinOperation.call(factory, 'http://127.0.0.1:1', 'fixture', { operation: 'main-bot' },
+      new AbortController().signal, () => stopped, new AbortController().signal)).rejects.toMatchObject({ code: 'stale' })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('projects document-relative plugin references to Host-root URLs for remote boot', async () => {

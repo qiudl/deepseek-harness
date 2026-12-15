@@ -264,6 +264,23 @@ describe('Host control server session', () => {
     })
   })
 
+  it('returns a correlated public error with diagnostics disabled', async () => {
+    const authority = fixture(undefined, {
+      dispatchAuthorized: () => { throw Error('fixture-local worker failure') },
+    })
+    const signal = new AbortController().signal
+    await authority.session.handleRequest(inspectRequest(), signal)
+
+    const request = statusRequest()
+    await expect(authority.session.handleRequest(request, signal)).resolves.toEqual({
+      version: 1,
+      type: 'error',
+      request_id: request.request_id,
+      method: request.method,
+      error: { code: 'internal_error', retryable: false, correlation_id: request.request_id },
+    })
+  })
+
   it('records one control-session diagnostic for a rejected authorized request', async () => {
     const record = vi.fn()
     const authority = fixture(undefined, {

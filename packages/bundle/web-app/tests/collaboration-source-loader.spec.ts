@@ -1,4 +1,4 @@
-import { nativePreparationLoaderChecks } from './native-room-preparation-loader.test-support.ts'
+import { nativePreparationLoaderChecks, nativeRoomOperationLoaderChecks } from './native-room-preparation-loader.test-support.ts'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto'
 import { HostControlAuthority } from '../../../host/desktop-host/src/unix-transport.ts'
@@ -215,6 +215,7 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
       binding: { kind: 'resolved' as const, target: { project_id: '212', agent_id: 'guide' }, capability_snapshot: 'a'.repeat(64) } }] }
   if (mode === 'native-preparation') {
     await nativePreparationLoaderChecks(ctx, origin, workspace.id, sessionId)
+    await nativeRoomOperationLoaderChecks(ctx, origin)
     expect(stream).not.toHaveBeenCalled()
     return
   }

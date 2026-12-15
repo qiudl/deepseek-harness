@@ -1908,15 +1908,14 @@ export function matchHostSourceAnalysisOutput(value: unknown, target: HostCollab
 }
 /**
  * Parse detached Parent commands without granting Source or Account authority.
- * @param value - Exact prepare/dispatch command; encoded input is limited to 32 KiB.
+ * @param value - Exact analysis command subject to its operation-specific field and byte limits.
  * @returns validated command; invalid keys, identifiers or JSON budgets throw.
  */
 export function parseHostCollaborationAnalysisCommand(value: unknown): HostCollaborationAnalysisCommand {
   const row = registrationRecord(value)
   if (Object.hasOwn(row, 'purpose')) {
-    const parsed = parseRuntimeEntryAnalysisCommand(row)
-    if (Buffer.byteLength(JSON.stringify(parsed), 'utf8') > 48 * 1024) reject()
-    return parsed
+    // The closed native command is at most 38,008 bytes, including its 32 KiB authorization.
+    return parseRuntimeEntryAnalysisCommand(row)
   }
   if (row.action === 'task_coordination') {
     exactKeys(row, ['action', 'request'])
