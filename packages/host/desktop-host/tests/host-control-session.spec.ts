@@ -264,6 +264,36 @@ describe('Host control server session', () => {
     })
   })
 
+  it.each([
+    {
+      description: 'a tagged extension error',
+      failure: Object.assign(new HostAuthorityError('profile_locked'), { extensionStage: 'prepare_preflight' }),
+      diagnostic: { reason: 'profile_locked', stage: 'prepare_preflight' },
+    },
+    {
+      description: 'a rejection without an Error object',
+      failure: 'fixture worker rejection',
+      diagnostic: { reason: 'unknown' },
+    },
+  ])('keeps the diagnostic internal for $description', async ({ failure, diagnostic }) => {
+    const record = vi.fn()
+    const authority = fixture(undefined, {
+      dispatchAuthorized: vi.fn().mockRejectedValue(failure),
+      diagnostics: { record },
+    })
+    const signal = new AbortController().signal
+    await authority.session.handleRequest(inspectRequest(), signal)
+    const request = statusRequest()
+    await expect(authority.session.handleRequest(request, signal)).resolves.toEqual({
+      version: 1,
+      type: 'error',
+      request_id: request.request_id,
+      method: request.method,
+      error: { code: 'internal_error', retryable: false, correlation_id: request.request_id },
+    })
+    expect(record).toHaveBeenCalledExactlyOnceWith({ event: 'control-session', method: request.method, ...diagnostic })
+  })
+
   it('records one control-session diagnostic for a rejected authorized request', async () => {
     const record = vi.fn()
     const authority = fixture(undefined, {

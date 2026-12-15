@@ -81,16 +81,22 @@ function recordToken(value: string | undefined, maximumChars: number): string | 
   return token.length === 0 ? undefined : token
 }
 
+const EXTENSION_DIAGNOSTIC_STAGES = new Set([
+  'extensions_view_authority', 'prepare_profile', 'prepare_shape', 'prepare_restore',
+  'prepare_validate', 'prepare_preflight', 'prepare_revision', 'prepare_authority',
+])
+
 /**
  * Map one rejected operation onto a stable, path-free diagnostics reason.
  * @param error - rejection raised by Host authority or its dispatcher.
- * @returns the finer local reason when the rejection names one, otherwise the Host authority code,
- *   otherwise the error name, otherwise `unknown`.
+ * @param extensionStage - Phase of a rejected extension request from the Host.
+ * @returns The stable failure reason, including a recognized extension phase when available.
  */
-export function hostDiagnosticReason(error: unknown): string {
-  if (error instanceof HostAuthorityError) return error.diagnosticReason ?? error.code
-  if (error instanceof Error) return error.name
-  return 'unknown'
+export function hostDiagnosticReason(error: unknown, extensionStage?: string): string {
+  if (!(error instanceof Error)) return 'unknown'
+  const reason = error instanceof HostAuthorityError ? error.diagnosticReason ?? error.code : error.name
+  return extensionStage !== undefined && EXTENSION_DIAGNOSTIC_STAGES.has(extensionStage)
+    ? `${reason}_${extensionStage}` : reason
 }
 
 /**

@@ -274,13 +274,11 @@ export class ProfileExtensionOperations {
    * @returns A short-lived plan without payload secrets.
    */
   async prepare(authority: () => string, kind: ExtensionKind, payload: string): Promise<Omit<Plan, 'payload'>> {
-    // The diagnostic writer keeps only the reason string, so every refusal names its phase there.
     const named = (error: unknown, name: string): unknown => {
-      if (!(error instanceof Error)) return error
-      const tagged = error as Error & { extensionStage?: string }
-      if (tagged.extensionStage !== undefined) return error
-      tagged.extensionStage = name
-      if (!error.message.includes('@')) return Object.assign(new Error(`${error.message}@${name}`), { extensionStage: name })
+      if (error instanceof Error) {
+        const tagged = error as Error & { extensionStage?: string }
+        tagged.extensionStage ??= name
+      }
       return error
     }
     const stage = <T>(name: string, run: () => T): T => {
@@ -288,7 +286,7 @@ export class ProfileExtensionOperations {
         return run()
       } catch (error) { throw named(error, name) }
     }
-    const stageAsync = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const stageAsync = async <T>(name: string, run: () => T | Promise<T>): Promise<T> => {
       try {
         return await run()
       } catch (error) { throw named(error, name) }
@@ -301,14 +299,14 @@ export class ProfileExtensionOperations {
       let action = 'unparsed'
       let keys = -1
       try {
-        const parsed: unknown = JSON.parse(String(payload))
+        const parsed: unknown = JSON.parse(payload)
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const row = parsed as Record<string, unknown>
           action = typeof row.action === 'string' && /^[a-z][a-z-]{0,24}$/u.test(row.action) ? row.action : 'none'
           keys = Object.keys(row).length
         }
       } catch { /* Malformed payloads keep the placeholder values. */ }
-      throw Object.assign(new Error(`invalid_input:${String(kind).slice(0, 8)}:${action}:${keys}`),
+      throw Object.assign(new Error(`invalid_input:${kind.slice(0, 8)}:${action}:${keys}`),
         { extensionStage: 'prepare_shape' })
     }
     for (const [id, plan] of this.plans) if (plan.expiresAt <= this.clock.now()) this.plans.delete(id)
@@ -337,7 +335,7 @@ export class ProfileExtensionOperations {
         recoveryDigest = createHash('sha256').update(JSON.stringify(evidence)).digest('hex')
       }
     }
-    if (!restores) await stageAsync('prepare_validate', async () => this.executor.validate?.(profileId, kind, payload))
+    if (!restores) await stageAsync('prepare_validate', () => this.executor.validate?.(profileId, kind, payload))
     const scriptApproval = !restores ? await stageAsync('prepare_preflight', async () => this.executor.preflight?.(profileId, kind, payload)) : undefined
     const revision = await stageAsync('prepare_revision', async () => this.executor.revision(profileId))
     this.assertOpen()
