@@ -675,7 +675,9 @@ async function startWindowsDesktopHostApplicationWithTrust(
               if (document.errors.length || document.warnings.length) throw Error('invalid_patch')
               const local = document.toJSON() as ProfileLayer['patches']
               const layers = loaded.layers.map(layer => layer.packageName === packageName ? { ...layer, patches: plan.patches } : layer)
-              const actual = pluginBundleEntries(layers, [...local, ...overlays], packageName).map(row => row.entryId.slice('include:'.length)).sort()
+              // macOS 同样把 ui-settings-general 视为“仅禁用共享席位”的已审核行，Windows 需要一致。
+              const sharedDisabled = new Set(['ui-settings-general'])
+              const actual = pluginBundleEntries(layers, [...local, ...overlays], packageName, sharedDisabled).map(row => row.entryId.slice('include:'.length)).sort()
               if (JSON.stringify(actual) !== JSON.stringify([...plugin.entryIds].sort())) throw Error('plugin_entry_conflict')
               void profile
               return { patch: plan.patch, rollback: { spec: rollback.spec, digest: rollback.digest } }
