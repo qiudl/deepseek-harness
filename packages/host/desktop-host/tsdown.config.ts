@@ -49,6 +49,7 @@ export default defineConfig([
     entry: { 'windows-startup': 'lib/types/windows-startup.js' },
     // The verified startup loads from a data URL; YAML's default ESM export avoids createRequire(import.meta.url).
     alias: { yaml: fileURLToPath(new URL('./node_modules/yaml/browser/index.js', import.meta.url)) },
+    nodeProtocol: true,
     outDir: 'lib',
     format: ['esm'],
     platform: 'node',

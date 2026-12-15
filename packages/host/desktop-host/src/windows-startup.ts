@@ -576,7 +576,11 @@ async function startWindowsDesktopHostApplicationWithTrust(
         // Windows keeps the same reviewed declaration as macOS; only the file evidence differs.
         let botPolicies: BotUpgradePolicies | undefined
         if (bundledCatalog && config.bundledPluginsRoot) {
-          try { botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog) } catch { botPolicies = undefined }
+          try {
+            botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog)
+          } catch {
+            botPolicies = undefined
+          }
         }
         const commandBase = {
           nodeExecutablePath: config.nodeExecutablePath,
