@@ -1,10 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadWindowsHostRegistrationFileBindings } from '../src/windows-host-registration-native.ts'
+import {
+  extendedWindowsPath,
+  loadWindowsHostRegistrationFileBindings,
+} from '../src/windows-host-registration-native.ts'
 import { assertWindowsHostPrivatePathEvidence } from '../src/windows-host-registration.ts'
 
 const root = String.raw`C:\Users\alice\AppData\Local\Slark\dsh-host`
 const userSid = 'S-1-5-21-1000-2000-3000-1001'
 const sddl = `O:${userSid}D:P(A;OICI;FA;;;${userSid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`
+
+describe('extendedWindowsPath', () => {
+  it('marks drive paths that exceed the legacy Win32 length limit', () => {
+    const sep = String.fromCharCode(92)
+    const long = ['C:', 'Users', 'alice', 'AppData', 'Local', 'Slark', 'DSH', 'environments', 'a'.repeat(64),
+      'profiles', 'abcdef01-8af4-4653-94e2-df04dddc0445', 'profiles', 'web', '.bundled-plugins',
+      'b'.repeat(64), 'archive.tgz'].join(sep)
+    expect(long.length).toBeGreaterThanOrEqual(240)
+    expect(extendedWindowsPath(long)).toBe(['', '', '?', long].join(sep))
+    const short = ['C:', 'Users', 'alice', 'AppData', 'Local', 'Slark', 'short.txt'].join(sep)
+    expect(extendedWindowsPath(short)).toBe(short)
+  })
+})
 
 describe('Windows Host registration native filesystem', () => {
   it('refuses to load outside Windows x64 before importing Koffi', async () => {
