@@ -1,3 +1,4 @@
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { nativePreparationLoaderChecks } from './native-room-preparation-loader.test-support.ts'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto'
@@ -13,7 +14,8 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import SessionController, { openCollaborationAnalysisJournal, createCollaborationAnalysisWriter, collaborationJournalDigest, parseCollaborationClarificationInput, parseCollaborationReferenceMetadata, parseCollaborationRootSubmission } from '@deepseek-ai/dsh-api-session-controller'
 import type { CollaborationRootPlanningRecord } from '@deepseek-ai/dsh-api-session-controller'
-import SessionStore, { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
@@ -38,7 +40,7 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { installSessionReadTestServices, testSessionPersistence } from '../../../api/session-controller/tests/test-remote.ts'
+import { installSessionReadTestServices, mountLiveListFixture, testSessionPersistence } from '../../../api/session-controller/tests/test-remote.ts'
 import { registryFileFixture } from '../../../host/desktop-host/tests/registry-file-fixture.ts'
 import * as WebApp from '../src/index.ts'
 
@@ -93,7 +95,8 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   const header: SessionHeader = { version: SESSION_FORMAT_VERSION, id: SessionId('source-session'), cwd, createdAt: 1, isSeeded: false }
   ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: async () => [header],
     inspect: async () => ({ meta: header, events: [] }) }) as never)
-  installSessionReadTestServices(ctx)
+  await installSessionReadTestServices(ctx)
+  const fixtureCtx = await mountLiveListFixture(ctx)
   const plugins = {
     ...(sourceOnly ? { commands: CommandRuntime, uploads: FileUploads } : {}),
     // #190 made the analysis owner inject 'tools' (which needs 'systemPrompt'); shipped bundles provide both.
@@ -112,7 +115,7 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   await writeFile(join(directory, 'cordis.yml'), JSON.stringify(Object.keys(plugins).map(id => ({ id, name: `source-test:${id}`,
     ...(id === 'web' && mode === 'analysis-missing-domain' ? { isolate: { storageDomain: true } } : {}),
     config: id === 'web' ? { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] }
-      : id === 'controller' ? { nativeOpen: false } : {} }))))
+      : {} }))))
   ctx.baseUrl = pathToFileURL(directory).href + '/'
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
@@ -200,7 +203,9 @@ it.each(['root-capture', 'root-analysis-budget', 'root-analysis-failure', 'root-
   ctx.llm.registerAdapter(['fixture'], adapter)
   const workspace = await ctx.workspaceRegistry.create(cwd), sessionId = SessionId('source-session')
   await workspace.attachSession(sessionId)
-  const session = ctx.sessions.create(sessionId, { meta: { cwd, createdAt: header.createdAt, isSeeded: header.isSeeded } })
+  const session = await createLiveSession(fixtureCtx, {
+    id: sessionId, meta: { cwd, createdAt: header.createdAt, isSeeded: header.isSeeded },
+  })
   session.append('model/selection', { provider: 'fixture', model: 'selected' })
   const referenceText = '\ufeff范围说明😀\r\n只读分析，不修改文件'
   const referenceMessage = createUserMessage({ content: [{ type: 'text', text: referenceText }], source: { kind: 'user' } })

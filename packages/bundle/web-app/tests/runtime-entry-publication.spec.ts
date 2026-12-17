@@ -22,7 +22,7 @@ async function harness() {
   const ctx = new Context()
   onTestFinished(async () => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   const adapter = new MockAdapter([textResponse('ordinary business continued')])
   ctx.llm.registerAdapter(['mock'], adapter)
   const original = parseRuntimeEntryBinding(fixture.values.binding), now = Date.now()

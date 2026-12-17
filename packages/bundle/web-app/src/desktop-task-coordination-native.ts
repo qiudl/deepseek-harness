@@ -1,17 +1,17 @@
 /** Root-scoped restrictions on the existing native pipeline; these methods grant no execution permission. */
 import type { CollaborationTaskDurableCut, CollaborationTaskExecutions } from '@deepseek-ai/dsh-api-session-controller/host/collaboration-task-coordination'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { FiberState, type Context } from '@deepseek-ai/cordis'
+import { FiberState, symbols, type Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { randomUUID } from 'node:crypto'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
-import type { ToolExecutor, ToolDefinition, ToolBatchInput, ToolBatchResult } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import type { ToolBatchInput, ToolBatchResult } from '@deepseek-ai/dsh-tools'
 import type { CollaborationTaskAssociation, CollaborationTaskClosedFloor, CollaborationTaskCoordinationJournal,
   CollaborationTaskNativeCall } from '@deepseek-ai/dsh-api-session-controller/host/collaboration-task-coordination-journal'
 
 /** Native adapter retaining original cancellation through awaited policy and a final synchronous body check. */
 export class DesktopTaskCoordinationNative {
-  private guardInstalled = false
+  private installedTools: object | undefined
   private readonly agents = new Set<Agent>()
   private readonly closed = new Set<string>()
   private readonly active = new Map<string, Set<AbortController>>()
@@ -22,24 +22,26 @@ export class DesktopTaskCoordinationNative {
     resultDigest: string
     abortedBeforeDispatch: boolean }>()
   private readonly terminals = new Map<string, CollaborationTaskDurableCut>()
-  private readonly decorations = new WeakMap<object, { current(): boolean; execute(input: ToolBatchInput): Promise<ToolBatchResult> }>()
-  private readonly prepared = new WeakMap<object, string | null>()
+  private readonly prepared = new WeakMap<Agent, { commandId: string; registry: NativeToolRegistry }>()
+  private readonly batches = new WeakMap<Agent, {
+    enter(callId: string): void
+  }>()
   private readonly observing = new Map<string, () => boolean>()
   private readonly bindings = new WeakMap<object, { association: CollaborationTaskAssociation
     signal: AbortSignal
     provider: CollaborationTaskExecutions
-    executor: Readonly<ToolExecutor>
     current(): boolean }>()
 
   constructor(private readonly ctx: Context, private readonly journal: CollaborationTaskCoordinationJournal) {
     ctx.on('task-coordination/consumer-prepare', ({ commandId, agent, signal }) => {
       signal.throwIfAborted()
       const association = journal.association(commandId)
-      if (!association) { this.prepared.set(agent, null); return }
+      if (!association) { this.prepared.delete(agent); return }
       this.assertOpen(association)
       if (!ctx.get('collaborationTaskExecutions')) throw Error('task_coordination_consumer_unavailable')
-      this.decorate(ctx.tools.inspectExecutor(agent))
-      this.prepared.set(agent, commandId)
+      const registry = this.registry(agent)
+      this.installNativeHooks()
+      this.prepared.set(agent, { commandId, registry })
       return true
     })
     ctx.on('task-coordination/consumer-start', ({ commandId, agent, signal }) => {
@@ -48,16 +50,17 @@ export class DesktopTaskCoordinationNative {
       if (retained && (retained.association.commandId !== commandId || retained.signal !== signal))
         throw Error('task_coordination_consumer_conflict')
       // A late association cannot retroactively make an unobserved lifecycle complete.
-      if (!association || this.prepared.get(agent) !== commandId) return
+      const prepared = this.prepared.get(agent)
+      if (!association || prepared?.commandId !== commandId) return
       signal.throwIfAborted(); this.assertOpen(association)
       const provider = ctx.get('collaborationTaskExecutions')
       if (!provider) throw Error('task_coordination_consumer_unavailable')
-      const executor = ctx.tools.inspectExecutor(agent), decoration = this.decorations.get(executor)
-      if (!decoration?.current()) throw Error('task_coordination_executor_changed')
-      const current = () => this.ctx.fiber.state === FiberState.ACTIVE && decoration.current()
-        && ctx.tools.inspectExecutor(agent) === executor
+      if (this.registry(agent) !== prepared.registry) throw Error('task_coordination_executor_changed')
+      const current = () => this.ctx.fiber.state === FiberState.ACTIVE
+        && this.toolService() === this.installedTools
+        && this.registry(agent) === prepared.registry
       this.agents.add(agent)
-      this.bindings.set(agent, { association, signal, provider, executor, current })
+      this.bindings.set(agent, { association, signal, provider, current })
       this.observing.set(commandId, () => current() && ctx.get('collaborationTaskExecutions') === provider)
       return true
     })
@@ -86,46 +89,52 @@ export class DesktopTaskCoordinationNative {
     })
   }
 
-  private decorate(executor: Readonly<ToolExecutor>): void {
-    const existing = this.decorations.get(executor)
-    if (existing) {
-      if (!existing.current()) throw Error('task_coordination_executor_changed')
+  private toolService(): object | undefined {
+    const tools = this.ctx.get('tools')
+    return tools === undefined ? undefined : (Reflect.get(tools, symbols.original) ?? tools) as object
+  }
+
+  private installNativeHooks(): void {
+    const ctx = this.ctx
+    const service = this.toolService()
+    if (service === undefined) throw Error('task_coordination_executor_unsupported')
+    if (this.installedTools !== undefined) {
+      if (this.installedTools !== service) throw Error('task_coordination_executor_changed')
       return
     }
-    // Only the actual known native implementation supports this final-body restriction.
-    if (!(executor instanceof NativeToolExecutor) || Object.getPrototypeOf(executor) !== NativeToolExecutor.prototype
-      || !Object.isExtensible(executor))
-      throw Error('task_coordination_executor_unsupported')
-    const descriptor = Object.getOwnPropertyDescriptor(executor, 'execute')
-    if (descriptor && (!descriptor.configurable || !('value' in descriptor))) throw Error('task_coordination_executor_unsupported')
-    if (executor.execute !== NativeToolExecutor.prototype.execute) throw Error('task_coordination_executor_unsupported')
-    if (!this.guardInstalled) {
-      this.ctx.tools.guard((exec) => {
-        const binding = exec.agent && this.bindings.get(exec.agent)
-        if (!binding) return undefined
-        try {
-          if (binding.current() && this.ctx.get('collaborationTaskExecutions') === binding.provider) return undefined
-        } catch { /* An unloaded selection is a denial, never an ancestor fallback. */ }
-        return 'task_coordination_executor_changed'
-      })
-      this.guardInstalled = true
-    }
-    const original = executor.execute.bind(executor)
-    const execute = (input: ToolBatchInput) => this.execute(input, original)
-    const current = () => Object.getOwnPropertyDescriptor(executor, 'execute')?.value === execute
-    Object.defineProperty(executor, 'execute', { value: execute, writable: true, configurable: true })
-    this.decorations.set(executor, { current, execute: original })
-    this.ctx.effect(() => async () => {
+    this.installedTools = service
+    ctx.tools.guard((exec) => {
+      const binding = exec.agent && this.bindings.get(exec.agent)
+      if (!binding) return undefined
+      try {
+        if (binding.current() && this.ctx.get('collaborationTaskExecutions') === binding.provider) return undefined
+      } catch { /* An unloaded registry denies execution in its former scope. */ }
+      return { reason: 'task_coordination_executor_changed' }
+    })
+    ctx.on('tools/batch', (input, restrict, next) => this.execute(input, restrict, next))
+    ctx.on('tools/before-body', (exec) => {
+      if (exec.agent === undefined || exec.parent !== undefined) return
+      const batch = this.batches.get(exec.agent)
+      if (batch !== undefined) batch.enter(exec.callId)
+      else if (this.bindings.has(exec.agent)) throw Error('task_coordination_call_untracked')
+    })
+    ctx.effect(() => async () => {
       const agents = [...this.agents]
       for (const agent of agents) agent.cancel({ kind: 'parent' }, { keepInbox: true })
-      for (const controllers of this.active.values()) for (const controller of controllers)
+      for (const controllers of this.active.values()) for (const controller of controllers) {
         controller.abort(Error('task_coordination_executor_disposed'))
-      await Promise.all(agents.map(agent => agent.whenIdle()))
-      if (current()) {
-        if (descriptor) Object.defineProperty(executor, 'execute', descriptor)
-        else Reflect.deleteProperty(executor, 'execute')
       }
-    }, 'task-coordination: original native execution restriction')
+      await Promise.all(agents.map(agent => agent.whenIdle()))
+    }, 'task-coordination: drain native execution')
+
+  }
+
+  private registry(agent: Agent): NativeToolRegistry {
+    const selected = this.ctx.tools.inspectRegistry(agent)
+    if (!(selected instanceof NativeToolRegistry) || Object.getPrototypeOf(selected) !== NativeToolRegistry.prototype) {
+      throw Error('task_coordination_executor_unsupported')
+    }
+    return selected
   }
 
   /** Read whether the original lifecycle retained its exact selected observer through settlement.
@@ -179,9 +188,9 @@ export class DesktopTaskCoordinationNative {
     for (const controller of this.active.get(value.floorDigest) ?? []) controller.abort(Error('task_coordination_closed'))
   }
 
-  private async execute(input: ToolBatchInput, delegate: (input: ToolBatchInput) => Promise<ToolBatchResult>): Promise<ToolBatchResult> {
+  private async execute(input: ToolBatchInput, restrict: (signal: AbortSignal) => void, delegate: () => Promise<ToolBatchResult>): Promise<ToolBatchResult> {
     const agent = input.agent, log = input.log, binding = agent && this.bindings.get(agent)
-    if (!binding) return delegate(input)
+    if (!binding) return delegate()
     if (this.ctx.fiber.state !== FiberState.ACTIVE) throw Error('task_coordination_executor_disposed')
     const provider = this.ctx.get('collaborationTaskExecutions'), view = log ? provider?.read(agent.id, log.turn) : null
     const association = binding.association
@@ -197,6 +206,8 @@ export class DesktopTaskCoordinationNative {
       view.signal.throwIfAborted()
     }
     current()
+    if (input.calls.length === 0) return delegate()
+    if (this.batches.has(agent)) throw Error('task_coordination_call_conflict')
     if (new Set(input.calls.map(call => call.id)).size !== input.calls.length) throw Error('task_coordination_call_conflict')
     const controller = new AbortController(), controllers = this.active.get(association.floorDigest) ?? new Set<AbortController>()
     controllers.add(controller); this.active.set(association.floorDigest, controllers)
@@ -206,13 +217,26 @@ export class DesktopTaskCoordinationNative {
       this.live.set(entry.itemId, entry); records.set(entry.callId, entry)
       await this.journal.recordCall(entry)
     }
+    this.batches.set(agent, { enter: (callId) => {
+      const entry = records.get(callId)
+      if (entry === undefined || entry.state !== 'dispatch_wait') throw Error('task_coordination_call_untracked')
+      current()
+      originalSignal.throwIfAborted()
+      // No await separates the closed-floor check from the original tool body.
+      const entered = { ...entry, state: 'body_entered' as const, bodyEntered: true }
+      this.live.set(entry.itemId, entered)
+      records.set(entry.callId, entered)
+    } })
     const removeDispatchObserver = this.ctx.on('tools/execute', async (exec, next) => {
-      const entry = exec.agent === agent ? records.get(exec.callId) : undefined
-      if (entry && exec.parent === undefined) {
-        await update({ ...entry, state: 'prepared' })
-        await update({ ...entry, state: 'dispatch_wait' })
+      const entry = exec.agent === agent && exec.parent === undefined ? records.get(exec.callId) : undefined
+      if (entry === undefined) return next()
+      await update({ ...entry, state: 'prepared' })
+      await update({ ...entry, state: 'dispatch_wait' })
+      try { return await next() }
+      finally {
+        const latest = records.get(exec.callId)
+        if (latest?.bodyEntered) await update({ ...latest, state: 'returned_not_durable' })
       }
-      return next()
     }, { prepend: true })
     try {
       for (const call of input.calls) {
@@ -222,37 +246,9 @@ export class DesktopTaskCoordinationNative {
         await update(entry)
       }
       current(); originalSignal.throwIfAborted()
-      const wrap = (tool: ToolDefinition): ToolDefinition => {
-        const wrapped: ToolDefinition = { ...tool, execute: async (args, exec) => {
-          const entry = records.get(exec.callId)
-          if (!entry) throw Error('task_coordination_call_untracked')
-          // Durable intent precedes the final check. A crash after this write is unknown, never replayable.
-          await update({ ...entry, state: 'dispatch_wait' })
-          current(); originalSignal.throwIfAborted(); exec.signal.throwIfAborted()
-          const entered = { ...entry, state: 'body_entered' as const, bodyEntered: true }
-          this.live.set(entry.itemId, entered); records.set(entry.callId, entered)
-          // No await separates the closed-floor check, actual body marker, and provider invocation.
-          try { return await tool.execute(args, exec) }
-          finally { await update({ ...entered, state: 'returned_not_durable' }) }
-        } }
-        return new Proxy(wrapped, { get(target, key): unknown {
-          if (key === 'execute') return target.execute.bind(target)
-          const value: unknown = Reflect.get(tool, key, tool)
-          return typeof value === 'function' ? value.bind(tool) : value
-        } })
-      }
-      const toolSet = { dispose: () => {}, view: (scope: Parameters<Context['tools']['definitions']>[0]) => {
-        const admitted = input.toolSet?.view(scope)
-          ?? new Map(this.ctx.tools.definitions(scope).flatMap((tool) => {
-            const executable = this.ctx.tools.executable(tool.name, scope)
-            return executable ? [[tool.name, executable] as const] : []
-          }))
-        return new Map([...admitted].map(([name, tool]) => [name, wrap(tool)]))
-      } }
-      const restricted = { ...input, signal: originalSignal, toolSet }
-      const result = await delegate(restricted)
-      // Root result events are memory-visible before the public persistence barrier completes.
-      if (!await this.ctx.sessions.flush(agent.session)) throw Error('task_coordination_result_not_durable')
+      restrict(originalSignal)
+      const result = await delegate()
+      // The owning persistence probe drains only this Session's write handle.
       const durable = await binding.provider.captureDurable?.(view.commandId, agent)
       if (!durable || !durable.isCurrent() || durable.turn !== log.turn || durable.state.step !== log.step
         || !binding.current() || this.ctx.get('collaborationTaskExecutions') !== binding.provider) return result
@@ -266,6 +262,7 @@ export class DesktopTaskCoordinationNative {
       return result
     } finally {
       removeDispatchObserver()
+      this.batches.delete(agent)
       controllers.delete(controller)
       if (!controllers.size) this.active.delete(association.floorDigest)
     }

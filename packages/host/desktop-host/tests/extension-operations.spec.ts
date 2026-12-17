@@ -262,6 +262,18 @@ function setup() {
 }
 
 describe('Profile extension operations', () => {
+  it('accepts a new plan after quiesce but rejects every call after dispose', async () => {
+    const f = setup()
+    const first = await f.operations.prepare(f.authority, 'mcp', 'before-quiesce')
+    await f.operations.quiesce()
+    // A connection ending must not retire the surface the Host keeps serving (REQ-20261212-0007).
+    await expect(f.operations.prepare(f.authority, 'mcp', 'after-quiesce')).resolves.toMatchObject({ kind: 'mcp' })
+    // The aborted plan is gone, and only dispose makes the owner unusable.
+    expect(() => f.operations.commit(f.authority, first.planId, randomUUID())).toThrow('unauthorized')
+    await f.operations.dispose()
+    await expect(f.operations.prepare(f.authority, 'mcp', 'after-dispose')).rejects.toThrow('unavailable')
+  })
+
   it('requires the exact preflight script digest before queuing an approved build', async () => {
     const f = setup()
     const scriptDigest = hash('reviewed scripts')

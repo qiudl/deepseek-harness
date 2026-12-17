@@ -3,7 +3,7 @@ import { join, relative, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const clientRoot = resolve('packages/client')
-const owner = resolve(clientRoot, 'ui-primitives/src/clipboard.ts')
+const owner = resolve(clientRoot, 'ui-primitives/src/client/clipboard.ts')
 
 describe('client clipboard ownership', () => {
   it('keeps every direct Web Clipboard write in the shared facade', () => {

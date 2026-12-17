@@ -1,8 +1,14 @@
 import { ProfileUpgradeFailure } from './profile-upgrade-failure.ts'
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { appendFileSync, constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BundledPlugin, BundledPluginCatalog } from './bundled-plugins.ts'
 import { parseBundledPluginSpec } from './bundled-plugins.ts'
+import {
+  assertWindowsBundledExtensionDirectory,
+  readWindowsBundledStateFile,
+  type WindowsExtensionFiles,
+} from './windows-extension-files.ts'
 
 const sha256 = /^[0-9a-f]{64}$/u
 const semver = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
@@ -25,6 +31,7 @@ export class BotUpgradePolicies {
    * @returns Exact supported paths; missing or invalid resources throw without changing a Profile.
    */
   static load(root: string, uid: number, catalog: BundledPluginCatalog): BotUpgradePolicies {
+    // POSIX owner channel: the signed resource directory and the declaration file carry uid/mode.
     const directory = lstatSync(root)
     if (!directory.isDirectory() || directory.isSymbolicLink() || ![uid, 0].includes(directory.uid)
       || (directory.mode & 0o022) !== 0) throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy')
@@ -39,6 +46,16 @@ export class BotUpgradePolicies {
         || after.ctimeMs !== before.ctimeMs) throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy')
       raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
     } catch { throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy') } finally { closeSync(fd) }
+    return BotUpgradePolicies.fromDeclaration(raw, catalog)
+  }
+
+  /**
+   * Validate one already-read declaration; the caller supplies the platform-specific file evidence.
+   * @param raw Parsed declaration JSON.
+   * @param catalog Already-validated embedding package catalog.
+   * @returns Exact supported upgrade paths, or throws without touching a Profile.
+   */
+  static fromDeclaration(raw: unknown, catalog: BundledPluginCatalog): BotUpgradePolicies {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy')
     const value = raw as Record<string, unknown>
     if (Object.keys(value).sort().join(',') !== 'schemaVersion,upgrades' || value.schemaVersion !== 1
@@ -74,6 +91,25 @@ export class BotUpgradePolicies {
   }
 
   /**
+   * Load the same declaration from a Windows embedding resource directory, where the ACL evidence
+   * stands in for POSIX owner bits.
+   * @param channel Native ACL bindings and expected owner.
+   * @param root Trusted bundle-catalog resource directory.
+   * @param catalog Already-validated embedding package catalog.
+   */
+  static loadWindows(channel: WindowsExtensionFiles, root: string, catalog: BundledPluginCatalog): BotUpgradePolicies {
+    assertWindowsBundledExtensionDirectory(channel, root)
+    let text: string | null
+    try {
+      text = readWindowsBundledStateFile(channel, join(root, 'profile-upgrades.v1.json'), 65_536, 'invalid_bot_upgrade_policy')
+    } catch { throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy') }
+    if (text === null) throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy')
+    let raw: unknown
+    try { raw = JSON.parse(text) } catch { throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy') }
+    return BotUpgradePolicies.fromDeclaration(raw, catalog)
+  }
+
+  /**
    * Resolve an explicitly declared target; package version alone never implies a migration path.
    * @param spec Exact bundled source requested through the Host.
    * @returns Catalog-bound migration policy, or undefined for unsupported sources or targets.
@@ -93,7 +129,15 @@ export class BotUpgradePolicies {
   allows(target: BotUpgradePolicy, sourceSpec: string, sourceDigest: string): boolean {
     if (!this.policies.includes(target)) return false
     const source = parseBundledPluginSpec(sourceSpec)
-    return source?.name === target.plugin.name
+    const allowed = source?.name === target.plugin.name
       && target.sources.some(row => row.version === source.version && row.sha256 === sourceDigest)
+    if (!allowed) {
+      try {
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} upgrade_source_rejected spec=${sourceSpec} digest=${sourceDigest}`
+          + ` target=${target.plugin.name}@${target.plugin.version} sources=${JSON.stringify(target.sources)}\n`)
+      } catch { /* diagnostics never replace the rejection */ }
+    }
+    return allowed
   }
 }

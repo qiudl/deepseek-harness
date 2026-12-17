@@ -38,22 +38,30 @@ const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544'
  * Ownership, non-reparse, single-link, and the exact allow-FA principal set still must hold.
  * @param evidence - Handle-derived facts about the existing file.
  * @param userSid - Expected owner and private DACL principal.
+ * @param options - REQ-20261214-0016: allow extra hard links for content-verified plugin trees,
+ *   which pnpm installs as hard links from its content-addressable store.
  */
 export function assertWindowsWorkerMutableFileEvidence(
   evidence: WindowsHostPrivatePathEvidence, userSid: string,
+  options: { readonly allowHardlinks?: boolean } = {},
 ): void {
   // Worker and pnpm rewrites inherit the OS default owner. On hosts where members of
   // Administrators create objects owned by the group (the server default), that owner is
   // BUILTIN\Administrators — the Windows analogue of the POSIX root tolerance below.
-  if (evidence.kind !== 'file' || evidence.reparsePoint || evidence.linkCount !== 1
+  // REQ-20261214-0016: carry the rejected evidence facts in the local diagnostic reason.
+  const detail = `file_evidence:kind=${evidence.kind}:reparse=${String(evidence.reparsePoint)}`
+    + `:links=${evidence.linkCount}:owner=${evidence.ownerSid}:n=${evidence.access.length}`
+    + `:aces=${evidence.access.map(entry => `${entry.sid}:${entry.type}:0x${entry.mask.toString(16)}`).join(',')}`
+  const acceptedLinks = options.allowHardlinks === true ? evidence.linkCount >= 1 : evidence.linkCount === 1
+  if (evidence.kind !== 'file' || evidence.reparsePoint || !acceptedLinks
     || (evidence.ownerSid !== userSid && evidence.ownerSid !== BUILTIN_ADMINISTRATORS_SID)
     || evidence.access.length !== 3) {
-    throw new HostAuthorityError('unavailable')
+    throw new HostAuthorityError('unavailable', detail)
   }
   const expected = new Set([userSid, LOCAL_SYSTEM_SID, BUILTIN_ADMINISTRATORS_SID])
   for (const entry of evidence.access) {
     if (entry.type !== 'allow' || entry.mask !== FULL_CONTROL || !expected.delete(entry.sid)) {
-      throw new HostAuthorityError('unavailable')
+      throw new HostAuthorityError('unavailable', detail)
     }
   }
   // Three successful deletions above exhaust the three permitted principals.

@@ -25,7 +25,7 @@ it('indexes Node, Turn, Step, and their Data identities, including hidden and re
   const binding: ConversationBinding = {
     snapshot, openTurn: createSnapshotStore<number | undefined>(turn.turn),
     retainActivity: () => () => {}, registerActivity: () => () => {},
-    activate: vi.fn(), target: () => { throw new Error('unused') },
+    activate: vi.fn(), target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn(),
   }
   const model = new ChatNodeModel(binding)
   const objects = model.objects('object-session' as SessionId)
@@ -78,7 +78,7 @@ it('navigates Group snapshots, Group Data, and named member parts through their 
   const snapshot = createSnapshotStore<ConversationSnapshot>({ views, activeTargets: new Set(['chat']) })
   const model = new ChatNodeModel({ snapshot, openTurn: createSnapshotStore<number | undefined>(1),
     retainActivity: () => () => {}, registerActivity: () => () => {},
-    activate: vi.fn(), target: () => { throw new Error('unused') } })
+    activate: vi.fn(), target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn() })
   const objects = model.objects('group-object-session' as SessionId)
   const groupReference = objects.reference(group)!
   const dataReference = objects.reference(group.data)!
@@ -139,7 +139,7 @@ it('retains Location references without rows and rejects stale unindexed values 
   const snapshot = createSnapshotStore<ConversationSnapshot>({ views, activeTargets: new Set(['chat']) })
   const model = new ChatNodeModel({ snapshot, openTurn: createSnapshotStore<number | undefined>(1),
     retainActivity: () => () => {}, registerActivity: () => () => {},
-    activate: vi.fn(), target: () => { throw new Error('unused') } })
+    activate: vi.fn(), target: () => { throw new Error('unused') }, setInheritedHistoryFolded: vi.fn() })
   const objects = model.objects('inactive-object-session' as SessionId)
   const location = objects.reference(first.location.turn)!
   expect(location.target).toEqual({ turn: 1 })

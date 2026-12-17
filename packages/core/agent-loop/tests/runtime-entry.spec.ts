@@ -1,5 +1,6 @@
+import { MemorySessionDataService, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 /** Actual driver ordering tests. Cloud original-authority and production composition are integrated separately. */
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, OriginalInvocationEntryRuntime, OriginalInvocationEntryOccurrence } from '@deepseek-ai/dsh-agent'
@@ -7,7 +8,8 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -19,12 +21,14 @@ async function harness() {
   onTestFinished(async () => { await ctx.fiber.dispose() })
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
+  provideWorkingDirectoryFixture(ctx)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   const adapter = new MockAdapter([textResponse('continued')])
   ctx.llm.registerAdapter(['mock'], adapter)
   const agent = await ctx.agentLoop.create(SessionId('actual-entry-bot-session'), { provider: 'mock', model: 'mock' })
@@ -110,6 +114,24 @@ describe('private original-invocation entry', () => {
     await h.agent.whenIdle(); await h.agent.whenIdle()
     expect(entries).toBe(1); expect(reads).toBe(1)
     expect(h.agent.inbox.nextTurn).toHaveLength(0)
+    expect(h.adapter.requests).toHaveLength(0)
+  })
+
+  it('drops a materialized occurrence when a pre-inbox listener clears its reservation', async () => {
+    const h = await harness()
+    const errors: unknown[] = []
+    const message = createUserMessage({ content: [{ type: 'text', text: 'late feedback' }], source: { kind: 'user' } })
+    h.ctx.on('agent/error', ({ error }) => { errors.push(error) })
+    h.ctx.on('agent/pre-inbox', () => { h.agent.inbox.clear() })
+    expect(runtime(h.agent).startOriginalInvocationEntry({
+      occurrenceId: brandString<OriginalInvocationEntryOccurrence['occurrenceId']>('cleared-occurrence'),
+      enter() {},
+      async materialize() { return message },
+    })).toBe(true)
+    await h.agent.whenIdle()
+    expect(errors.map(String)).toEqual(['Error: runtime_entry_occurrence_cancelled'])
+    expect(h.agent.inbox.nextTurn).toEqual([])
+    expect(h.agent.session.snapshotEvents().some(event => event.type === 'user/message')).toBe(false)
     expect(h.adapter.requests).toHaveLength(0)
   })
 })

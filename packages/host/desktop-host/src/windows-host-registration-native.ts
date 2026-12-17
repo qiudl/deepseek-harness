@@ -50,9 +50,23 @@ const SE_FILE_OBJECT = 1
 const CSTR_EQUAL = 2
 const FULL_CONTROL = 0x1F01FF
 const MAX_WINDOWS_PATH_CHARS = 32_768
+// Drive paths shorter than this stay in Win32's legacy form; longer ones need the extended prefix.
+const LONG_PATH_THRESHOLD_CHARS = 240
 const INVALID_HANDLE_VALUE = 0xFFFF_FFFF_FFFF_FFFFn
 
 type NativePointer = bigint | null
+
+/**
+ * Mark drive-rooted paths beyond Win32's legacy length limit so file APIs reach them.
+ * @param path - Absolute drive path requested by the Host.
+ * @returns The same path with the extended-length marker, or the input when it needs none.
+ */
+export function extendedWindowsPath(path: string): string {
+  return /^[A-Za-z]:\\/u.test(path) && !path.includes('/') && path.length >= LONG_PATH_THRESHOLD_CHARS
+    ? `\\\\?\\${path}`
+    : path
+}
+
 interface HostRegistrationKoffiModule extends WindowsKoffiModule {
   struct(fields: Record<string, unknown>): { readonly size: number }
   alloc(type: unknown, count: number): unknown
@@ -192,10 +206,15 @@ export async function loadWindowsHostRegistrationFileBindings(
   // canonical numeric form both the user SID loader and the evidence checks expect.
   const convertStringSidToSid = bind(advapi32, 'ConvertStringSidToSidW', 'int', ['str16', pointerPointer])
   const convertSidToStringSid = bind(advapi32, 'ConvertSidToStringSidW', 'int', [pointer, pointerPointer])
-  const createDirectory = bind(kernel32, 'CreateDirectoryW', 'int', ['str16', koffi.pointer(securityAttributes)])
-  const createFile = bind(kernel32, 'CreateFileW', pointer, [
+  // REQ-20261214-0016: Win32 file APIs reject drive paths longer than MAX_PATH unless they carry
+  // the extended-length prefix; Profile trees nested under a 64-character environment id exceed it.
+  const longPath = extendedWindowsPath
+  const createDirectoryRaw = bind(kernel32, 'CreateDirectoryW', 'int', ['str16', koffi.pointer(securityAttributes)])
+  const createDirectory = (path: string, attributes: unknown): unknown => createDirectoryRaw(longPath(path), attributes)
+  const createFileRaw = bind(kernel32, 'CreateFileW', pointer, [
     'str16', 'uint32', 'uint32', koffi.pointer(securityAttributes), 'uint32', 'uint32', pointer,
   ])
+  const createFile = (path: string, ...args: unknown[]): unknown => createFileRaw(longPath(path), ...args)
   const getFinalPathName = bind(kernel32, 'GetFinalPathNameByHandleW', 'uint32', [
     pointer, pointer, 'uint32', 'uint32',
   ])
@@ -212,8 +231,10 @@ export async function loadWindowsHostRegistrationFileBindings(
   const writeFile = bind(kernel32, 'WriteFile', 'int', [pointer, pointer, 'uint32', uint32Pointer, pointer])
   const flushFileBuffers = bind(kernel32, 'FlushFileBuffers', 'int', [pointer])
   const setEndOfFile = bind(kernel32, 'SetEndOfFile', 'int', [pointer])
-  const moveFile = bind(kernel32, 'MoveFileExW', 'int', ['str16', 'str16', 'uint32'])
-  const deleteFile = bind(kernel32, 'DeleteFileW', 'int', ['str16'])
+  const moveFileRaw = bind(kernel32, 'MoveFileExW', 'int', ['str16', 'str16', 'uint32'])
+  const moveFile = (from: string, to: string, flags: unknown): unknown => moveFileRaw(longPath(from), longPath(to), flags)
+  const deleteFileRaw = bind(kernel32, 'DeleteFileW', 'int', ['str16'])
+  const deleteFile = (path: string): unknown => deleteFileRaw(longPath(path))
   const setFileInformation = bind(kernel32, 'SetFileInformationByHandle', 'int', [pointer, 'uint32', pointer, 'uint32'])
   const localFree = bind(kernel32, 'LocalFree', pointer, [pointer])
   const closeHandle = bind(kernel32, 'CloseHandle', 'int', [pointer])
