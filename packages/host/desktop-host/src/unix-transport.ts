@@ -2082,6 +2082,26 @@ export class HostControlAuthority {
             }
             // Keep definite refusals distinguishable from transport faults for callers that record them.
             if (EXTENSION_REFUSALS.has(code)) throw new HostAuthorityError('extension_refused')
+            // REQ-20261214-0016: 这里把未识别的执行器错误一律归成 invalid_input，客户端只看得到
+            // unavailable，真因（plugin_toggle_unsupported / plugin_not_managed_dependency /
+            // plugin_bundle_missing 等）就此消失。诊断日志留下原始码与阶段（仅稳定的短 token），
+            // 对外错误码保持原样，避免改变既有调用方语义。
+            // 执行器的 prepare 会在消息尾部追加 `@<stage>`（extension-operations 的 named()），
+            // 所以这里按 '@' 拆成码与阶段两段再各自校验。
+            if (this.options.diagnostics) {
+              const [rawCode, rawStage] = code.split('@')
+              // 诊断写入器只保留 ts/event/reason/method/status，所以把阶段并进 reason。
+              // 执行器可能抛 Node/系统错误（首段形如 ENOENT 的大写码），取冒号前首段
+              // 折叠成小写 token：保留可判定的原因，又不把路径写进日志。
+              const head = ((rawCode ?? '').split(':')[0] ?? '').toLowerCase()
+                .replace(/[^a-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '').slice(0, 48)
+              const stage = rawStage !== undefined && /^[a-z][a-z0-9_-]{1,47}$/u.test(rawStage)
+                ? rawStage.slice(0, 32) : 'executor'
+              this.options.diagnostics.record({
+                event: 'control-session', method: frame.method,
+                reason: `${head || 'rejected'}_${stage}`,
+              })
+            }
             throw new HostAuthorityError('invalid_input')
           }
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })

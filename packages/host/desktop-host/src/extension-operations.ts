@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validPluginPackageRecovery, type PluginPackageRecovery } from './plugin-package-recovery.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
@@ -280,6 +281,13 @@ export class ProfileExtensionOperations {
       const tagged = error as Error & { extensionStage?: string }
       if (tagged.extensionStage !== undefined) return error
       tagged.extensionStage = name
+      // REQ-20261214-0016: 不得把 HostAuthorityError 降级成普通 Error —— 那样
+      // transport 的 instanceof 分支失效，真实 code 被归成 invalid_input/unavailable。
+      if (error instanceof HostAuthorityError) {
+        return error.diagnosticReason === undefined
+          ? new HostAuthorityError(error.code, `${name}_${error.code}`)
+          : error
+      }
       if (!error.message.includes('@')) return Object.assign(new Error(`${error.message}@${name}`), { extensionStage: name })
       return error
     }
@@ -524,6 +532,14 @@ export class ProfileExtensionOperations {
       if (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)) state = 'unknown'
     } catch (error) {
       this.diagnostics?.record({ event: 'control-session', method: 'profile.extensions', reason: extensionFailureReason(error) })
+      // REQ-20261214-0016: 把原始 executor 错误和构造栈落盘，避免只剩哈希摘要无法定位。
+      try {
+        const frames = error instanceof Error && error.stack
+          ? error.stack.split('\n').slice(0, 6).map(line => line.trim()).join(' | ')
+          : ''
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} executor_error=${error instanceof Error ? error.message : String(error)} ${frames}\n`)
+      } catch { /* diagnostics never replace the failure */ }
       state = 'unknown'
     }
     finish(state, state === 'unknown' ? 'executor_failed' : undefined)

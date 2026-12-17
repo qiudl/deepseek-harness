@@ -1,7 +1,7 @@
 /** Optional Slark collaboration area; ordinary chat requires no panel action. */
 import { useEffect, useState } from 'react'
-import { Button, Checkbox, IconQueueOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRenderSlots, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, Checkbox, IconQueueOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRenderSlots, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { InputState, TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { ProjectScopeModel, ProjectScopeSnapshot } from './project-scope.ts'
@@ -23,7 +23,7 @@ export interface ProjectScopeInjected {
    */
   insertAgent(projectId: string, agentId: string, span: TokenSpan): boolean
 }
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Workspace history displayed inside the optional collaboration sidebar. */
     'slark.collaboration.history': { kind: 'single'; scope: 'session' }

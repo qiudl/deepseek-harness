@@ -57,8 +57,9 @@ interface ProfilePluginExecutorOptions {
   dataUpgrade?: ProfilePluginUpgradeOwner
   togglePlan?(this: void, profileId: string, packageName: string, enabled: boolean, patch: string): PluginTogglePlan
   /** Plan an exact bundled update without changing Profile files. */
-  upgradePlan?(this: void, profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true):
-  Promise<{ patch: string; rollback: { spec: string; digest: string } }>
+  upgradePlan?(
+    this: void, profileId: string, packageName: string, spec: string, patch: string, originalDependency: string, repairLegacySource?: true,
+  ): Promise<{ patch: string; rollback: { spec: string; digest: string } }>
   acknowledgeToggle?(this: void, profileId: string, plan: PluginTogglePlan, context: Lifetime): Promise<void>
   repair?(this: void, profileRoot: string, packageName: string, context: Lifetime): Promise<void>
   rollbackUpgrade?(this: void, profileRoot: string, upgrade: PluginUpgradeRecovery, context: Lifetime): Promise<string>
@@ -113,6 +114,11 @@ function record(value: unknown): Record<string, unknown> {
 export class ProfilePluginExecutor implements ExtensionExecutor {
   /** @param options Host target resolver, command runner and runtime acknowledgement. */
   constructor(private readonly options: ProfilePluginExecutorOptions) {}
+  /** Snapshot an installed plugin tree with the platform's owner evidence. */
+  private captureTree(root: string): Promise<{ bytes: Buffer; digest: string }> {
+    if (this.options.windows) return captureWindowsPluginTree(this.options.windows, root)
+    return Promise.resolve(capturePluginTree(root, this.options.uid))
+  }
   private root(profileId: string): string {
     const root = this.options.resolve(profileId)
     if (!isAbsolute(root)) throw Error('unsafe_profile')
@@ -576,8 +582,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
       this.readTreeBackup(profileId, upgrade)
       const verifyTree = async () => {
         const tree = join(root, 'profiles/web/node_modules', evidence.packageName)
-        let currentTree: ReturnType<typeof capturePluginTree>
-        try { currentTree = capturePluginTree(tree, this.options.uid) } catch (error) {
+        let currentTree: { bytes: Buffer; digest: string }
+        try { currentTree = await this.captureTree(tree) } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !completing || !this.options.verifyRetainedRollbackTree) throw error
           const manifest = this.manifest(profileId)
           if (!manifest.dependencies
@@ -588,7 +594,7 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
           const digest = await this.options.verifyRetainedRollbackTree(root, upgrade, retained, context)
           guard(); this.checkPackageScope(profileId, evidence)
           returnInterruptedPluginTree(tree, upgrade.operationId, digest, this.options.uid, guard)
-          currentTree = capturePluginTree(tree, this.options.uid)
+          currentTree = await this.captureTree(tree)
         }
         if (currentTree.digest === upgrade.treeDigest) return
         const currentManifest = this.manifest(profileId)
@@ -688,12 +694,12 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
     if (record(manifest.dependencies)[evidence.packageName] !== bundledDependencySpec(upgrade.rollbackDigest)) throw Error('plugin_version_mismatch')
     const current = this.read(root, 'profiles/web/cordis.patch.yml')
     const tree = join(root, 'profiles/web/node_modules', evidence.packageName)
-    const currentTree = capturePluginTree(tree, this.options.uid)
+    const currentTree = await this.captureTree(tree)
     if (currentTree.digest !== restoredArchiveDigest) throw Error('plugin_state_changed')
     if (currentTree.digest !== upgrade.treeDigest) {
       restorePluginTree(tree, upgrade.operationId, this.readTreeBackup(profileId, upgrade), upgrade.treeDigest,
         currentTree.digest, this.options.uid, guard)
-      if (capturePluginTree(tree, this.options.uid).digest !== upgrade.treeDigest) throw Error('plugin_state_changed')
+      if ((await this.captureTree(tree)).digest !== upgrade.treeDigest) throw Error('plugin_state_changed')
     }
     if (current !== before) await this.publishPatch(profileId, before, current, await this.revision(profileId), guard)
     const revision = await this.revision(profileId)
@@ -761,7 +767,8 @@ export class ProfilePluginExecutor implements ExtensionExecutor {
       && this.needsUpgradePlan(profileId, parsed, this.read(this.root(profileId), 'profiles/web/cordis.patch.yml') ?? '')) {
       const owner = this.options.dataUpgrade
       return owner?.handles(parsed.packageName)
-        ? owner.run(profileId, parsed.spec, context, participant => this.executeBundledUpgrade(profileId, parsed, context, participant), parsed.repairLegacySource)
+        ? owner.run(profileId, parsed.spec, context,
+          participant => this.executeBundledUpgrade(profileId, parsed, context, participant), parsed.repairLegacySource)
         : this.executeBundledUpgrade(profileId, parsed, context)
     }
     const evidence = this.packageIntent(profileId, { action: 'action' in parsed ? parsed.action : 'install',

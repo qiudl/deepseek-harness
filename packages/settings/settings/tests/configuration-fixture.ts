@@ -17,6 +17,7 @@ export async function configurationFixture(options: {
   schema?: z
   apply?: (ctx: Context, config: unknown) => void | Promise<void>
   hmr?: boolean
+  overlay?: string
   ownerSettings?: Record<string, unknown>
   ownerSettingsConfigPath?: string
   editorLast?: boolean
@@ -43,9 +44,12 @@ export async function configurationFixture(options: {
   if (options.disabledProbe) entries.push({ id: 'disabled', name: 'cordis:probe', disabled: true })
   writeFileSync(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: entries }]))
   writeFileSync(join(dir, 'cordis.yml'), '[]\n')
+  const overlayPath = join(home, 'overlay.patch.yml')
+  if (options.overlay !== undefined) writeFileSync(overlayPath, options.overlay)
   const profile: ProfileContext = {
     name: 'test', startedBundles: ['test-bundle'], dir, patchPath: join(dir, 'cordis.patch.yml'),
-    installAnchor: join(home, 'package.json'), cwd: home, home, overlays: [], telemetryDisabledEnv: undefined,
+    installAnchor: join(home, 'package.json'), cwd: home, home,
+    overlayPaths: options.overlay === undefined ? [] : [overlayPath], telemetryDisabledEnv: undefined,
   }
   const Probe = {
     Config: options.schema ?? z.object({ ordinary: z.string().required(), count: z.number().min(1).default(2).volatile(), token: z.string().role('secret').volatile(), list: z.array(z.object({ name: z.string().required(), token: z.string().role('secret') })).volatile() }),
@@ -68,5 +72,5 @@ export async function configurationFixture(options: {
     }
     return ctx
   }
-  return { ctx: await start(), profile, home, start, ownerSettingsPath }
+  return { ctx: await start(), profile, home, overlayPath, start, ownerSettingsPath }
 }

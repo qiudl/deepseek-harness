@@ -12,8 +12,9 @@ import { rootWorkerOperations } from './root-worker-operations.ts'
 import { TwinBindingReceipts } from './twin-binding-receipts.ts'
 import { createWindowsTwinBindingReceiptFile } from './twin-binding-receipt-files.ts'
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
-import { win32 } from 'node:path'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 } from 'node:path'
 import { parseDocument } from 'yaml'
 import { loadProfileDirectory, loadOverlayPatches, type ProfileLayer } from '@deepseek-ai/dsh-app-boot'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
@@ -576,7 +577,15 @@ async function startWindowsDesktopHostApplicationWithTrust(
         // Windows keeps the same reviewed declaration as macOS; only the file evidence differs.
         let botPolicies: BotUpgradePolicies | undefined
         if (bundledCatalog && config.bundledPluginsRoot) {
-          try { botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog) } catch { botPolicies = undefined }
+          try {
+            botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog)
+          } catch (error) {
+            // REQ-20261214-0016: 静默吞掉这个异常会让所有升级只看到 profile_upgrade_policy_unavailable。
+            console.warn(`[dsh-host] bot upgrade policy unavailable: ${error instanceof Error ? error.message : 'unknown'}`)
+            botPolicies = undefined
+          }
+        } else {
+          console.warn(`[dsh-host] bot upgrade policy skipped: catalog=${Boolean(bundledCatalog)} root=${Boolean(config.bundledPluginsRoot)}`)
         }
         const commandBase = {
           nodeExecutablePath: config.nodeExecutablePath,
@@ -646,13 +655,29 @@ async function startWindowsDesktopHostApplicationWithTrust(
               if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
               await assertWindowsPluginTreeCapturable(windowsFiles, win32.join(web, 'node_modules', packageName))
               const { loaded, overlays } = loadComposition(root)
-              if (loaded.skippedBundles.length) throw Error('plugin_bundle_missing')
+              // REQ-20261214-0016: 只要目标 bundle 还在组合里就允许升级；其它 bundle 的兼容性
+              // 问题（例如 Windows profile 里的旧 dsh-worktable）不应当卡住 ds-bot 的升级。
+              if (loaded.skippedBundles.some(skipped => skipped.packageName === packageName)) {
+                appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+                  `${new Date().toISOString()} pid=${process.pid} target_skipped=${packageName}:${
+                    loaded.skippedBundles.find(skipped => skipped.packageName === packageName)?.reason ?? 'unknown'
+                  }\n`)
+                throw Error('plugin_bundle_missing')
+              }
+              if (loaded.skippedBundles.length) {
+                appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+                  `${new Date().toISOString()} pid=${process.pid} other_skipped_bundles=${
+                    loaded.skippedBundles.map(skipped => `${skipped.packageName}:${skipped.reason}`).join('||')
+                  }\n`)
+              }
               const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overlays, 'ds-bot-settings-seat-v1')
               const document = parseDocument(plan.patch)
               if (document.errors.length || document.warnings.length) throw Error('invalid_patch')
               const local = document.toJSON() as ProfileLayer['patches']
               const layers = loaded.layers.map(layer => layer.packageName === packageName ? { ...layer, patches: plan.patches } : layer)
-              const actual = pluginBundleEntries(layers, [...local, ...overlays], packageName).map(row => row.entryId.slice('include:'.length)).sort()
+              // macOS 同样把 ui-settings-general 视为“仅禁用共享席位”的已审核行，Windows 需要一致。
+              const sharedDisabled = new Set(['ui-settings-general'])
+              const actual = pluginBundleEntries(layers, [...local, ...overlays], packageName, sharedDisabled).map(row => row.entryId.slice('include:'.length)).sort()
               if (JSON.stringify(actual) !== JSON.stringify([...plugin.entryIds].sort())) throw Error('plugin_entry_conflict')
               void profile
               return { patch: plan.patch, rollback: { spec: rollback.spec, digest: rollback.digest } }
@@ -685,7 +710,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
               context.guard(); context.signal.throwIfAborted()
               try {
                 const { loaded, overlays } = loadComposition(profileRoot(profileId))
-                expected = pluginBundleEntries(loaded.layers, [...loaded.patches, ...overlays], packageName)
+                expected = pluginBundleEntries(loaded.layers, [...loaded.patches, ...overlays], packageName,
+                  packageName === 'ds-bot' ? new Set(['ui-settings-general']) : undefined)
                 break
               } catch (error) {
                 if (!(error instanceof Error && error.message === 'plugin_bundle_missing') || Date.now() >= deadline) throw error

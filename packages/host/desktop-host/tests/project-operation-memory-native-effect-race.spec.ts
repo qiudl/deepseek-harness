@@ -89,7 +89,7 @@ it.skipIf(!selectedSource || process.platform === 'win32')(
     owned.mixed = mixed
     await mountAgentLoopTestDependencies(ctx)
     await ctx.plugin(Jsonl, { root: join(root, 'sessions'), compression: 'none' })
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     const adapter = new MockAdapter([textResponse('ordinary response one'), textResponse('ordinary response two')])
     ctx.llm.registerAdapter(['mock'], adapter)
     let original = parseRuntimeEntryBinding({

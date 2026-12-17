@@ -3,10 +3,10 @@
  * @param traceparent - Optional W3C correlation from the operation owner.
  * @returns Fresh headers with validated correlation replacing static collisions.
  */
-export function requestTraceHeaders(
-  headers: Readonly<Record<string, string>> | undefined,
+export function requestTraceHeaders<Value extends string | null = string>(
+  headers: Readonly<Record<string, Value>> | undefined,
   traceparent: string | undefined,
-): Record<string, string> {
+): Record<string, Value | string> {
   if (traceparent === undefined) return { ...headers }
   if (/^00-(?!0{32})[a-f0-9]{32}-(?!0{16})[a-f0-9]{16}-01$/u.exec(traceparent)?.[0] !== traceparent)
     throw Error('invalid_request_traceparent')

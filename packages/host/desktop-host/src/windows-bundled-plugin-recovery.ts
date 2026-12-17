@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
+import { appendFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { parseDocument } from 'yaml'
 import { archiveInventory, type ArchiveFile } from './bundled-plugin-recovery.ts'
@@ -100,6 +102,8 @@ export async function verifyWindowsProfileRollbackArchive(
     return { spec, digest: match[1] }
   } catch (error) {
     if (error instanceof HostAuthorityError) throw error
+    // REQ-20261214-0016: 非 HostAuthorityError 会被归一成 runtime_incompatible，先留原因。
+    console.warn(`[dsh-host] rollback archive check threw: ${error instanceof Error ? error.message : 'unknown'}`)
     throw new HostAuthorityError('runtime_incompatible')
   }
 }
@@ -203,9 +207,17 @@ export async function captureWindowsPluginTree(
         await visit(absolute)
         continue
       }
-      if (!entry.isFile()) throw Error('unsafe_plugin_tree')
+      if (!entry.isFile()) {
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} capture_nonfile=${absolute}\n`)
+        throw Error('unsafe_plugin_tree')
+      }
       const content = readWindowsExtensionPrivateBytes(channel, absolute, MAX_BYTES - total)
-      if (!content) throw Error('unsafe_plugin_tree')
+      if (!content) {
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} capture_read_null=${absolute} total=${total} max=${MAX_BYTES - total}\n`)
+        throw Error('unsafe_plugin_tree')
+      }
       total += content.length
       if (total > MAX_BYTES) throw Error('unsafe_plugin_tree')
       entries.push({ path: relativePath, kind: 'file', size: content.length, digest: digest(content) })

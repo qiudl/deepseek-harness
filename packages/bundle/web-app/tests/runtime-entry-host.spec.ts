@@ -29,7 +29,7 @@ async function harness() {
   onTestFinished(async () => { await ctx.fiber.dispose(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) })
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(JsonlPersistence, { root: join(root, 'sessions'), compression: 'none' })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('business body after entry')]))
   const b = fixture.value.metadata.binding, agent = await ctx.agentLoop.create(SessionId(b.sessionId), { provider: 'mock', model: 'mock' })
   const keys = generateKeyPairSync('ed25519'), now = Date.now(), keyring = { version: 1 as const,

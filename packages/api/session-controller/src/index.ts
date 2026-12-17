@@ -28,7 +28,6 @@ import type { CollaborationPlanningPredecessor, CollaborationRootPlanningManifes
 import { hostname } from 'node:os'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CollaborationRootCommandId } from './collaboration-root-journal.ts'
-import { resolve } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { inboxProjectionDefinition } from '@deepseek-ai/dsh-agent-loop'
 import { Context, Service, FiberState, symbols } from '@deepseek-ai/cordis'
@@ -44,8 +43,9 @@ import { parseCollaborationClarificationInput } from './collaboration-clarificat
 import type { CollaborationClarificationInput } from './collaboration-clarification-input.ts'
 import type {} from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
-import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
-import { foldRequestHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-api-settings-controller'
+import type {} from '@deepseek-ai/dsh-api-workspace-files'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { realpathNormalize, WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { openCollaborationRootJournal, parseCollaborationRootLookup, parseCollaborationRootCaptureInput, parseCollaborationRootTarget, parseCollaborationRootAdmission } from './collaboration-root-journal.ts'
 import type { CollaborationRootJournal, CollaborationRootCaptureInput, CollaborationRootSubmission, CollaborationRootDescriptor, CollaborationRootAdmission } from './collaboration-root-journal.ts'
@@ -61,9 +61,8 @@ import { resolveCollaborationReferenceContentSource } from './collaboration-refe
 import { openCollaborationDeliveryJournal, parseCollaborationDeliveryInput } from './collaboration-delivery-journal.ts'
 import type { CollaborationDeliveryJournal, CollaborationDeliveryRecord } from './collaboration-delivery-journal.ts'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
-import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { Remote, RemoteError, TypertRemoteService, principalOf, type TypertResourceResolveInput } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService, principalOf } from '@deepseek-ai/dsh-typert-protocol'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
@@ -74,13 +73,12 @@ import {
   type ApiSessionAgentResult,
 } from './agent.ts'
 import { SessionCommandController, hasPromptContent } from './commands.ts'
+import { resolveSessionResource } from './session-resource.ts'
 import { SessionControlController } from './control.ts'
 import { HistoryController } from './history/controller.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
-import { SessionFileReferences } from './file-references.ts'
 import { ApiSessionList } from './list.ts'
-import { buildModelCatalog, hasProviderApiKey } from './catalog.ts'
 import { foldModelSelection, resolveModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { installAttachmentExport } from './attachment-export.ts'
@@ -88,9 +86,6 @@ import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
 import { GroupInputGate } from './group-input-gate.ts'
 import type {
-  ModelCatalog,
-  SessionWorkspacePathApplication,
-  SessionAddress,
   SessionAttachmentRequest,
   SessionAttachmentValue,
   SessionCancelRequest,
@@ -106,6 +101,8 @@ import type {
   SessionForkValue,
   SessionListRequest,
   SessionListValue,
+  ModelCatalog,
+  SessionWorkspacePathApplication,
   SessionCollaborationMembershipRequest,
   SessionCollaborationMembershipValue,
   SessionCollaborationSourcesRequest,
@@ -133,7 +130,6 @@ import type {
 
 export type * from './types.ts'
 export { ApiSessionNotFound } from './agent.ts'
-export { SessionFileReferences } from './file-references.ts'
 export { SessionSkillCatalog } from './skill-catalog.ts'
 export { openCollaborationRootJournal, parseCollaborationRootSubmission } from './collaboration-root-journal.ts'
 export type { CollaborationRootTarget, CollaborationRootDescriptor, CollaborationRootCaptureInput, CollaborationRootInput, CollaborationRootSubmission, CollaborationRootAdmission, CollaborationRootJournal } from './collaboration-root-journal.ts'
@@ -187,57 +183,16 @@ declare module '@deepseek-ai/dsh-workspace/types' {
   }
 }
 
-/**
- * Extract the Session resource from an ID or a history address.
- *
- * Registers as the `session` kind default, so it applies to every Remote method of
- * every namespace: a top-level `sessionId` parameter, otherwise the first object
- * parameter carrying `sessionId` or an `address`. A new request type whose first
- * object parameter has an unrelated `address` field would be read as an address.
- * @param input - validated wire arguments and their ordered parameter descriptions.
- * @returns the named Session identity, otherwise the first object's Session identity or history address.
- * @throws Error when the request object supplies both sessionId and address.
- */
-function resolveSessionResource({ args, parameters }: TypertResourceResolveInput): SessionId | undefined {
-  const sessionParameter = parameters.find(parameter => parameter.name === 'sessionId' || parameter.wire === 'sessionId')
-  if (sessionParameter !== undefined) return args[sessionParameter.wire] as SessionId | undefined
-  for (const parameter of parameters) {
-    const value = args[parameter.wire]
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
-    const request = value as { readonly sessionId?: SessionId
-      readonly address?: SessionAddress }
-    const address = request.address
-    if (request.sessionId !== undefined && address !== undefined) {
-      throw new Error('Session resource request must not contain both sessionId and address')
-    }
-    return request.sessionId ?? (address === undefined ? undefined
-      : address.kind === 'session' ? address.sessionId : address.childSessionId)
-  }
-  return undefined
-}
-
 /** Session Controller deployment policy. */
 export interface Config {
-  /** Override platform desktop-opener detection. */
-  readonly nativeOpen?: boolean
+  /** Moved to the `workspace-files` plugin; a value here fails configuration loading. */
+  readonly nativeOpen?: never
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
 }
 
 /** Deployment policy after schema defaults have been applied. */
 type ResolvedConfig = Config & { readonly listWorkSliceMs: number }
-
-/** Host integrations replaceable by direct unit tests. */
-export interface SessionControllerInternals {
-  /** Native default-application handoff. */
-  readonly openPath?: (path: string, signal: AbortSignal) => Promise<void>
-  readonly fileApplications?: typeof nativeFileApplications
-  readonly openFileApplication?: typeof openNativeFileApplication
-  /** Native file-manager handoff. */
-  readonly revealPath?: (path: string, signal: AbortSignal) => Promise<void>
-  /** Native handoff availability probe. */
-  readonly canOpenPath?: () => boolean
-}
 
 // Read cancellation releases the queue; accepted journal writes still drain before disposal.
 async function waitForCollaborationSourceRead<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -249,6 +204,12 @@ async function waitForCollaborationSourceRead<T>(read: Promise<T>, signal: Abort
   })
   try { return await Promise.race([read, cancelled]) }
   finally { signal.removeEventListener('abort', onAbort) }
+}
+
+/** Compare the service instances behind their scoped Cordis proxies. */
+function sameService(left: object | undefined, right: object | undefined): boolean {
+  return left !== undefined && right !== undefined
+    && (Reflect.get(left, symbols.original) ?? left) === (Reflect.get(right, symbols.original) ?? right)
 }
 
 /** Host service backing the generated `ctx.remote.session` namespace. */
@@ -264,7 +225,6 @@ export class SessionController extends TypertRemoteService {
     'attachments',
     'connection',
     'fileUploads',
-    'fs',
     'llm',
     'remoteAccess',
     'sessions',
@@ -276,7 +236,7 @@ export class SessionController extends TypertRemoteService {
   ]
 
   static Config: z<Config, ResolvedConfig> = z.object({
-    nativeOpen: z.boolean(),
+    nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
     listWorkSliceMs: z.natural().min(1).default(16),
   })
 
@@ -288,11 +248,6 @@ export class SessionController extends TypertRemoteService {
   private commands!: SessionCommandController
   private controlState!: SessionControlController
   private listState!: ApiSessionList
-  private readonly openPath: (path: string, signal: AbortSignal) => Promise<void>
-  private readonly fileApplications: typeof nativeFileApplications
-  private readonly openFileApplication: typeof openNativeFileApplication
-  private readonly revealPath: (path: string, signal: AbortSignal) => Promise<void>
-  private readonly canOpenPath: () => boolean
   private readonly listWorkSliceMs: number
   private readonly promotions = new Set<Promise<void>>()
   private readonly promotionLifetime = new AbortController()
@@ -324,10 +279,9 @@ export class SessionController extends TypertRemoteService {
 
   /**
    * @param ctx - Host context containing the Session capability assembly.
-   * @param config - native-opener and list-scheduling deployment policy.
-   * @param internals - host integrations replaceable by direct unit tests.
+   * @param config - list-scheduling deployment policy.
    */
-  constructor(ctx: Context, config: Config, internals: SessionControllerInternals = {}) {
+  constructor(ctx: Context, config: Config) {
     super(ctx, 'sessionController', { namespace: 'session' })
     ctx.provide('collaborationTaskExecutions', Object.freeze({ read: (sessionId: SessionId, turn: number) => {
       for (const live of this.collaborationConsumerLive.values()) {
@@ -339,8 +293,6 @@ export class SessionController extends TypertRemoteService {
       const selected = [...this.collaborationConsumerLive.entries()].find(([, value]) => value.commandId === commandId
         && value.sessionId === agent.id), live = selected?.[1]
       const loop = ctx.get('agentLoop'), persistence = ctx.get('sessionPersistence'), session = agent.session
-      const sameService = (left: object | undefined, right: object | undefined) => left !== undefined && right !== undefined
-        && (Reflect.get(left, symbols.original) ?? left) === (Reflect.get(right, symbols.original) ?? right)
       const current = () => ctx.fiber.state === FiberState.ACTIVE && ctx.agents.get(agent.id) === agent
         && ctx.sessions.get(agent.id) === session && sameService(ctx.get('agentLoop'), loop)
         && sameService(ctx.get('sessionPersistence'), persistence)
@@ -436,12 +388,6 @@ export class SessionController extends TypertRemoteService {
       return roots.hasSession(sessionId)
     }, sessionId => this.checkpointCollaborationConsumption(sessionId))
     this.listWorkSliceMs = SessionController.Config(config).listWorkSliceMs
-    this.fileApplications = internals.fileApplications ?? nativeFileApplications
-    this.openFileApplication = internals.openFileApplication ?? openNativeFileApplication
-    this.openPath = internals.openPath ?? openNativeAssociatedPath
-    this.revealPath = internals.revealPath ?? revealNativePath
-    this.canOpenPath = internals.canOpenPath
-      ?? (() => config.nativeOpen ?? (internals.openPath !== undefined || canOpenNativePath()))
   }
 
   protected async [Service.init](): Promise<void> {
@@ -482,7 +428,7 @@ export class SessionController extends TypertRemoteService {
       const rest = await next()
       return [
         ...(active ? [{ kind: 'source_capture' as const }] : []),
-        ...(inbox['next-turn'].length > 0 || inbox['next-step'].length > 0
+        ...(inbox.queues['next-turn'].length > 0 || inbox.queues['next-step'].length > 0
           ? [{ kind: 'pending_inbox' as const }] : []),
         ...rest,
       ]
@@ -494,8 +440,10 @@ export class SessionController extends TypertRemoteService {
     this.stateController = new StateController(ctx, this.historyController)
     this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
     this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
+    await this.commands.initialize()
+    ctx.fiber.assertActive()
     await this.listState.initialize()
-    ctx.plugin(SessionFileReferences)
+    ctx.fiber.assertActive()
     ctx.plugin(SessionMediaReferences)
     ctx.plugin(SessionSkillCatalog)
     ctx.plugin(ArchivedSessionGate)
@@ -569,7 +517,6 @@ export class SessionController extends TypertRemoteService {
       return Promise.resolve({
         meta: attached.header,
         inheritedEventCount: attached.inheritedEventCount,
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
         events: attached.snapshotEvents(),
       })
     }
@@ -592,12 +539,13 @@ export class SessionController extends TypertRemoteService {
     signal?: AbortSignal,
   ): Promise<WorkspaceModelSelection> {
     const { attached, inspection, agent } = await this.inspectCollaborationMembership(sessionId, workspaceId, signal)
-    // oxlint-disable-next-line typescript/no-deprecated -- Capture the attached log after membership revalidation.
     const state = foldModelSelection(attached?.snapshotEvents() ?? inspection.events)
+    const latestRequest = inspection.events.findLast(event => event.type === 'request/header')
+    const latestHeader = latestRequest?.type === 'request/header' ? latestRequest.data.header : undefined
     const choice = agent === undefined
       ? resolveModelSelection(
         state.pending,
-        attached?.requestHeader() ?? foldRequestHeader(inspection.events),
+        attached?.requestHeader() ?? latestHeader,
         () => this.ctx.agentDefaultModel.currentSelection(),
       )
       : this.agents.inspectSelectionFor(agent)
@@ -638,7 +586,7 @@ export class SessionController extends TypertRemoteService {
       || this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId) !== archived
       || this.ctx.sessions.get(sessionId) !== attached) throw mismatch()
     const agent = this.ctx.agents.get(sessionId)
-    if (hasApiSessionSubagentOwner(this.ctx, { header: inspection.meta }, agent)
+    if (hasApiSessionSubagentOwner({ header: inspection.meta })
       || (agent !== undefined && (agent.session !== attached || agent.session.header !== inspection.meta))) throw mismatch()
     return { workspace, attached, inspection, agent }
   }
@@ -1085,14 +1033,15 @@ export class SessionController extends TypertRemoteService {
     const persistence = this.ctx.get('sessionPersistence')
     if (!persistence) throw Error('collaboration_operation_origin_persistence')
     const sessionId = SessionId(command.target.session_id), session = this.ctx.sessions.get(sessionId), count = session?.seq
-    if (count !== undefined) { await persistence.flush(); signal.throwIfAborted() }
+    if (session !== undefined && !await this.ctx.sessions.flush(session)) throw Error('collaboration_operation_origin_persistence')
+    signal.throwIfAborted()
     const handle = await persistence.open(sessionId, 'read', { signal })
     try {
       const { events } = await handle.read(0, count, { signal })
-      if (count === undefined) await persistence.flush()
-      else if (events.length !== count) throw Error('collaboration_operation_origin_prefix')
+      if (count !== undefined && events.length !== count) throw Error('collaboration_operation_origin_prefix')
       await this.inspectCollaborationMembership(sessionId, WorkspaceId(command.target.workspace_id), signal)
       if (this.ctx.sessions.get(sessionId) !== session) throw Error('collaboration_operation_origin_session')
+      if (!sameService(this.ctx.get('sessionPersistence'), persistence)) throw Error('collaboration_operation_origin_persistence')
       signal.throwIfAborted()
       return { root, record: result.record, events, inheritedEventCount: handle.inheritedEventCount,
         consumptionCommitDigest: (collaborationConsumptionCommit(result.record) as
@@ -1496,15 +1445,16 @@ export class SessionController extends TypertRemoteService {
       const observe = async (): Promise<CollaborationFeedbackObservation> => {
         // Read through a fresh storage handle: a live query can include events that have not reached disk.
         const count = session?.seq
-        if (count !== undefined) { await persistence.flush(); await current() }
+        if (session !== undefined && !await this.ctx.sessions.flush(session))
+          throw Error('collaboration_feedback_persistence_unconfirmed')
+        await current()
         const handle = await persistence.open(sessionId, 'read', { signal: owned })
         try {
-          // Cold reads capture their prefix before flushing; live reads cap at the pre-barrier Session sequence.
-          const cold = count === undefined ? await handle.read(0, undefined, { signal: owned }) : undefined
-          if (cold) { await persistence.flush(); await current() }
-          const { events } = cold ?? await handle.read(0, count, { signal: owned })
+          // A detached read is already durable. For a live Session use the pre-flush cut.
+          const { events } = await handle.read(0, count, { signal: owned })
           if (count !== undefined && events.length !== count) throw Error('collaboration_feedback_persistence_unconfirmed')
           await current()
+          if (!sameService(this.ctx.get('sessionPersistence'), persistence)) throw Error('collaboration_feedback_persistence_unavailable')
           persistedEvents = events
           return observeCollaborationFeedback(events, message)
         } finally { await handle.close() }
@@ -2059,106 +2009,68 @@ export class SessionController extends TypertRemoteService {
     return this.commands.selectModel(request)
   }
 
-  /** Initialize the upstream Desktop account model when that product is composed. */
+  /** Compatibility endpoint for desktop account setup in existing carriers. */
   @Remote
   async initializeDefaultModel(): Promise<void> {
-    const provider = 'deepseek-account'
-    if (await hasProviderApiKey(this.ctx)) return
-    const catalog = await buildModelCatalog(this.ctx)
-    const model = catalog.groups.find(group => group.id === provider)?.models[0]
-    if (model === undefined) throw new RemoteError('session/provider-models-unavailable',
-      `provider "${provider}" has no available models`, { provider })
-    const selection = { provider, model: model.id,
-      ...model.reasoning?.defaultEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(model.reasoning.defaultEffort) },
-    }
-    await this.ctx.agentDefaultModel.saveSelection(selection)
+    const models = this.ctx.get('modelController')
+    if (models === undefined) throw new RemoteError('gateway/service-unavailable', 'Models are unavailable', {
+      endpoint: 'session/initializeDefaultModel',
+    })
+    await models.initializeDefaultModel()
   }
 
-  /**
-   * Describe every currently routable model for Host-generation selectors.
-   * @returns provider-grouped models, the deployment default, and isolated provider failures.
+  /** Compatibility endpoint used by existing Slark mobile and web clients.
+   * @returns The catalog and default model from the active Models service.
    */
   @Remote('modelCatalog')
-  modelCatalog(): Promise<ModelCatalog> {
-    return buildModelCatalog(this.ctx)
+  async modelCatalog(): Promise<ModelCatalog> {
+    const models = this.ctx.get('modelController')
+    if (models === undefined) throw new RemoteError('gateway/service-unavailable', 'Models are unavailable', {
+      endpoint: 'session/modelCatalog',
+    })
+    return models.catalog()
   }
 
-  /**
-   * Report whether this deployment can hand a Session workspace path to a native desktop.
-   * @returns true when the matching open operation is available.
+  /** Report the serving desktop's file opening capability.
+   * @returns Whether the Desktop Files service can open a verified Host path.
    */
   @Remote
   canOpenWorkspacePath(): boolean {
-    return this.canOpenPath()
+    return this.ctx.get('desktopFiles')?.canOpen() ?? false
   }
 
-  /**
-   * Describe the serving desktop for authenticated file-action routes.
-   * @returns Host name, configured availability, and platform-specific file-manager behavior.
+  /** Describe the serving desktop for authenticated file-action routes.
+   * @returns The Host name and its file opening capabilities.
    */
-  workspaceDesktop(): { name: string
-    available: boolean
-    fileManager: 'finder' | 'explorer' | 'directory' | null } {
-    const fileManager = nativeFileManager()
-    return { name: hostname(), available: fileManager !== null && this.canOpenPath(), fileManager }
+  workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 'explorer' | 'directory' | null } {
+    return this.ctx.get('desktopFiles')?.hostDesktop() ?? { name: hostname(), available: false, fileManager: null }
   }
 
-  /**
-   * Open a verified Host path through its selected native application.
-   * @param request - requested path and native action.
-   * @param signal - cancellation for verification and opening.
-   * @returns whether the native open operation succeeded.
+  /** Open a verified path using the current Desktop Files service.
+   * @param request - Host path and requested desktop action.
+   * @param signal - caller lifetime through path verification and opening.
+   * @returns Confirmation after the desktop accepts the action.
    */
   @Remote('openWorkspacePath')
-  async openWorkspacePath(
-    request: SessionOpenWorkspacePathRequest,
-    signal: AbortSignal,
-  ): Promise<SessionOpenWorkspacePathValue> {
-    try {
-      const path = await this.verifyDesktopPath(request.path, signal)
-      if (request.action === 'reveal') await this.revealPath(path, signal)
-      else if (request.application !== undefined) await this.openFileApplication(path, request.application, signal)
-      else await this.openPath(path, signal)
-      return { opened: true }
-    } catch (error: unknown) {
-      if (signal.aborted) throw new RemoteError('gateway/cancelled', 'path open was aborted', {})
-      if (error instanceof RemoteError) throw error
-      throw new RemoteError('gateway/internal', 'path open failed', {}, { cause: error })
-    }
+  async openWorkspacePath(request: SessionOpenWorkspacePathRequest, signal: AbortSignal): Promise<SessionOpenWorkspacePathValue> {
+    const files = this.ctx.get('desktopFiles')
+    if (files === undefined) throw new RemoteError('gateway/service-unavailable', 'Desktop files are unavailable', {
+      endpoint: 'session/openWorkspacePath',
+    })
+    return files.open(request, signal)
   }
 
-  /**
-   * Query applications for a verified Host path.
-   * @param request - path to inspect.
-   * @param signal - cancellation for path verification and application lookup.
-   * @returns applications available to open the path.
+  /** Query applications for a verified Host path.
+   * @param request - Host path to inspect.
+   * @param signal - caller lifetime through path verification and discovery.
+   * @returns Registered desktop applications for the requested path.
    */
   @Remote('workspacePathApplications')
   async workspacePathApplications(
     request: { readonly path: string }, signal: AbortSignal,
   ): Promise<readonly SessionWorkspacePathApplication[]> {
-    if (!this.canOpenPath()) return []
-    try {
-      const path = await this.verifyDesktopPath(request.path, signal)
-      return await this.fileApplications(path, signal)
-    } catch (error: unknown) {
-      if (signal.aborted) throw new RemoteError('gateway/cancelled', 'application query was aborted', {})
-      if (error instanceof RemoteError) throw error
-      throw new RemoteError('gateway/internal', 'file application query failed', {}, { cause: error })
-    }
-  }
-
-  private async verifyDesktopPath(path: string, signal: AbortSignal): Promise<string> {
-    if (path.length === 0) throw new RemoteError('gateway/bad-request', 'A non-empty file path is required', {})
-    signal.throwIfAborted()
-    const hostPath = resolve(path)
-    const { fs } = this.ctx
-    const mapped = fs.processPathFromHostPath(hostPath)
-    if (mapped === undefined || fs.processPath(await fs.resolve(mapped, { signal })) !== hostPath) {
-      throw new RemoteError('gateway/bad-request', 'Path has no verified Host path', {})
-    }
-    signal.throwIfAborted()
-    return hostPath
+    const files = this.ctx.get('desktopFiles')
+    return files === undefined ? [] : files.applications(request, signal)
   }
 
   /**
@@ -2183,20 +2095,14 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Fork one cold-readable exact event prefix into a new Session. An omitted boundary selects the latest completed-turn prefix.
-   * @param request - source Session, optional exact event boundary, and migration preflight choice.
+   * Fork one cold-readable exact event prefix into a new Session. An omitted
+   * boundary selects the latest completed-turn prefix; an open cut receives
+   * synthetic fork closers.
+   * @param request - source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.
    * @returns the new Session identity.
    */
   @Remote('fork')
-  async fork(request: SessionForkRequest): Promise<SessionForkValue> {
-    if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
-      const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId)
-      if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
-        throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
-          sessionId: request.sessionId,
-        })
-      }
-    }
+  fork(request: SessionForkRequest): Promise<SessionForkValue> {
     return this.commands.fork(request)
   }
 
@@ -2209,7 +2115,7 @@ export class SessionController extends TypertRemoteService {
   @Remote('prompt')
   async prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<SessionPromptValue> {
     signal.throwIfAborted()
-    if (!hasPromptContent(request.content)) {
+    if (request.content.length > 0 && !hasPromptContent(request.content)) {
       throw new RemoteError('gateway/bad-request', 'prompt content must include non-whitespace text or an attachment', {})
     }
     const clientTimeZone = request.clientTimeZone === undefined
@@ -2225,7 +2131,7 @@ export class SessionController extends TypertRemoteService {
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
     const source: MessageSource = {
-      kind: 'user',
+      kind: request.content.length === 0 ? 'retry' : 'user',
       rpcId: request.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
@@ -2298,10 +2204,10 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Subscribe to sparse Session projection changes.
+   * Subscribe to Session projection changes.
    * @param request - target Session.
    * @param signal - subscription cancellation.
-   * @returns readiness and sparse projection changes.
+   * @returns readiness followed by one projection change frame per driven event.
    */
   @Remote({ mode: 'stream' })
   observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame> {

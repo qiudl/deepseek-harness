@@ -1,11 +1,12 @@
 import { ProfileUpgradeFailure } from './profile-upgrade-failure.ts'
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { appendFileSync, constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BundledPlugin, BundledPluginCatalog } from './bundled-plugins.ts'
 import { parseBundledPluginSpec } from './bundled-plugins.ts'
 import {
-  assertWindowsExtensionDirectory,
-  readWindowsExtensionStateFile,
+  assertWindowsBundledExtensionDirectory,
+  readWindowsBundledStateFile,
   type WindowsExtensionFiles,
 } from './windows-extension-files.ts'
 
@@ -97,10 +98,10 @@ export class BotUpgradePolicies {
    * @param catalog Already-validated embedding package catalog.
    */
   static loadWindows(channel: WindowsExtensionFiles, root: string, catalog: BundledPluginCatalog): BotUpgradePolicies {
-    assertWindowsExtensionDirectory(channel, root)
+    assertWindowsBundledExtensionDirectory(channel, root)
     let text: string | null
     try {
-      text = readWindowsExtensionStateFile(channel, join(root, 'profile-upgrades.v1.json'), 65_536, 'invalid_bot_upgrade_policy')
+      text = readWindowsBundledStateFile(channel, join(root, 'profile-upgrades.v1.json'), 65_536, 'invalid_bot_upgrade_policy')
     } catch { throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy') }
     if (text === null) throw new ProfileUpgradeFailure('invalid_bot_upgrade_policy')
     let raw: unknown
@@ -128,7 +129,15 @@ export class BotUpgradePolicies {
   allows(target: BotUpgradePolicy, sourceSpec: string, sourceDigest: string): boolean {
     if (!this.policies.includes(target)) return false
     const source = parseBundledPluginSpec(sourceSpec)
-    return source?.name === target.plugin.name
+    const allowed = source?.name === target.plugin.name
       && target.sources.some(row => row.version === source.version && row.sha256 === sourceDigest)
+    if (!allowed) {
+      try {
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} upgrade_source_rejected spec=${sourceSpec} digest=${sourceDigest}`
+          + ` target=${target.plugin.name}@${target.plugin.version} sources=${JSON.stringify(target.sources)}\n`)
+      } catch { /* diagnostics never replace the rejection */ }
+    }
+    return allowed
   }
 }
