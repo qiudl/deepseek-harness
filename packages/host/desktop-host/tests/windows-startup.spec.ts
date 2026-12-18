@@ -9,6 +9,7 @@ import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BundledPluginCatalog } from '../src/bundled-plugins.ts'
+import { ProjectOperationMemoryDatabaseFiles } from '../src/project-operation-memory-database-files.ts'
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { parseHostCollaborationRegistrationChallenge, parseHostCollaborationSourceTarget, parseHostSourceAuthorityChallenge,
@@ -127,7 +128,9 @@ function fixture() {
     viewOrigin: 'http://127.0.0.1:49152', generation: 1,
     bootstrapCookie: { name: 'dsh-auth-test', value: 'v1.test.test' },
   }))
-  const createProfileWorkerFactory = vi.fn(() => createProfileWorker)
+  const createProfileWorkerFactory = vi.fn((
+    _options: Parameters<NonNullable<StartWindowsDesktopHostApplicationDependencies['createProfileWorkerFactory']>>[0],
+  ) => createProfileWorker)
   let transportOptions: StartWindowsHostTransportOptions | undefined
   const startTransport = vi.fn<NonNullable<StartWindowsDesktopHostApplicationDependencies['startTransport']>>(async (
     options,
@@ -262,9 +265,10 @@ describe('Windows Desktop Host startup', () => {
       }, undefined, state.dependencies)
       onTestFinished(async () => { await app.close() })
       // The worker only mints a twin token when the factory option and the Account spec agree.
-      expect(state.dependencies.createProfileWorkerFactory).toHaveBeenCalledWith(enabled
-        ? expect.objectContaining({ enablePrivateTwin: true })
-        : expect.not.objectContaining({ enablePrivateTwin: expect.anything() }))
+      const workerOptions = state.createProfileWorkerFactory.mock.lastCall?.[0]
+      expect(state.createProfileWorkerFactory).toHaveBeenCalledOnce()
+      if (enabled) expect(workerOptions).toHaveProperty('enablePrivateTwin', true)
+      else expect(workerOptions).not.toHaveProperty('enablePrivateTwin')
       // HostControlAuthority advertises profile.private_twin exactly when this receiver exists.
       if (enabled) expect(typeof captured?.privateTwinWorkerReceiver).toBe('function')
       else expect(captured?.privateTwinWorkerReceiver).toBeUndefined()
@@ -299,6 +303,35 @@ describe('Windows Desktop Host startup', () => {
     onTestFinished(async () => { await app.close() })
     expect(state.dependencies.createProfileWorkerFactory).toHaveBeenCalledWith(expect.objectContaining({
       projectOperationMemoryEnvironments: [policy],
+    }))
+  })
+
+  it('resolves the Windows memory store only under a registered Profile', async () => {
+    const state = fixture()
+    const Original = hostControl.HostControlAuthority
+    let options: ConstructorParameters<typeof Original>[0] | undefined
+    vi.spyOn(hostControl, 'HostControlAuthority').mockImplementation(class extends Original {
+      constructor(input: ConstructorParameters<typeof Original>[0]) { super(input); options = input }
+    })
+    const denied = new Error('Windows store declined the open')
+    const open = vi.spyOn(ProjectOperationMemoryDatabaseFiles, 'windows').mockRejectedValue(denied)
+    const app = await startWindowsDesktopHostApplication(state.options, undefined, state.dependencies)
+    onTestFinished(async () => { await app.close() })
+    const openMemory = options?.createProjectOperationMemoryMetadata
+    if (!openMemory) throw Error('missing project memory store authority')
+
+    await expect(openMemory(randomUUID())).rejects.toMatchObject({ code: 'stale' })
+    expect(open).not.toHaveBeenCalled()
+
+    const local = await app.host.bootstrapLocalProfile({
+      keyHandle: 'windows-credential:local', unlockMaterial, ownerId: 'desktop-owner',
+    })
+    const profileRoot = `${root}\\profiles\\${local.profileId}`
+    await expect(openMemory(local.profileId)).rejects.toBe(denied)
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({
+      root: `${profileRoot}\\project-operation-memory-sqlite-v1`,
+      legacyRoots: [`${profileRoot}\\project-operation-memory`, `${profileRoot}\\project-operation-memory-source-exports`],
+      profileId: local.profileId, installationId: state.options.installationId, userSid,
     }))
   })
 
@@ -852,7 +885,7 @@ it('wires Windows plugin commands, catalog lookup, and worker acknowledgement un
 
 it('forwards the plugin-version probe through the authenticated Windows startup composition', async () => {
   const state = fixture()
-  const inventory = vi.spyOn(pluginExecutors.ProfilePluginExecutor.prototype, 'inventory')
+  const inventory = vi.spyOn(pluginExecutors.ProfilePluginExecutor.prototype, 'inventory').mockResolvedValue([])
   const application = await startWindowsDesktopHostApplication({
     ...state.options, maximumExtensionReceiptBytes: 131072, pnpmEntrypointPath: String.raw`C:\runtime\pnpm.mjs`,
   }, undefined, state.dependencies)
@@ -868,8 +901,6 @@ it('forwards the plugin-version probe through the authenticated Windows startup 
     isConnected: () => !lifetime.signal.aborted, close: () => { lifetime.abort() } })
   const local = await client.bootstrapLocalProfile({ keyHandle: 'windows-credential:version-probe', unlockMaterial })
   const lease = await client.openLocalProfile({ profileSelector: local.profileSelector })
-  state.files.set(`${root}\\profiles\\${local.profileId}\\profiles\\web\\package.json`,
-    Buffer.from(JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } })))
   await expect(client.extensions({ ...lease, command: {
     action: 'inventory', kind: 'plugin', plugin_versions: 1,
   } })).resolves.toMatchObject({ state: 'inventory', plugin_versions: 1, plugin_update: true })

@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { runProfilePluginCommand } from '../src/plugin-command.ts'
 import { ProfilePluginExecutor } from '../src/profile-plugin-executor.ts'
+import { BundledPluginCatalog } from '../src/bundled-plugins.ts'
+import { BotUpgradePolicies } from '../src/slark-bot-upgrade-policy.ts'
 import { assertWindowsExtensionDirectory, readWindowsExtensionStateFile, readWindowsExtensionBackupFile } from '../src/windows-extension-files.ts'
 import { assertWindowsWorkerMutableFileEvidence } from '../src/windows-isolated-profile.ts'
 import type { ExtensionReceipt, PluginToggleRecovery } from '../src/extension-operations.ts'
@@ -308,4 +310,32 @@ it('reads opt-in installed versions only through the scoped Windows metadata cha
     JSON.stringify({ name: '@fixture/bundle', version: '1.2.3' }))
   expect(await f.executor.inventory('profile', true)).toMatchObject([{ name: '@fixture/bundle', plugin_version: '1.2.3' }])
   expect(f.bindings.inspectExistingDirectory).toHaveBeenCalledWith(join(f.root, 'profiles/web/node_modules/@fixture/bundle'))
+})
+
+
+offWindows('loads the Windows upgrade declaration through private file bindings and rejects incomplete reads', () => {
+  const { root, windows } = commandFixture()
+  const plugin = {
+    name: 'ds-bot', version: '0.3.8-slark.1', sha256: 'a'.repeat(64), file: 'ds-bot.tgz',
+    entryIds: ['bot'], repository: 'https://example.com/bot', sourceSha: '1'.repeat(40),
+  }
+  writeFileSync(join(root, 'catalog.v1.json'), JSON.stringify({ schemaVersion: 1, plugins: [plugin] }), { mode: 0o600 })
+  const catalog = BundledPluginCatalog.load(root, process.getuid!())
+  const declaration = join(root, 'profile-upgrades.v1.json')
+  const load = () => BotUpgradePolicies.loadWindows(windows, root, catalog)
+  expect(load).toThrow('invalid_bot_upgrade_policy')
+
+  writeFileSync(declaration, '{partial')
+  expect(load).toThrow('invalid_bot_upgrade_policy')
+  writeFileSync(declaration, Buffer.alloc(65_537))
+  expect(load).toThrow('invalid_bot_upgrade_policy')
+
+  const source = { version: '0.2.0', sha256: 'b'.repeat(64) }
+  writeFileSync(declaration, JSON.stringify({ schemaVersion: 1, upgrades: [{
+    name: plugin.name, policy: 'ds-bot-v1', targetVersion: plugin.version, targetSha256: plugin.sha256, sources: [source],
+  }] }))
+  const policies = load()
+  const target = policies.target(`bundled:${plugin.name}@${plugin.version}`)
+  expect(target?.plugin).toBe(catalog.get(plugin.name, plugin.version))
+  expect(target && policies.allows(target, `bundled:${plugin.name}@${source.version}`, source.sha256)).toBe(true)
 })
