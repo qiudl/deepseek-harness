@@ -402,7 +402,7 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   const before = readdirSync(generationRoot)
   const populated = await client.inspectWorkbenchSessionSource(input)
   expect(populated).toMatch(/^[a-f0-9]{64}$/u)
-  expect(populated).not.toBe(empty)
+  expect(populated).toBe(empty) // Unclaimed Session revisions cannot affect the personal export source.
   expect(readdirSync(generationRoot)).toEqual(before)
   expect(workerStarts).toBe(startsBeforeRead)
   const botHome = join(root, 'profiles', local.profileId, 'bot')

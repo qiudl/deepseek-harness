@@ -24,7 +24,21 @@ export type WorkbenchBotSessionOwner =
   | Readonly<{ kind: 'external'; groupId: string; botId: string; memberCycle: number; revoked: boolean }>
   | Readonly<{ kind: 'ambiguous' }>
 
-type OwnershipSnapshot = Readonly<{ digest: string; owners: ReadonlyMap<string, WorkbenchBotSessionOwner> }>
+type OwnershipSnapshot = Readonly<{
+  digest: string
+  owners: ReadonlyMap<string, WorkbenchBotSessionOwner>
+  currentBotIds: ReadonlySet<string>
+}>
+
+/** Admit only current Profile Bots and unbridged rooms; unknown, external and ambiguous ownership stays excluded. */
+export function isAccountOwnedWorkbenchSession(owner: WorkbenchBotSessionOwner | undefined,
+  currentBotIds: ReadonlySet<string>): boolean {
+  if (!owner) return false
+  if (owner.kind === 'bot') return currentBotIds.has(owner.botId)
+  if (owner.kind === 'room') return owner.bridge.kind === 'none'
+  if (owner.kind === 'room_member') return owner.bridge.kind === 'none' && currentBotIds.has(owner.botId)
+  return false
+}
 
 const MAX_STATE_BYTES = 8 * 1024 * 1024
 const MANAGED_HOME = /^(?:bot|bot-upgrades\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/u
@@ -77,6 +91,7 @@ export function inspectWorkbenchBotSessions(bytes: Uint8Array | undefined): Owne
   let state: ReturnType<typeof inspectBotUpgradeState>
   try { state = inspectBotUpgradeState(bytes) } catch { return unavailable() }
   const owners = new Map<string, WorkbenchBotSessionOwner>()
+  const currentBotIds = new Set<string>()
   const add = (sessionId: string, owner: WorkbenchBotSessionOwner) => {
     owners.set(sessionId, owners.has(sessionId) ? { kind: 'ambiguous' } : owner)
   }
@@ -84,6 +99,7 @@ export function inspectWorkbenchBotSessions(bytes: Uint8Array | undefined): Owne
     const bots = record(state.value.bots)
     for (const [key, raw] of Object.entries(bots)) {
       const botId = coordinate(key)
+      currentBotIds.add(botId)
       const bot = record(raw)
       const chat = [...segments(bot.segments), coordinate(bot.sessionId ?? botId)]
       chat.forEach((sessionId, part) => add(sessionId, { kind: 'bot', botId, threadId: botId, part }))
@@ -127,7 +143,8 @@ export function inspectWorkbenchBotSessions(bytes: Uint8Array | undefined): Owne
     }
   }
   const canonical = [...owners.keys()].sort().map(sessionId => [sessionId, owners.get(sessionId)])
-  return { digest: createHash('sha256').update(JSON.stringify(canonical)).digest('hex'), owners }
+  return { digest: createHash('sha256').update(JSON.stringify([canonical, [...currentBotIds].sort()])).digest('hex'),
+    owners, currentBotIds }
 }
 
 /**
