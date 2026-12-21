@@ -18,8 +18,15 @@ import type { ClientModuleLoaderTarget, WebBootEntry, WebBootGraph } from '@deep
 import type { RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { AppWebEntry } from '@deepseek-ai/dsh-client-web'
 import {
+  mountReactTestProvider, REACT_TEST_PROVIDER_ID,
+} from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
+import {
   createAssembledRemote, type AssembledRemote, type AssembledRemoteOptions,
 } from './assembled-remote.ts'
+
+// Dynamic plugins use built bundles; this in-process shell seeds the modules the product shell seeds, and the page
+// mounts the test React provider row in place of the product `ui-react` row (see mountAssembledApp).
+vi.mock('@deepseek-ai/dsh-client-web/src/seed.ts', () => import('./source-static-modules.client.ts'))
 
 interface AssembledPlugin extends WebBootEntry {
   /** Absolute path to the built client artifact declared by this package. */
@@ -165,6 +172,8 @@ function bundleTable(graph: WebBootGraph, plugins: readonly AssembledPlugin[]): 
   ]))
   for (const batch of graph.batches) {
     bundles.set(batch.url, batch.entries.map((id) => {
+      // The test React provider row has no bundle: its registration is already queued when the batch runs.
+      if (id === REACT_TEST_PROVIDER_ID) return ''
       const plugin = plugins.find(candidate => candidate.id === id)
       if (plugin === undefined) throw new Error(`assembled boot: batch names unknown plugin ${id}`)
       const code = bundles.get(plugin.url)
@@ -188,21 +197,19 @@ class ResizeObserverStub {
   unobserve(): void {}
 }
 
-class EventSourceStub {
-  addEventListener(): void {}
-  close(): void {}
-}
-
 const win = window as FixtureWindow
 let unmount: (() => Promise<void>) | undefined
 let mountedRemote: RemoteMock | undefined
+/** Boot audit warnings of the current test; the product boot tolerates inactive optional entries, this lane does not. */
+let bootWarnings: string[] = []
 
 /**
  * Register the per-test jsdom setup and teardown the assembled boot needs:
  * English pinned before boot so role/text locators stay deterministic across
  * localized component migrations (the newEnglishPage e2e convention), the
  * observers, font events, and frame callbacks jsdom lacks, and a full reset of the document,
- * the boot globals, and the injected plugin styles afterwards.
+ * the boot globals, and the injected plugin styles afterwards. A boot audit warning about an
+ * inactive entry fails the test at teardown: every assembled composition must activate completely.
  */
 export function installAssembledBootEnv(): void {
   // jsdom implements no scroll geometry: the trigger menu reveals its
@@ -219,7 +226,15 @@ export function installAssembledBootEnv(): void {
     })
   }
   let fontsDescriptor: PropertyDescriptor | undefined
+  let restoreWarn: (() => void) | undefined
   beforeEach(() => {
+    bootWarnings = []
+    const warn = console.warn.bind(console)
+    const spy = vi.spyOn(console, 'warn').mockImplementation((message?: unknown, ...rest: unknown[]) => {
+      if (typeof message === 'string' && message.startsWith('web boot: warning')) bootWarnings.push(message)
+      warn(message, ...rest)
+    })
+    restoreWarn = () => { spy.mockRestore() }
     fontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts')
     Object.defineProperty(document, 'fonts', { configurable: true, value: new EventTarget() })
     localStorage.clear()
@@ -230,7 +245,6 @@ export function installAssembledBootEnv(): void {
     Object.defineProperty(navigator, 'language', { value: 'en-US', configurable: true })
     document.title = 'DeepSeek Harness'
     vi.stubGlobal('ResizeObserver', ResizeObserverStub)
-    vi.stubGlobal('EventSource', EventSourceStub)
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
       setTimeout(() => { callback(0) }, 0) as unknown as number)
     vi.stubGlobal('cancelAnimationFrame', (id: number) => { clearTimeout(id) })
@@ -267,6 +281,9 @@ export function installAssembledBootEnv(): void {
     vi.unstubAllGlobals()
     if (fontsDescriptor === undefined) Reflect.deleteProperty(document, 'fonts')
     else Object.defineProperty(document, 'fonts', fontsDescriptor)
+    restoreWarn?.()
+    restoreWarn = undefined
+    if (bootWarnings.length > 0) failures.push(new Error(`assembled boot: every entry must activate\n${bootWarnings.join('\n')}`))
     if (failures.length > 0) throw new AggregateError(failures, 'assembled boot teardown failed')
   })
 }
@@ -289,13 +306,17 @@ export function mountAssembledApp(options: AssembledBootOptions = {}): Assembled
   root.id = 'root'
   document.body.appendChild(root)
   const graph = bootGraph(plugins)
-  const bundles = bundleTable(graph, plugins)
   win.__DSH_BOOT__ = graph
   const [facadeRow] = bootInjections(win.__DSH_BOOT__)
   if (facadeRow?.kind !== 'script') throw new Error('missing injected ModuleLoader facade row')
   ;(0, eval)(facadeRow.text)
+  const moduleLoader = win.__ModuleLoader__
+  if (moduleLoader === undefined) throw new Error('missing injected ModuleLoader facade')
+  const application = mountReactTestProvider(graph, moduleLoader)
+  win.__DSH_BOOT__ = application
+  const bundles = bundleTable(application, plugins)
   // Mirror the blocking Host-injected bootstrap batch before the Vite entry calls create().
-  const bootstrapUrl = graph.batches.find(batch => batch.phase === 'bootstrap')?.url
+  const bootstrapUrl = application.batches.find(batch => batch.phase === 'bootstrap')?.url
   const bootstrap = bootstrapUrl === undefined ? undefined : bundles.get(bootstrapUrl)
   if (bootstrap === undefined) throw new Error('missing parser-preloaded fixture batch')
   ;(0, eval)(bootstrap)

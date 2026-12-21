@@ -1,3 +1,6 @@
+import { appendFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { HostRootPlanningAttemptDescriptor, HostControlRequestId } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostRootJournalCommand, HostRootJournalMetadata } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostRootSubmissionTarget, HostRootSubmissionDescriptor } from '@deepseek-ai/dsh-host-control-protocol'
@@ -87,6 +90,18 @@ export type HostAuthorityErrorCode =
   | 'legacy_verifier_unsupported'
   | 'schema_unsupported'
 
+/** REQ-20261214-0016: bounded construction-site diagnostics for unlocated rejection codes. */
+const authorityErrorSites = new Set<string>()
+
+/** REQ-20261214-0016: the runtime log truncates after a fixed line count per spawn. */
+function recordAuthorityErrorSite(code: string, reason: string, frames: string): void {
+  const key = `${code}|${reason}|${frames.split(' | ').slice(0, 3).join(' | ')}`
+  if (authorityErrorSites.has(key) || authorityErrorSites.size >= 200) return
+  authorityErrorSites.add(key)
+  appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+    `${new Date().toISOString()} pid=${process.pid} code=${code} reason=${reason} ${frames}\n`)
+}
+
 /** Typed failure that Desktop maps onto the Host control protocol vocabulary. */
 export class HostAuthorityError extends Error {
   /**
@@ -101,6 +116,12 @@ export class HostAuthorityError extends Error {
   ) {
     super(`DSH Host authority rejected operation: ${code}`)
     this.name = 'HostAuthorityError'
+    /* v8 ignore start -- REQ-20261214-0016 construction-site diagnostics never change behaviour. */
+    if (authorityErrorSites.size < 200) {
+      const frames = (new Error().stack ?? '').split('\n').slice(1, 6).map(line => line.trim()).join(' | ')
+      try { recordAuthorityErrorSite(code, diagnosticReason ?? '-', frames) } catch { /* diagnostics never replace the rejection */ }
+    }
+    /* v8 ignore stop */
   }
 }
 
@@ -131,6 +152,7 @@ export interface PersonProfileRecord {
 /** Worker inputs scoped to exactly one Person Profile. */
 export interface ProfileWorkerSpec {
   readonly profileId: string
+  readonly allowPrivateTwin?: true
   readonly profileRoot: string
   readonly credentialHandle: string
   readonly pluginRoots: readonly string[]
@@ -141,6 +163,9 @@ export interface ProfileWorkerSpec {
 export interface ProfileWorkerHandle {
   /** Nonsecret identity minted for this exact launched worker process. */
   readonly workerId?: string
+  /** Operate the managed Slark private-twin adapter in this exact running Profile. */
+  readonly operatePrivateTwin?: (command: import('./private-twin-worker-protocol.ts').PrivateTwinWorkerCommand,
+    signal: AbortSignal) => Promise<import('./private-twin-worker-protocol.ts').PrivateTwinWorkerReply>
   /** Observe one exact Bot/Session association through the private Profile producer. */
   readonly resolveBotSessionIdentity?: (botId: string, sessionId: string, signal: AbortSignal) =>
   Promise<import('@deepseek-ai/dsh-host-control-protocol').HostBotSessionCoordinates | null>

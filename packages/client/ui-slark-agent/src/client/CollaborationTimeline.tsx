@@ -1,8 +1,8 @@
 /** Independent Source originals and Agent replies inside the ordinary Chat flow. */
 import { useEffect, useRef } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { PropsLocale, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CollaborationResultsInjected } from './CollaborationResultsDock.tsx'
 import { planningStatus } from './CollaborationResultsDock.tsx'
 import type { CollaborationResultGroup, ScopedCollaborationReply } from './collaboration-results.ts'

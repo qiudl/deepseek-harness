@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Edit fields that plugins declare with `.volatile()` and inspect their effective values. Forms identify each plugin by its profile entry id, preserve secret values, and refuse stale writes. Changes persist through the active profile’s Cordis patch.
+Edit fields that plugins declare with `.volatile()` and inspect their effective values. Forms identify each plugin by its profile entry id, preserve secret values, and refuse stale writes. Changes persist through the active profile’s Cordis patch, or through the Harness home patch when it overrides the config of an entry declared by a bundle or the profile patch.
 
 ## Table of Contents
 
@@ -36,7 +36,7 @@ Once the Loader has settled every entry after Settings starts, a `settings.yaml`
 
 This import runs only when [config-editor](../../boot/config-editor/README.md) writes the profile patch. When the embedded Host selects `ownerSettingsPath`, that generation remains the settings authority and the home document is untouched.
 
-Reset restores the value beneath the profile override, including schema defaults. Home patches and command-line overlays take precedence; a form write that they would override is refused.
+Reset restores the value beneath the written override, including schema defaults. Command-line overlays take precedence; a form write that they would override is refused.
 
 Each form reports `autoGenerate`, enabled by default, for clients that build pages from the schema; no shipped client does so yet. A plugin that ships its own page registers `configure({ auto: false }, ctx.fiber)` as an effect inside an optional `ctx.inject(['settings'], ...)` child from `apply`: the child names the plugin fiber the policy belongs to, a late-loading or replaced Settings service picks the policy up, and the business plugin runs without Settings. The policy does not remove configuration reads or writes.
 

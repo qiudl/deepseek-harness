@@ -26,6 +26,7 @@ export interface ProfileUpgradeJournalEntry {
   readonly targetSpec: string
   readonly targetDigest: string
   readonly sourceDependency: string
+  readonly legacySourceSpecDigest?: string
   readonly sourceTreeDigest: string
   readonly sourceRootDigest: string
   readonly sourceGeneration: number
@@ -40,7 +41,7 @@ function validate(value: unknown): asserts value is ProfileUpgradeJournalEntry {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ProfileUpgradeFailure('invalid_profile_upgrade_journal')
   const row = value as Record<string, unknown>
   const keys = ['version', 'revision', 'phase', 'operationId', 'profileId', 'bindingDigest', 'receiptDigest', 'targetSpec', 'targetDigest',
-    'sourceDependency', 'sourceTreeDigest', 'sourceRootDigest', 'sourceGeneration', 'targetGeneration', 'sourceHome',
+    'sourceDependency', 'legacySourceSpecDigest', 'sourceTreeDigest', 'sourceRootDigest', 'sourceGeneration', 'targetGeneration', 'sourceHome',
     'dataDigest', 'packageRecovery']
   if (Object.keys(row).some(key => !keys.includes(key)) || row.version !== 1
     || !Number.isSafeInteger(row.revision) || Number(row.revision) < 1
@@ -49,6 +50,8 @@ function validate(value: unknown): asserts value is ProfileUpgradeJournalEntry {
     || !['bindingDigest', 'receiptDigest', 'targetDigest', 'sourceTreeDigest', 'sourceRootDigest'].every(key => typeof row[key] === 'string' && sha256.test(row[key]))
     || typeof row.targetSpec !== 'string' || !parseBundledPluginSpec(row.targetSpec)
     || typeof row.sourceDependency !== 'string' || !/^file:\.bundled-plugins\/[0-9a-f]{64}\.tgz$/u.test(row.sourceDependency)
+    || row.legacySourceSpecDigest !== undefined && (typeof row.legacySourceSpecDigest !== 'string'
+      || !sha256.test(row.legacySourceSpecDigest) || parseBundledPluginSpec(row.targetSpec)?.name !== 'ds-bot')
     || !Number.isSafeInteger(row.sourceGeneration) || Number(row.sourceGeneration) < 1
     || !Number.isSafeInteger(row.targetGeneration) || Number(row.targetGeneration) <= Number(row.sourceGeneration)
     || typeof row.sourceHome !== 'string' || !(row.sourceHome === 'bot'
@@ -68,6 +71,7 @@ function validate(value: unknown): asserts value is ProfileUpgradeJournalEntry {
       || evidence.upgrade.treeDigest !== row.sourceTreeDigest
       || evidence.upgrade.data.digest !== row.dataDigest
       || evidence.upgrade.data.beforeRootDigest !== row.sourceRootDigest
+      || evidence.upgrade.legacySourceSpecDigest !== row.legacySourceSpecDigest
       || `file:.bundled-plugins/${evidence.upgrade.rollbackDigest}.tgz` !== row.sourceDependency) {
       throw new ProfileUpgradeFailure('invalid_profile_upgrade_journal')
     }

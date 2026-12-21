@@ -66,7 +66,9 @@ const require = (specifier) => {
   return builtinRequire(specifier);
 };`,
     },
-    noExternal: [/^@deepseek-ai\//u, /^yaml(?:\/|$)/u, /^adm-zip(?:\/|$)/u],
+    // tar is reached from the plugin upgrade plan, which the verified startup loads from a data
+    // URL: every non-builtin must be inlined or the carrier refuses to start (REQ-20261213-0005).
+    noExternal: [/^@deepseek-ai\//u, /^yaml(?:\/|$)/u, /^adm-zip(?:\/|$)/u, /^tar(?:\/|$)/u],
   },
   {
     entry: { 'windows-host-pipe-worker-entry': 'lib/types/windows-host-pipe-worker-entry.js' },

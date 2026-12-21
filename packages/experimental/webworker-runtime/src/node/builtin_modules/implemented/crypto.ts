@@ -3,18 +3,24 @@
  * synchronous digests Node's streaming Hash object provides (SubtleCrypto is
  * async, and every caller here hashes synchronously).
  */
+import { hmac } from '@noble/hashes/hmac.js'
 import { sha1 } from '@noble/hashes/legacy.js'
 import { sha256, sha512 } from '@noble/hashes/sha2.js'
 import { randomUUID as mintUUID } from '@deepseek-ai/dsh-util-crypto'
 import { Buffer } from 'buffer'
+import { notAvailableError } from '../../notImplementedFail.ts'
 
-type Hasher = (input: Uint8Array) => Uint8Array
-
-const HASHERS: Record<string, Hasher> = {
-  sha1,
-  sha256,
-  sha512,
+interface DigestState {
+  update(bytes: Uint8Array): void
+  digest(): Uint8Array
+  clone(): DigestState
 }
+
+const HASHERS = new Map<string, () => DigestState>([
+  ['sha1', () => sha1.create()],
+  ['sha256', () => sha256.create()],
+  ['sha512', () => sha512.create()],
+])
 
 const encoder = new TextEncoder()
 
@@ -24,11 +30,43 @@ const toBytes = (data: string | Uint8Array | ArrayBuffer): Uint8Array => {
   return data
 }
 
-/** Node's streaming Hash face, restricted to the update/digest pair in use. */
+/** The subset of Node's streaming Hash used by the Worker host. */
 export interface Hash {
   update(data: string | Uint8Array | ArrayBuffer, encoding?: string): Hash
+  /** @returns An independent copy of the current digest state. */
+  copy(): Hash
   digest(): Buffer
   digest(encoding: 'hex' | 'base64'): string
+}
+
+function wrapHash(state: DigestState): Hash {
+  let finalized = false
+  const assertActive = () => {
+    if (finalized) throw Object.assign(new Error('Digest already called'), { code: 'ERR_CRYPTO_HASH_FINALIZED' })
+  }
+
+  function digest(): Buffer
+  function digest(encoding: 'hex' | 'base64'): string
+  function digest(encoding?: 'hex' | 'base64'): Buffer | string {
+    assertActive()
+    const bytes = Buffer.from(state.digest())
+    finalized = true
+    return encoding === undefined ? bytes : bytes.toString(encoding)
+  }
+
+  const hash: Hash = {
+    update(data) {
+      assertActive()
+      state.update(toBytes(data))
+      return hash
+    },
+    copy() {
+      assertActive()
+      return wrapHash(state.clone())
+    },
+    digest,
+  }
+  return hash
 }
 
 /**
@@ -37,29 +75,25 @@ export interface Hash {
  * @returns the streaming hash face.
  */
 export function createHash(algorithm: string): Hash {
-  const hasher = HASHERS[algorithm.toLowerCase().replace('-', '')]
+  const hasher = HASHERS.get(algorithm.toLowerCase().replace('-', ''))
   if (hasher === undefined) {
     throw new Error(`web-preview: node:crypto.createHash("${algorithm}") is not available in the worker host`)
   }
-  const chunks: Uint8Array[] = []
-  const hash: Hash = {
-    update(data) {
-      chunks.push(toBytes(data))
-      return hash
-    },
-    digest(encoding?: 'hex' | 'base64') {
-      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
-      const joined = new Uint8Array(total)
-      let at = 0
-      for (const chunk of chunks) {
-        joined.set(chunk, at)
-        at += chunk.byteLength
-      }
-      const digest = Buffer.from(hasher(joined))
-      return (encoding === undefined ? digest : digest.toString(encoding)) as Buffer & string
-    },
+  return wrapHash(hasher())
+}
+
+/**
+ * Create the synchronous HMAC used by the browser login issuers.
+ * @param algorithm - SHA-256 digest name.
+ * @param key - secret key bytes or a UTF-8 string.
+ * @returns the streaming update/digest methods.
+ * @throws An error with `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM` for unsupported algorithms.
+ */
+export function createHmac(algorithm: string, key: string | Uint8Array): Hash {
+  if (algorithm.toLowerCase() !== 'sha256') {
+    throw notAvailableError('node:crypto', `createHmac(${JSON.stringify(algorithm)})`)
   }
-  return hash
+  return wrapHash(hmac.create(sha256, toBytes(key)))
 }
 
 /**
@@ -109,18 +143,17 @@ export const webcrypto = globalThis.crypto
 export const __esModule = true
 
 /**
- * The `node:crypto` declarations this module stands in for. Three members keep
- * this module's own types: Node declares `createHash` as returning a Transform
- * stream, while this Hash is the synchronous update/digest pair the host tree
- * calls; `webcrypto` is the browser `Crypto` object, whose `subtle` face is
+ * The `node:crypto` declarations this module stands in for. The digest methods keep
+ * this module’s synchronous update/digest interface. Node returns Transform streams.
+ * `webcrypto` is the browser `Crypto` object, whose `subtle` face is
  * declared by the DOM library rather than by Node; and `getRandomValues` accepts
  * only a typed-array view, the values WebCrypto can fill, where Node's
  * declaration also admits a bare `ArrayBuffer`.
  */
-type NodeFace = Partial<Omit<typeof import('node:crypto'), 'createHash' | 'getRandomValues' | 'webcrypto'>>
-  & Record<'createHash' | 'getRandomValues' | 'webcrypto', unknown>
+type NodeFace = Partial<Omit<typeof import('node:crypto'), 'createHash' | 'createHmac' | 'getRandomValues' | 'webcrypto'>>
+  & Record<'createHash' | 'createHmac' | 'getRandomValues' | 'webcrypto', unknown>
 
 /** CommonJS default export: the members `require()` hands a caller of this module. */
 export default {
-  createHash, randomBytes, randomUUID, getRandomValues, randomInt, webcrypto,
+  createHash, createHmac, randomBytes, randomUUID, getRandomValues, randomInt, webcrypto,
 } satisfies NodeFace

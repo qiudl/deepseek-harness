@@ -17,7 +17,7 @@ it('persists into the selected Profile, preserves optimistic conflicts and redac
   await ctx.plugin(RemoteAccess)
   await ctx.plugin(TypertGateway)
   await ctx.plugin(SettingsController)
-  const executor = new DesktopRemoteSessionExecutor(bindDesktopRemoteGateway(ctx.typertGateway, new Peer(ctx.root, { principal: { kind: 'owner' } })))
+  const executor = new DesktopRemoteSessionExecutor(bindDesktopRemoteGateway(ctx.typertGateway, new Peer(ctx, { principal: { kind: 'owner' } })))
   const describe = ctx.settingsController.describe()
   const model = describe.namespaces.find(row => row.ns === 'default-model')!
   const command = { operation: 'settings.apply' as const, command_id: '123e4567-e89b-42d3-a456-426614174000' as never,
@@ -44,7 +44,7 @@ it('sets and removes through the real credential provider with metadata-only res
   await ctx.plugin(TypertGateway)
   await ctx.plugin(MemoryCredentials, {})
   await ctx.plugin(SettingsController)
-  const executor = new DesktopRemoteSessionExecutor(bindDesktopRemoteGateway(ctx.typertGateway, new Peer(ctx.root, { principal: { kind: 'owner' } })))
+  const executor = new DesktopRemoteSessionExecutor(bindDesktopRemoteGateway(ctx.typertGateway, new Peer(ctx, { principal: { kind: 'owner' } })))
   const command_id = '123e4567-e89b-42d3-a456-426614174000' as never
   const signal = new AbortController().signal
   await expect(executor.execute({ operation: 'credentials.apply', command_id,
