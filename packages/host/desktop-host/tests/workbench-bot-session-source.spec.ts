@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, tru
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { inspectWorkbenchBotSessions, readWorkbenchBotSessions } from '../src/workbench-bot-session-source.ts'
+import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, readWorkbenchBotSessions } from '../src/workbench-bot-session-source.ts'
 
 const stateBytes = (fields: object = {}) => Buffer.from(JSON.stringify({
   version: 1, mainBotIds: ['desk'], bots: { desk: { id: 'desk' } }, rooms: {}, ...fields,
@@ -117,6 +117,37 @@ it('treats an external cycle as a reference and marks contradictory ownership', 
   expect(source.owners.get('shared')).toEqual({ kind: 'ambiguous' })
   expect(source.owners.get('twice')).toEqual({ kind: 'ambiguous' })
   expect(source.owners.get('only-external')).toEqual({ kind: 'external', groupId: 'org', botId: 'desk', memberCycle: 2, revoked: true })
+})
+
+it('selects only current personal Bot and unbridged room Sessions for the Workbench source', () => {
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    rooms: {
+      personal: { members: ['desk'], sessions: { desk: 'personal-member' },
+        segments: { removed: [{ sessionId: 'removed-member' }] } },
+      bridged: { members: ['desk'], channelBridge: { roomId: 'bridged', namespaceId: 'workspace',
+        groupId: 'external', bindingId: 'binding', bindingVersion: 1, state: 'active' },
+      sessions: { desk: 'bridged-member' } },
+    },
+    externalGroup: { cycles: { 'external:desk:1': { groupId: 'external', botId: 'desk', memberCycle: 1,
+      sessionId: 'external-session', revoked: false } } },
+  }))
+  const eligible = [...source.owners].filter(([, owner]) =>
+    isAccountOwnedWorkbenchSession(owner, source.currentBotIds)).map(([id]) => id).sort()
+  expect(eligible).toEqual(['desk', 'personal', 'personal-member'])
+  expect(isAccountOwnedWorkbenchSession(undefined, source.currentBotIds)).toBe(false)
+})
+
+it('fences Bot membership changes even when all newly claimed Session IDs were already ambiguous', () => {
+  const room = { members: ['desk'], segments: { newcomer: [{ sessionId: 'archived-member' }] } }
+  const bots = { desk: { sessionId: 'shared' }, other: { sessionId: 'shared' } }
+  const before = inspectWorkbenchBotSessions(stateBytes({ bots, rooms: { personal: room } }))
+  const after = inspectWorkbenchBotSessions(stateBytes({
+    bots: { ...bots, newcomer: { sessionId: 'shared' } }, rooms: { personal: room },
+  }))
+  expect(before.owners).toEqual(after.owners)
+  expect(before.digest).not.toBe(after.digest)
+  expect(isAccountOwnedWorkbenchSession(before.owners.get('archived-member'), before.currentBotIds)).toBe(false)
+  expect(isAccountOwnedWorkbenchSession(after.owners.get('archived-member'), after.currentBotIds)).toBe(true)
 })
 
 it('changes the ownership digest on a rebind without including Bot fields or room messages', () => {
