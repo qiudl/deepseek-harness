@@ -7,6 +7,7 @@ import type { MigrationOwnerStateBundle } from '../src/migration-export.ts'
 
 const fsFaults = vi.hoisted(() => ({
   changeLog: false,
+  truncateLogOnOpen: false,
   changeFinalLog: false,
   logChecks: 0,
   escapeProject: false,
@@ -26,6 +27,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
     open: async (path: string, flags: number) => {
       const handle = await actual.open(path, flags)
+      if (fsFaults.truncateLogOnOpen && path.endsWith('.jsonl')) {
+        const stat = handle.stat.bind(handle)
+        vi.spyOn(handle, 'stat').mockImplementationOnce(async (options) => {
+          const metadata = await stat(options as { bigint: true })
+          await actual.truncate(path, 0)
+          return metadata
+        })
+      }
       if (fsFaults.changeLog && path.endsWith('.jsonl')) {
         const stat = handle.stat.bind(handle)
         let calls = 0
@@ -56,7 +65,7 @@ vi.mock('../src/zstd.js', async (importOriginal) => {
   }
 })
 
-const { FileJsonlMigrationExportSource } = await import('../src/migration-export-source.ts')
+const { FileJsonlMigrationExportSource, readStoredSessionInspections } = await import('../src/migration-export-source.ts')
 const { compressZstdFrame } = await import('../src/zstd.ts')
 
 const uid = process.getuid?.() ?? 0
@@ -95,6 +104,7 @@ async function sourceFixture(compressed = false) {
 
 afterEach(async () => {
   fsFaults.changeLog = false
+  fsFaults.truncateLogOnOpen = false
   fsFaults.changeFinalLog = false
   fsFaults.logChecks = 0
   fsFaults.escapeProject = false
@@ -121,6 +131,13 @@ describe('migration export source filesystem faults', () => {
     const fixture = await sourceFixture()
     fsFaults.changeLog = true
     await expect(fixture.source.listSnapshots()).rejects.toThrow(/source_changed/u)
+  })
+
+  it('refuses a truncated file rather than using bytes outside the bounded read', async () => {
+    const fixture = await sourceFixture()
+    fsFaults.truncateLogOnOpen = true
+    await expect(readStoredSessionInspections(fixture.root, uid, { maxSessions: 1, maxBytes: 4096 }))
+      .rejects.toThrow(/source_changed/u)
   })
 
   it('rejects a canonical project directory outside the owner root', async () => {

@@ -227,6 +227,128 @@ export interface ProfileStatusResult {
     | { readonly state: 'unbound' | 'locked' }
 }
 
+/** Recheck a local Session source for the connection's verified Workbench Account. */
+export interface ProfileWorkbenchSessionSourceRequest {
+  readonly version: 1
+  readonly type: 'request'
+  readonly request_id: HostControlRequestId
+  readonly method: 'profile.workbench_session_source'
+  readonly params: ProfileStatusRequest['params'] & { readonly source_profile_selector: string }
+}
+
+/** Only the opaque fingerprint of the source leaves the Host. */
+export interface ProfileWorkbenchSessionSourceResult {
+  readonly version: 1
+  readonly type: 'result'
+  readonly request_id: HostControlRequestId
+  readonly method: 'profile.workbench_session_source'
+  readonly result: { readonly source_fingerprint: HostControlSha256 }
+}
+
+/** Bounded, text-free summary of Sessions eligible for Account Workbench export. */
+export type ProfileWorkbenchSessionPreviewRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
+  readonly method: 'profile.workbench_session_preview'
+}
+
+/** Aggregate preview counters and the unchanged source fingerprint. */
+export type ProfileWorkbenchSessionPreviewResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_session_preview'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly sessions: number
+    readonly direct_user_messages: number
+    readonly assistant_text_messages: number
+    readonly visible_text_bytes: number
+    readonly requires_attachment: number
+    readonly unsupported_surface: number
+    readonly unsupported_content: number
+  }
+}
+
+/** Page visible text from one owned Session, fenced to the source preview. */
+export type ProfileWorkbenchSessionTextPageRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_session_text_page'
+  readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
+    readonly source_fingerprint: HostControlSha256
+    readonly session_index: number
+    readonly offset: number
+    readonly limit: number
+  }
+}
+
+export type ProfileWorkbenchSessionTextPageResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_session_text_page'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly source_session_id: string
+    readonly messages: readonly Readonly<{ sequence: number, role: 'user' | 'assistant', content: string }>[]
+    readonly next_offset?: number
+  }
+}
+
+/** Read selected portable preferences for the connection's verified Workbench Account. */
+export type ProfileWorkbenchPortableSettingsRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
+  readonly method: 'profile.workbench_portable_settings'
+}
+
+/** Portable settings and their source fingerprint. */
+export type ProfileWorkbenchPortableSettingsResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_portable_settings'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly settings: import('./workbench-portable-settings.js').WorkbenchPortableSettings
+  }
+}
+
+/** Read declared portable plugin pins for the connection's verified Workbench Account. */
+export type ProfileWorkbenchPluginStateRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
+  readonly method: 'profile.workbench_plugin_state'
+}
+
+/** Portable plugin selections and their source fingerprint. */
+export type ProfileWorkbenchPluginStateResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_plugin_state'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly plugin_state: import('./workbench-plugin-state.js').WorkbenchPluginState
+  }
+}
+
+/** Inspect only the local Skill source bound to the same Workbench Account connection. */
+export type ProfileWorkbenchSkillSourceRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_skill_source'
+  readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
+    readonly selection?: import('./workbench-skill-source.js').WorkbenchSkillSelection
+  }
+}
+
+/** Local Skill preview or one exact Markdown revision and its scoped fingerprint. */
+export type ProfileWorkbenchSkillSourceResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_skill_source'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly skill_source: import('./workbench-skill-source.js').WorkbenchSkillSource
+  }
+}
+
+/** Request Skill resource metadata or one range under the selected Markdown revision. */
+export type ProfileWorkbenchSkillResourcesRequest = Omit<ProfileWorkbenchSkillSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_skill_resources'
+  readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
+    readonly selection: import('./workbench-skill-source.js').WorkbenchSkillSelection
+    readonly read?: import('./workbench-skill-resources.js').WorkbenchSkillResourceRead
+  }
+}
+
+/** Scoped local resource manifest or selected file range. */
+export type ProfileWorkbenchSkillResourcesResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_skill_resources'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly resources: import('./workbench-skill-resources.js').WorkbenchSkillResources
+  }
+}
+
 /** Ensure one account Profile from Main-owned account and secure-store handles. */
 export interface ProfileEnsureRequest {
   readonly version: 1
@@ -2638,6 +2760,20 @@ export type HostControlFrame =
   | HostInspectResult
   | ProfileStatusRequest
   | ProfileStatusResult
+  | ProfileWorkbenchSessionSourceRequest
+  | ProfileWorkbenchSessionSourceResult
+  | ProfileWorkbenchSessionPreviewRequest
+  | ProfileWorkbenchSessionPreviewResult
+  | ProfileWorkbenchSessionTextPageRequest
+  | ProfileWorkbenchSessionTextPageResult
+  | ProfileWorkbenchPortableSettingsRequest
+  | ProfileWorkbenchPortableSettingsResult
+  | ProfileWorkbenchPluginStateRequest
+  | ProfileWorkbenchPluginStateResult
+  | ProfileWorkbenchSkillSourceRequest
+  | ProfileWorkbenchSkillSourceResult
+  | ProfileWorkbenchSkillResourcesRequest
+  | ProfileWorkbenchSkillResourcesResult
   | ProfileEnsureRequest
   | ProfileEnsureResult
   | ProfileRestoreRequest
