@@ -59,7 +59,7 @@ Windows Host 启动通过共享的 Host control authority 处理已验证的管�
 
 `profile.workbench_session_preview` 在相同授权和读取上限内返回该指纹及汇总计数。Desktop 可显示已归属 Session、可见消息，以及无损上传前仍需处理附件或会话界面的 Session 数量。响应不包含 Session ID 或消息正文。
 
-`profile.workbench_session_text_page` 在匹配预览指纹后读取一个已归属 Session 的可见消息，每页最多 100 条、1 MiB。未知事件、媒体、替换操作和无法表示为单个文本块的消息会阻止导出；来源变化后必须重新预览。
+`profile.workbench_session_text_page` 按预览顺序索引选取已归属 Session，并在匹配预览指纹后读取可见消息；响应返回来源 Session ID，供后续对象映射。每页最多 100 条、1 MiB。未知事件、媒体、替换操作和无法表示为单个文本块的消息会阻止导出；来源变化后必须重新预览。
 
 只有所有可见界面都能表示为真人或助手文本时，状态才为 `text_only`。注入提示词、系统消息、工具结果、工具调用块及替换操作均明确标记为阻断项，避免后续上传时静默遗漏。
 

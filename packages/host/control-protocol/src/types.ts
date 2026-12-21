@@ -270,7 +270,7 @@ export type ProfileWorkbenchSessionTextPageRequest = Omit<ProfileWorkbenchSessio
   readonly method: 'profile.workbench_session_text_page'
   readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
     readonly source_fingerprint: HostControlSha256
-    readonly source_session_id: string
+    readonly session_index: number
     readonly offset: number
     readonly limit: number
   }
@@ -280,6 +280,7 @@ export type ProfileWorkbenchSessionTextPageResult = Omit<ProfileWorkbenchSession
   readonly method: 'profile.workbench_session_text_page'
   readonly result: {
     readonly source_fingerprint: HostControlSha256
+    readonly source_session_id: string
     readonly messages: readonly Readonly<{ sequence: number, role: 'user' | 'assistant', content: string }>[]
     readonly next_offset?: number
   }

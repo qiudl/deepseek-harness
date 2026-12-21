@@ -75,14 +75,14 @@ describe('Host control protocol golden vectors', () => {
       jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
       account_binding_handle: 'binding:workbench', authority_binding_version: 1,
       source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
-      source_fingerprint: 'c'.repeat(64), source_session_id: 'local-session', offset: 0, limit: 2,
+      source_fingerprint: 'c'.repeat(64), session_index: 0, offset: 0, limit: 2,
     } }
     expect(encodeHostControlFrame(decodeHostControlFrame(wire(request)))).toBe(wire(request))
     expectMutationsRejected(wire(request), ['params', 'source_fingerprint'], [undefined, 'bad'])
-    expectMutationsRejected(wire(request), ['params', 'source_session_id'], [undefined, '/local/private'])
+    expectMutationsRejected(wire(request), ['params', 'session_index'], [undefined, -1, 10_000])
     expectMutationsRejected(wire(request), ['params', 'limit'], [0, 101])
     const reply = { version: 1, type: 'result', request_id: requestId, method, result: {
-      source_fingerprint: 'c'.repeat(64), messages: [
+      source_fingerprint: 'c'.repeat(64), source_session_id: 'local-session', messages: [
         { sequence: 1, role: 'user', content: 'hello' },
         { sequence: 2, role: 'assistant', content: 'world' },
       ], next_offset: 2,

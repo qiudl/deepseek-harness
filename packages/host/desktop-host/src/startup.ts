@@ -1176,10 +1176,11 @@ export async function startDesktopHostApplication(
           selected.map(({ session }) => session.revision),
         ])).digest('hex') as HostControlSha256
         if (fingerprint !== read.source_fingerprint) throw new HostAuthorityError('stale')
-        const matches = selected.filter(({ session }) => session.inspection.meta.id === read.source_session_id)
-        if (matches.length !== 1) throw new HostAuthorityError('unavailable')
-        const page = projectAccountOwnedWorkbenchTextPage(matches[0]!, read.offset, read.limit)
-        return { source_fingerprint: fingerprint, messages: page.messages,
+        const match = selected[read.session_index]
+        if (!match || selected.some(({ session }, index) => index !== read.session_index
+          && session.inspection.meta.id === match.session.inspection.meta.id)) throw new HostAuthorityError('unavailable')
+        const page = projectAccountOwnedWorkbenchTextPage(match, read.offset, read.limit)
+        return { source_fingerprint: fingerprint, source_session_id: match.session.inspection.meta.id, messages: page.messages,
           ...(page.nextOffset === undefined ? {} : { next_offset: page.nextOffset }) }
       },
       workbenchPortableSettings: (scope, signal) => targetFor(scope.sourceProfileId).inspectActiveGeneration(async (generation) => {

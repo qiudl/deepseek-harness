@@ -57,7 +57,7 @@ The connection starts with `host.inspect`: Desktop supplies a fresh challenge an
 
 `profile.workbench_session_preview` runs the same authorized, bounded source read and returns aggregate counts with that fingerprint. Desktop can show how many owned Sessions and visible messages are available, and how many Sessions need attachment or unsupported surface handling before a lossless upload. It returns no Session IDs or message content.
 
-`profile.workbench_session_text_page` reads up to 100 visible messages from one owned Session after matching the preview fingerprint. Each page is capped at 1 MiB. Unknown events, media, replacements, and text layouts that cannot be represented as one text block stop this export. A changed source requires a new preview.
+`profile.workbench_session_text_page` selects an owned Session by its preview-order index and reads up to 100 visible messages after matching the preview fingerprint. It returns the Session source ID for later object mapping. Each page is capped at 1 MiB. Unknown events, media, replacements, and text layouts that cannot be represented as one text block stop this export. A changed source requires a new preview.
 
 A `text_only` status requires every visible surface to be representable as direct human or assistant text. Injected prompts, system messages, tool results, tool-call blocks and replacements remain explicit blockers so a future uploader cannot silently omit them.
 

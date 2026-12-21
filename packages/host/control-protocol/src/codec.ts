@@ -2638,7 +2638,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
     const range = frame.method === 'profile.workbench_skill_resources' && Object.hasOwn(params, 'read')
     exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
       'authority_binding_version', 'source_profile_selector', ...(selected ? ['selection'] : []), ...(range ? ['read'] : []),
-      ...(frame.method === 'profile.workbench_session_text_page' ? ['source_fingerprint', 'source_session_id', 'offset', 'limit'] : [])])
+      ...(frame.method === 'profile.workbench_session_text_page' ? ['source_fingerprint', 'session_index', 'offset', 'limit'] : [])])
     const selection = selected ? record(params.selection) : undefined
     if (selection) exactKeys(selection, ['id', 'markdown_digest'])
     const binding = {
@@ -2654,12 +2654,12 @@ function decodeProfileRequest(frame: Record<string, unknown>):
       } }
     }
     if (frame.method === 'profile.workbench_session_text_page') {
-      if (typeof params.source_session_id !== 'string' || !/^[!-~]{1,256}$/u.test(params.source_session_id)
-        || /[/\\]/u.test(params.source_session_id) || !Number.isSafeInteger(params.offset)
+      if (!Number.isSafeInteger(params.session_index) || (params.session_index as number) < 0
+        || (params.session_index as number) >= 10_000 || !Number.isSafeInteger(params.offset)
         || (params.offset as number) < 0 || (params.offset as number) > 5_000
         || !Number.isSafeInteger(params.limit) || (params.limit as number) < 1 || (params.limit as number) > 100) reject()
       return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
-        ...binding, source_fingerprint: digest(params.source_fingerprint), source_session_id: params.source_session_id,
+        ...binding, source_fingerprint: digest(params.source_fingerprint), session_index: params.session_index as number,
         offset: params.offset as number, limit: params.limit as number,
       } }
     }
@@ -3354,7 +3354,9 @@ function decodeProfileResult(frame: Record<string, unknown>):
       result: { source_fingerprint: digest(result.source_fingerprint), ...summary } }
   }
   if (frame.method === 'profile.workbench_session_text_page') {
-    exactKeys(result, ['source_fingerprint', 'messages', ...(Object.hasOwn(result, 'next_offset') ? ['next_offset'] : [])])
+    exactKeys(result, ['source_fingerprint', 'source_session_id', 'messages', ...(Object.hasOwn(result, 'next_offset') ? ['next_offset'] : [])])
+    if (typeof result.source_session_id !== 'string' || !/^[!-~]{1,256}$/u.test(result.source_session_id)
+      || /[/\\]/u.test(result.source_session_id)) reject()
     if (!Array.isArray(result.messages) || result.messages.length > 100) reject()
     let previous = 0, bytes = 0
     const messages = result.messages.map((value: unknown) => {
@@ -3372,7 +3374,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
       || !Number.isSafeInteger(result.next_offset) || result.next_offset < 1 || result.next_offset > 5_000
       || result.next_offset !== previous)) reject()
     return { version: 1, type: 'result', request_id, method: frame.method, result: {
-      source_fingerprint: digest(result.source_fingerprint), messages,
+      source_fingerprint: digest(result.source_fingerprint), source_session_id: result.source_session_id, messages,
       ...(Object.hasOwn(result, 'next_offset') ? { next_offset: result.next_offset as number } : {}),
     } }
   }

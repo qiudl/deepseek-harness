@@ -660,7 +660,7 @@ export interface UnixHostServerOptions {
   readonly workbenchSessionTextPage?: (
     scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
     signal: AbortSignal,
-    read: Pick<ProfileWorkbenchSessionTextPageRequest['params'], 'source_fingerprint' | 'source_session_id' | 'offset' | 'limit'>,
+    read: Pick<ProfileWorkbenchSessionTextPageRequest['params'], 'source_fingerprint' | 'session_index' | 'offset' | 'limit'>,
   ) => Promise<ProfileWorkbenchSessionTextPageResult['result']>
   /** Portable preferences from the same authenticated, read-only Workbench source. */
   readonly workbenchPortableSettings?: (
@@ -4083,7 +4083,7 @@ export class UnixHostClient {
   async readWorkbenchSessionTextPage(input: AccountBindingInput & {
     readonly sourceProfileSelector: string
     readonly sourceFingerprint: HostControlSha256
-    readonly sourceSessionId: string
+    readonly sessionIndex: number
     readonly offset: number
     readonly limit: number
     readonly signal?: AbortSignal
@@ -4094,7 +4094,7 @@ export class UnixHostClient {
     const request: ProfileWorkbenchSessionTextPageRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_session_text_page',
       params: { ...this.accountBindingParams(input), source_profile_selector: input.sourceProfileSelector,
-        source_fingerprint: input.sourceFingerprint, source_session_id: input.sourceSessionId,
+        source_fingerprint: input.sourceFingerprint, session_index: input.sessionIndex,
         offset: input.offset, limit: input.limit },
     }
     const frame = await this.call(request, input.signal)
