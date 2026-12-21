@@ -238,6 +238,7 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   let authority: HostControlAuthority | undefined
   let workerStarts = 0
   let expireDuringRead = false
+  let tamperTextPage = false
   const { startDesktopHostApplication } = await import('../src/startup.ts')
   const application = await startDesktopHostApplication(config, { now: () => now }, {
     platform: 'darwin',
@@ -275,6 +276,10 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
       const reply = await session.handleRequest(decodeHostControlFrame(encodeHostControlFrame(request)), signal)
       if (reply.type === 'result' && reply.method === 'profile.workbench_session_source') {
         expect(Object.keys(reply.result)).toEqual(['source_fingerprint'])
+      }
+      if (reply.type === 'result' && reply.method === 'profile.workbench_session_text_page' && tamperTextPage) {
+        return decodeHostControlFrame(encodeHostControlFrame({ ...reply,
+          result: { ...reply.result, source_fingerprint: 'f'.repeat(64) } }))
       }
       return decodeHostControlFrame(encodeHostControlFrame(reply))
     },
@@ -419,6 +424,9 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   await expect(client.readWorkbenchSessionTextPage(textRead)).resolves.toEqual({
     source_fingerprint: withOwnership, source_session_id: 'private-session', messages: [],
   })
+  tamperTextPage = true
+  await expect(client.readWorkbenchSessionTextPage(textRead)).rejects.toMatchObject({ code: 'stale' })
+  tamperTextPage = false
   await expect(client.readWorkbenchSessionTextPage({ ...textRead, sourceFingerprint:
     'f'.repeat(64) as typeof textRead.sourceFingerprint })).rejects.toMatchObject({ code: 'stale' })
   await expect(client.readWorkbenchSessionTextPage({ ...textRead, sessionIndex: 1 }))

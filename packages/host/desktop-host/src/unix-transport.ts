@@ -4099,6 +4099,12 @@ export class UnixHostClient {
     }
     const frame = await this.call(request, input.signal)
     if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
+    if (frame.result.source_fingerprint !== input.sourceFingerprint
+      || frame.result.messages.some((message, index) => message.sequence !== input.offset + index + 1)
+      || (frame.result.next_offset !== undefined
+        && frame.result.next_offset !== input.offset + frame.result.messages.length)) {
+      throw new HostAuthorityError('stale')
+    }
     return frame.result
   }
 
