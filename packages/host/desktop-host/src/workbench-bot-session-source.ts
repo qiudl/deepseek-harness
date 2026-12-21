@@ -70,6 +70,37 @@ export type WorkbenchSessionPreview = Readonly<{
   previewStatus: 'text_only' | 'requires_attachment' | 'unsupported_surface' | 'unsupported_content'
 }>
 
+export type WorkbenchVisibleTextMessage = Readonly<{
+  sequence: number
+  role: 'user' | 'assistant'
+  content: string
+}>
+
+/** Page visible text from an already owned Session. Callers must fence the source revision before publishing. */
+export function projectAccountOwnedWorkbenchTextPage(
+  selected: Readonly<{ session: { readonly inspection: { readonly meta: { readonly id: string },
+    readonly events: readonly SessionEvent[] } }, owner: WorkbenchBotSessionOwner }>,
+  offset: number, limit: number,
+): Readonly<{ messages: readonly WorkbenchVisibleTextMessage[], nextOffset?: number }> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new HostAuthorityError('unavailable')
+  if (previewAccountOwnedWorkbenchSessions([selected])[0]?.previewStatus !== 'text_only')
+    throw new HostAuthorityError('unavailable')
+  const messages: WorkbenchVisibleTextMessage[] = []
+  for (const event of selected.session.inspection.events) {
+    if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
+    const blocks = event.type === 'user/message' ? event.data.content : event.data.message.content
+    const text = blocks.filter(block => block.type === 'text')
+    if (text.length !== 1 || text[0]?.type !== 'text') throw new HostAuthorityError('unavailable')
+    messages.push({ sequence: messages.length + 1, role: event.type === 'user/message' ? 'user' : 'assistant',
+      content: text[0].text })
+    if (messages.length > 5_000) throw new HostAuthorityError('unavailable')
+  }
+  if (offset > messages.length) throw new HostAuthorityError('unavailable')
+  const page = messages.slice(offset, offset + limit)
+  return { messages: page, ...(offset + page.length < messages.length ? { nextOffset: offset + page.length } : {}) }
+}
+
 /**
  * Count only direct human input and visible assistant text from owned Sessions.
  * Non-human or non-message surfaces, tool calls, media and replacements remain explicit blockers
@@ -88,7 +119,11 @@ export function previewAccountOwnedWorkbenchSessions(
     for (const event of session.inspection.events) {
       if (event.surfaceOp && event.surfaceOp !== 'append') unsupportedSurface = true
       if (event.type !== 'user/message' && event.type !== 'assistant/message') {
-        if (event.surfaceOp) unsupportedContent = true
+        // Only turn bookkeeping and legacy assistant chunks can be ignored when
+        // projecting visible text. Unknown events may carry content even without
+        // a surfaceOp, so they must block a text-only export.
+        if (event.surfaceOp || !['turn/start', 'turn/end', 'step/start', 'step/end',
+          'assistant/chunk'].includes(event.type)) unsupportedContent = true
         continue
       }
       if (event.type === 'user/message' && event.data.source.kind !== 'user') {
@@ -107,6 +142,9 @@ export function previewAccountOwnedWorkbenchSessions(
           unsupportedContent = true
         }
       }
+      const textBlocks = blocks.filter(block => block.type === 'text').length
+      if (textBlocks > 1 || (textBlocks === 0 && !blocks.some(block => block.type === 'image' || block.type === 'file')))
+        unsupportedContent = true
       if (event.type === 'user/message') directUserMessages += 1
       else if (text) assistantTextMessages += 1
     }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, previewAccountOwnedWorkbenchSessions, readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from '../src/workbench-bot-session-source.ts'
+import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, previewAccountOwnedWorkbenchSessions, projectAccountOwnedWorkbenchTextPage, readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from '../src/workbench-bot-session-source.ts'
 
 const stateBytes = (fields: object = {}) => Buffer.from(JSON.stringify({
   version: 1, mainBotIds: ['desk'], bots: { desk: { id: 'desk' } }, rooms: {}, ...fields,
@@ -187,6 +187,7 @@ it('marks visible non-message surfaces and tool blocks as needing a lossless pro
   for (const extra of [
     { type: 'system/message', surfaceOp: 'append', data: {} },
     { type: 'tool/result', surfaceOp: 'append', data: {} },
+    { type: 'tool/result', data: { content: '/private/secret' } },
     { type: 'assistant/message', surfaceOp: 'append', data: { message: {
       content: [{ type: 'tool-call', name: 'read', arguments: '/private/path' }] } } },
   ] as SessionEvent[]) {
@@ -194,6 +195,35 @@ it('marks visible non-message surfaces and tool blocks as needing a lossless pro
       meta: { id: 'local-session' }, events: [user, extra],
     } } }])[0]?.previewStatus).toBe('unsupported_content')
   }
+})
+
+it('pages owned visible text and refuses sessions whose content cannot be represented as text', () => {
+  const owner = { kind: 'bot' as const, botId: 'desk', threadId: 'desk', part: 0 }
+  const user = (text: string) => ({ type: 'user/message', surfaceOp: 'append', data: {
+    source: { kind: 'user' }, content: [{ type: 'text', text }],
+  } }) as SessionEvent
+  const assistant = (text: string) => ({ type: 'assistant/message', surfaceOp: 'append', data: {
+    message: { content: [{ type: 'text', text }] },
+  } }) as SessionEvent
+  const selected = { owner, session: { inspection: { meta: { id: 'local-session' },
+    events: [user('hello'), assistant('world'), user('again')] } } }
+  expect(projectAccountOwnedWorkbenchTextPage(selected, 0, 2)).toEqual({ messages: [
+    { sequence: 1, role: 'user', content: 'hello' },
+    { sequence: 2, role: 'assistant', content: 'world' },
+  ], nextOffset: 2 })
+  expect(projectAccountOwnedWorkbenchTextPage(selected, 2, 2)).toEqual({ messages: [
+    { sequence: 3, role: 'user', content: 'again' },
+  ] })
+  expect(() => projectAccountOwnedWorkbenchTextPage({ owner, session: { inspection: {
+    meta: { id: 'local-session' }, events: [user('hello'), { type: 'tool/result', data: { text: 'secret' } } as SessionEvent],
+  } } }, 0, 2)).toThrow(/unavailable/u)
+  const splitText = { owner, session: { inspection: { meta: { id: 'local-session' }, events: [
+    { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' },
+      content: [{ type: 'text', text: 'first' }, { type: 'text', text: 'second' }] } } as SessionEvent,
+  ] } } }
+  expect(previewAccountOwnedWorkbenchSessions([splitText])[0]?.previewStatus).toBe('unsupported_content')
+  expect(() => projectAccountOwnedWorkbenchTextPage(splitText, 0, 2)).toThrow(/unavailable/u)
+  expect(() => projectAccountOwnedWorkbenchTextPage(selected, 0, 101)).toThrow(/unavailable/u)
 })
 
 it('marks media and replaced surfaces as not ready for a lossless text export', () => {
