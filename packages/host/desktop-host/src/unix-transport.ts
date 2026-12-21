@@ -208,6 +208,8 @@ import type {
   ProfileWorkbenchSessionSourceRequest,
   ProfileWorkbenchSessionPreviewRequest,
   ProfileWorkbenchSessionPreviewResult,
+  ProfileWorkbenchSessionTextPageRequest,
+  ProfileWorkbenchSessionTextPageResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
   ProfileWorkbenchPluginStateRequest,
@@ -655,6 +657,11 @@ export interface UnixHostServerOptions {
     scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
     signal: AbortSignal,
   ) => Promise<ProfileWorkbenchSessionPreviewResult['result']>
+  readonly workbenchSessionTextPage?: (
+    scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
+    signal: AbortSignal,
+    read: Pick<ProfileWorkbenchSessionTextPageRequest['params'], 'source_fingerprint' | 'source_session_id' | 'offset' | 'limit'>,
+  ) => Promise<ProfileWorkbenchSessionTextPageResult['result']>
   /** Portable preferences from the same authenticated, read-only Workbench source. */
   readonly workbenchPortableSettings?: (
     scope: Parameters<NonNullable<UnixHostServerOptions['workbenchSessionSource']>>[0],
@@ -798,7 +805,7 @@ export type HostControlAuthorityOptions = Pick<
   UnixHostServerOptions,
   'identity' | 'host' | 'createSkillHubPackageStore' | 'inspectModelClaimSource' | 'createMigrationExport' | 'createLegacyMigrationExport'
     | 'createMigrationImport' | 'profilePersistenceGeneration' | 'recoveryMaterialsPersistenceGeneration' | 'now' | 'extensions' | 'diagnostics'
-    | 'workbenchSessionSource' | 'workbenchSessionPreview' | 'workbenchPortableSettings' | 'workbenchPluginState' | 'workbenchSkillSource' | 'workbenchSkillResources'
+    | 'workbenchSessionSource' | 'workbenchSessionPreview' | 'workbenchSessionTextPage' | 'workbenchPortableSettings' | 'workbenchPluginState' | 'workbenchSkillSource' | 'workbenchSkillResources'
     | 'modelClaimTransaction' | 'modelClaimRecovery' | 'botSessionIdentityReceiver' | 'resolveBotIdentity' | 'listBotRoster' | 'operateBotGroup' | 'trustedBotGroupKeyrings' | 'inspectWorkspaceModelSelection' | 'inspectCollaborationArchiveState' | 'installGroupInputFence' | 'inspectCollaborationArchiveIntent' | 'transitionCollaborationArchive' | 'inspectCollaborationSource' | 'readCollaborationReferenceGrant' | 'captureCollaborationReferenceSelection' | 'readCollaborationReferenceContent' | 'readCollaborationSourceSnapshot' | 'collaborationAnalysis' | 'collaborationDeliveryReceiver' | 'generateModelText' | 'remoteSession' | 'remoteUiRead' | 'rootJournal' | 'inspectCollaborationRoot' | 'inspectRootPlanningAttempt' | 'rootAnalysisSupported' | 'rootCaptureSupported' | 'rootAnalysisRecoverySupported' | 'sourceAnalysisRecoverySupported' | 'sourceLiveResumeSupported' | 'rootLookupSupported' | 'rootPendingLookupSupported' | 'rootLiveResumeSupported' | 'rootPlanningSupported' | 'rootExecutionSupported' | 'rootFeedbackSupported' | 'rootContinuationSupported' | 'projectOperationOriginSupported'
     | 'runtimeEntryOrigins' | 'runtimeEntryKeyrings' | 'runtimeEntryReceiver' | 'runtimeEntryProfileRoot' | 'privateTwinWorkerReceiver'
     | 'prepareNativeRoom' | 'nativeRoomPreparationReceiver' | 'operateNativeRoom' | 'listBoundBotRooms' | 'retireNativeRoom'
@@ -1804,7 +1811,7 @@ export class HostControlAuthority {
               'local_profile_result_invalid',
             ),
           })
-        } else if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_session_preview' || frame.method === 'profile.workbench_portable_settings'
+        } else if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_session_preview' || frame.method === 'profile.workbench_session_text_page' || frame.method === 'profile.workbench_portable_settings'
           || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source'
           || frame.method === 'profile.workbench_skill_resources') {
           const readSources = {
@@ -1815,8 +1822,8 @@ export class HostControlAuthority {
             'profile.workbench_skill_source': this.options.workbenchSkillSource,
             'profile.workbench_skill_resources': this.options.workbenchSkillResources,
           }
-          const readSource = readSources[frame.method]
-          if (!readSource) throw new HostAuthorityError('upgrade_required')
+          const readSource = frame.method === 'profile.workbench_session_text_page' ? undefined : readSources[frame.method]
+          if (!readSource && frame.method !== 'profile.workbench_session_text_page') throw new HostAuthorityError('upgrade_required')
           const params = frame.params
           const selection = frame.method === 'profile.workbench_skill_source' || frame.method === 'profile.workbench_skill_resources'
             ? frame.params.selection : undefined
@@ -1832,7 +1839,12 @@ export class HostControlAuthority {
               accountBindingHandle: params.account_binding_handle,
               authorityBindingVersion: params.authority_binding_version,
               source: { profileId: selector.profile_id as PersonProfileId, bindingGeneration: selector.binding_generation },
-            }, AbortSignal.any([context.signal, deadline]), async (scope, owned) => readSource({
+            }, AbortSignal.any([context.signal, deadline]), async (scope, owned) => frame.method === 'profile.workbench_session_text_page'
+              ? this.options.workbenchSessionTextPage?.({
+                ...scope, sourceBindingGeneration: selector.binding_generation,
+                targetBindingVersion: params.authority_binding_version,
+              }, owned, frame.params) ?? Promise.reject(new HostAuthorityError('upgrade_required'))
+              : readSource!({
               ...scope, sourceBindingGeneration: selector.binding_generation,
               targetBindingVersion: params.authority_binding_version,
             }, owned, selection, range))
@@ -1841,6 +1853,8 @@ export class HostControlAuthority {
               channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method,
                 result: { source_fingerprint: preview as HostControlSha256 } })
             } else if (frame.method === 'profile.workbench_session_preview' && typeof preview !== 'string' && 'sessions' in preview) {
+              channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
+            } else if (frame.method === 'profile.workbench_session_text_page' && typeof preview !== 'string' && 'messages' in preview) {
               channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
             } else if (frame.method === 'profile.workbench_portable_settings' && typeof preview !== 'string' && 'settings' in preview) {
               channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result: preview })
@@ -3583,6 +3597,7 @@ export class HostControlAuthority {
             ? ['profile.recovery_materials.describe', 'profile.recovery_materials.validate'] : []),
           ...(this.options.workbenchSessionSource ? ['profile.workbench_session_source'] : []),
           ...(this.options.workbenchSessionPreview ? ['profile.workbench_session_preview'] : []),
+          ...(this.options.workbenchSessionTextPage ? ['profile.workbench_session_text_page'] : []),
           ...(this.options.workbenchPortableSettings ? ['profile.workbench_portable_settings'] : []),
           ...(this.options.workbenchPluginState ? ['profile.workbench_plugin_state'] : []),
           ...(this.options.workbenchSkillSource ? ['profile.workbench_skill_source'] : []),
@@ -4059,6 +4074,28 @@ export class UnixHostClient {
     const request: ProfileWorkbenchSessionPreviewRequest = {
       version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_session_preview',
       params: { ...this.accountBindingParams(input), source_profile_selector: input.sourceProfileSelector },
+    }
+    const frame = await this.call(request, input.signal)
+    if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
+    return frame.result
+  }
+
+  async readWorkbenchSessionTextPage(input: AccountBindingInput & {
+    readonly sourceProfileSelector: string
+    readonly sourceFingerprint: HostControlSha256
+    readonly sourceSessionId: string
+    readonly offset: number
+    readonly limit: number
+    readonly signal?: AbortSignal
+  }): Promise<ProfileWorkbenchSessionTextPageResult['result']> {
+    if (!this.inspection.capabilities.includes('profile.workbench_session_text_page' as HostControlCapability)) {
+      throw new HostAuthorityError('upgrade_required')
+    }
+    const request: ProfileWorkbenchSessionTextPageRequest = {
+      version: 1, type: 'request', request_id: requestId(), method: 'profile.workbench_session_text_page',
+      params: { ...this.accountBindingParams(input), source_profile_selector: input.sourceProfileSelector,
+        source_fingerprint: input.sourceFingerprint, source_session_id: input.sourceSessionId,
+        offset: input.offset, limit: input.limit },
     }
     const frame = await this.call(request, input.signal)
     if (frame.type !== 'result' || frame.method !== request.method) throw new HostAuthorityError('unavailable')
@@ -7374,7 +7411,7 @@ export class UnixHostClient {
       | ProfileModelClaimRecoveryInventoryRequest
       | ProfileModelClaimRetryRequest
       | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
-      | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchSessionPreviewRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
+      | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchSessionPreviewRequest | ProfileWorkbenchSessionTextPageRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
       | ProfileWorkbenchSkillSourceRequest
       | ProfileWorkbenchSkillResourcesRequest
       | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest

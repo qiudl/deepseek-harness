@@ -312,6 +312,8 @@ export type {
   ProfileWorkbenchSessionSourceResult,
   ProfileWorkbenchSessionPreviewRequest,
   ProfileWorkbenchSessionPreviewResult,
+  ProfileWorkbenchSessionTextPageRequest,
+  ProfileWorkbenchSessionTextPageResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
   ProfileWorkbenchPluginStateRequest,

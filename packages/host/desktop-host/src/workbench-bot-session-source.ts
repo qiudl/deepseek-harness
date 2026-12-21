@@ -97,7 +97,17 @@ export function projectAccountOwnedWorkbenchTextPage(
     if (messages.length > 5_000) throw new HostAuthorityError('unavailable')
   }
   if (offset > messages.length) throw new HostAuthorityError('unavailable')
-  const page = messages.slice(offset, offset + limit)
+  const page: WorkbenchVisibleTextMessage[] = []
+  let pageBytes = 0
+  for (const message of messages.slice(offset, offset + limit)) {
+    const bytes = Buffer.byteLength(message.content, 'utf8')
+    if (pageBytes + bytes > 1024 * 1024) {
+      if (page.length === 0) throw new HostAuthorityError('unavailable')
+      break
+    }
+    page.push(message)
+    pageBytes += bytes
+  }
   return { messages: page, ...(offset + page.length < messages.length ? { nextOffset: offset + page.length } : {}) }
 }
 
@@ -134,7 +144,9 @@ export function previewAccountOwnedWorkbenchSessions(
       let text = false
       for (const block of blocks) {
         if (block.type === 'text') {
-          visibleTextBytes += Buffer.byteLength(block.text, 'utf8')
+          const bytes = Buffer.byteLength(block.text, 'utf8')
+          visibleTextBytes += bytes
+          if (bytes > 1024 * 1024) unsupportedContent = true
           text ||= block.text.length > 0
         } else if (block.type === 'image' || block.type === 'file') {
           requiresAttachment = true

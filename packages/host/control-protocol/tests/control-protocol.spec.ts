@@ -67,6 +67,31 @@ describe('Host control protocol golden vectors', () => {
     expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private/session'])
   })
 
+  it('fences paged Session text to a source fingerprint and rejects extra result fields', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_session_text_page'
+    const request = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+      source_fingerprint: 'c'.repeat(64), source_session_id: 'local-session', offset: 0, limit: 2,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(request)))).toBe(wire(request))
+    expectMutationsRejected(wire(request), ['params', 'source_fingerprint'], [undefined, 'bad'])
+    expectMutationsRejected(wire(request), ['params', 'source_session_id'], [undefined, '/local/private'])
+    expectMutationsRejected(wire(request), ['params', 'limit'], [0, 101])
+    const reply = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'c'.repeat(64), messages: [
+        { sequence: 1, role: 'user', content: 'hello' },
+        { sequence: 2, role: 'assistant', content: 'world' },
+      ], next_offset: 2,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(reply)))).toBe(wire(reply))
+    expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private'])
+    expectMutationsRejected(wire(reply), ['result', 'next_offset'], [1, 5])
+  })
+
   it('round trips only supported Workbench portable preferences', () => {
     const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
     const method = 'profile.workbench_portable_settings'

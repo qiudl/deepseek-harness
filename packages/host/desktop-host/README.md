@@ -57,6 +57,8 @@ The connection starts with `host.inspect`: Desktop supplies a fresh challenge an
 
 `profile.workbench_session_preview` runs the same authorized, bounded source read and returns aggregate counts with that fingerprint. Desktop can show how many owned Sessions and visible messages are available, and how many Sessions need attachment or unsupported surface handling before a lossless upload. It returns no Session IDs or message content.
 
+`profile.workbench_session_text_page` reads up to 100 visible messages from one owned Session after matching the preview fingerprint. Each page is capped at 1 MiB. Unknown events, media, replacements, and text layouts that cannot be represented as one text block stop this export. A changed source requires a new preview.
+
 A `text_only` status requires every visible surface to be representable as direct human or assistant text. Injected prompts, system messages, tool results, tool-call blocks and replacements remain explicit blockers so a future uploader cannot silently omit them.
 
 The fingerprint also covers ownership coordinates from the managed Bot home. The Host indexes current and archived Bot threads, room Sessions, room member Sessions, and external group cycles, and marks duplicate claims as ambiguous. A room without an explicit Session ID owns the Session named by its room ID. The revision component includes only current personal Bot Sessions and unbridged room Sessions; archived room member Sessions require a Bot still present in the Profile. Bridged, external, ambiguous, and unclaimed Sessions are excluded from that component. The Host checks the same Bot home and ownership digest on both sides of the Session read. Bot settings and room message bodies do not contribute to this ownership digest.

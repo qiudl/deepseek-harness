@@ -191,6 +191,8 @@ import type {
   ProfileWorkbenchSessionSourceResult,
   ProfileWorkbenchSessionPreviewRequest,
   ProfileWorkbenchSessionPreviewResult,
+  ProfileWorkbenchSessionTextPageRequest,
+  ProfileWorkbenchSessionTextPageResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
   ProfileWorkbenchPluginStateRequest,
@@ -2203,7 +2205,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Request
   | ProfileRecoveryMaterialsDescribeRequest | ProfileRecoveryMaterialsValidateRequest
   | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
-  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchSessionPreviewRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
+  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchSessionPreviewRequest | ProfileWorkbenchSessionTextPageRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
   | ProfileWorkbenchSkillSourceRequest
   | ProfileWorkbenchSkillResourcesRequest
   | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest | ProfileOpenRequest | ProfileOpenLocalRequest
@@ -2628,14 +2630,15 @@ function decodeProfileRequest(frame: Record<string, unknown>):
         package_receipt: skillHubPackageReceipt(params.package_receipt),
         execution: skillHubExecutionReport(params.execution) } }
   }
-  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_session_preview' || frame.method === 'profile.workbench_portable_settings'
+  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_session_preview' || frame.method === 'profile.workbench_session_text_page' || frame.method === 'profile.workbench_portable_settings'
     || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source'
     || frame.method === 'profile.workbench_skill_resources') {
     const selected = frame.method === 'profile.workbench_skill_resources'
       || frame.method === 'profile.workbench_skill_source' && Object.hasOwn(params, 'selection')
     const range = frame.method === 'profile.workbench_skill_resources' && Object.hasOwn(params, 'read')
     exactKeys(params, [...AUTHORIZED_KEYS, 'authority_environment_id', 'account_binding_handle',
-      'authority_binding_version', 'source_profile_selector', ...(selected ? ['selection'] : []), ...(range ? ['read'] : [])])
+      'authority_binding_version', 'source_profile_selector', ...(selected ? ['selection'] : []), ...(range ? ['read'] : []),
+      ...(frame.method === 'profile.workbench_session_text_page' ? ['source_fingerprint', 'source_session_id', 'offset', 'limit'] : [])])
     const selection = selected ? record(params.selection) : undefined
     if (selection) exactKeys(selection, ['id', 'markdown_digest'])
     const binding = {
@@ -2648,6 +2651,16 @@ function decodeProfileRequest(frame: Record<string, unknown>):
       return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
         ...binding, selection: workbenchSkillSelection(record(params.selection)),
         ...(range ? { read: workbenchResourceRead(params.read) } : {}),
+      } }
+    }
+    if (frame.method === 'profile.workbench_session_text_page') {
+      if (typeof params.source_session_id !== 'string' || !/^[!-~]{1,256}$/u.test(params.source_session_id)
+        || /[/\\]/u.test(params.source_session_id) || !Number.isSafeInteger(params.offset)
+        || (params.offset as number) < 0 || (params.offset as number) > 5_000
+        || !Number.isSafeInteger(params.limit) || (params.limit as number) < 1 || (params.limit as number) > 100) reject()
+      return { version: 1, type: 'request', request_id: requestId, method: frame.method, params: {
+        ...binding, source_fingerprint: digest(params.source_fingerprint), source_session_id: params.source_session_id,
+        offset: params.offset as number, limit: params.limit as number,
       } }
     }
     return { version: 1, type: 'request', request_id: requestId, method: frame.method,
@@ -3169,7 +3182,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Result
   | ProfileRecoveryMaterialsDescribeResult | ProfileRecoveryMaterialsValidateResult
   | ProfileStatusResult | ProfileEnsureResult | ProfileRestoreResult
-  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchSessionPreviewResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
+  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchSessionPreviewResult | ProfileWorkbenchSessionTextPageResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
   | ProfileWorkbenchSkillSourceResult
   | ProfileWorkbenchSkillResourcesResult
   | ProfileBootstrapLocalResult | ProfileRestoreLocalResult | ProfileOpenResult | ProfileOpenLocalResult
@@ -3339,6 +3352,29 @@ function decodeProfileResult(frame: Record<string, unknown>):
     if (summary.requires_attachment + summary.unsupported_surface + summary.unsupported_content > summary.sessions) reject()
     return { version: 1, type: 'result', request_id, method: frame.method,
       result: { source_fingerprint: digest(result.source_fingerprint), ...summary } }
+  }
+  if (frame.method === 'profile.workbench_session_text_page') {
+    exactKeys(result, ['source_fingerprint', 'messages', ...(Object.hasOwn(result, 'next_offset') ? ['next_offset'] : [])])
+    if (!Array.isArray(result.messages) || result.messages.length > 100) reject()
+    let previous = 0, bytes = 0
+    const messages = result.messages.map((value: unknown) => {
+      const row = record(value)
+      exactKeys(row, ['sequence', 'role', 'content'])
+      if (typeof row.sequence !== 'number' || !Number.isSafeInteger(row.sequence) || row.sequence < 1 || row.sequence > 5_000
+        || (previous && row.sequence !== previous + 1) || (row.role !== 'user' && row.role !== 'assistant')
+        || typeof row.content !== 'string') reject()
+      bytes += Buffer.byteLength(row.content, 'utf8')
+      if (bytes > 1024 * 1024) reject()
+      previous = row.sequence
+      return { sequence: row.sequence, role: row.role as 'user' | 'assistant', content: row.content }
+    })
+    if (Object.hasOwn(result, 'next_offset') && (typeof result.next_offset !== 'number'
+      || !Number.isSafeInteger(result.next_offset) || result.next_offset < 1 || result.next_offset > 5_000
+      || result.next_offset !== previous)) reject()
+    return { version: 1, type: 'result', request_id, method: frame.method, result: {
+      source_fingerprint: digest(result.source_fingerprint), messages,
+      ...(Object.hasOwn(result, 'next_offset') ? { next_offset: result.next_offset as number } : {}),
+    } }
   }
   if (frame.method === 'profile.workbench_portable_settings') {
     exactKeys(result, ['source_fingerprint', 'settings'])

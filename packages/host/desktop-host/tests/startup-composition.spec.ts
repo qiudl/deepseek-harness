@@ -413,6 +413,16 @@ it.skipIf(process.platform === 'win32')('exposes only a scoped Workbench Session
   writeFileSync(botStatePath, JSON.stringify(botState), { mode: 0o644 })
   const withOwnership = await client.inspectWorkbenchSessionSource(input)
   expect(withOwnership).not.toBe(populated)
+  const textRead = { ...input,
+    sourceFingerprint: withOwnership as Parameters<typeof client.readWorkbenchSessionTextPage>[0]['sourceFingerprint'],
+    sourceSessionId: 'private-session', offset: 0, limit: 10 }
+  await expect(client.readWorkbenchSessionTextPage(textRead)).resolves.toEqual({
+    source_fingerprint: withOwnership, messages: [],
+  })
+  await expect(client.readWorkbenchSessionTextPage({ ...textRead, sourceFingerprint:
+    'f'.repeat(64) as typeof textRead.sourceFingerprint })).rejects.toMatchObject({ code: 'stale' })
+  await expect(client.readWorkbenchSessionTextPage({ ...textRead, sourceSessionId: 'unclaimed-session' }))
+    .rejects.toMatchObject({ code: 'unavailable' })
   bot.apiKey = 'a-different-local-value'
   writeFileSync(botStatePath, JSON.stringify(botState))
   await expect(client.inspectWorkbenchSessionSource(input)).resolves.toBe(withOwnership)

@@ -265,6 +265,26 @@ export type ProfileWorkbenchSessionPreviewResult = Omit<ProfileWorkbenchSessionS
   }
 }
 
+/** Page visible text from one owned Session, fenced to the source preview. */
+export type ProfileWorkbenchSessionTextPageRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method' | 'params'> & {
+  readonly method: 'profile.workbench_session_text_page'
+  readonly params: ProfileWorkbenchSessionSourceRequest['params'] & {
+    readonly source_fingerprint: HostControlSha256
+    readonly source_session_id: string
+    readonly offset: number
+    readonly limit: number
+  }
+}
+
+export type ProfileWorkbenchSessionTextPageResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_session_text_page'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly messages: readonly Readonly<{ sequence: number, role: 'user' | 'assistant', content: string }>[]
+    readonly next_offset?: number
+  }
+}
+
 /** Read selected portable preferences for the connection's verified Workbench Account. */
 export type ProfileWorkbenchPortableSettingsRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
   readonly method: 'profile.workbench_portable_settings'
@@ -2743,6 +2763,8 @@ export type HostControlFrame =
   | ProfileWorkbenchSessionSourceResult
   | ProfileWorkbenchSessionPreviewRequest
   | ProfileWorkbenchSessionPreviewResult
+  | ProfileWorkbenchSessionTextPageRequest
+  | ProfileWorkbenchSessionTextPageResult
   | ProfileWorkbenchPortableSettingsRequest
   | ProfileWorkbenchPortableSettingsResult
   | ProfileWorkbenchPluginStateRequest
