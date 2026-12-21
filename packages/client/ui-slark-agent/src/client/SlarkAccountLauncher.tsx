@@ -1,8 +1,8 @@
 /** Current Slark identity beside the shell-owned Settings action. */
 import { useEffect, useState } from 'react'
-import { IconSettingsOutlineMedium, IconUserOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconSettingsOutlineMedium, IconUserOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import css from './SlarkAccountLauncher.module.css'
 
@@ -31,7 +31,7 @@ export function SlarkAccountLauncher({ wide, openSettings, settingsOpen, setting
         : <IconUserOutlineMedium size={16} />}
     </span><span className={css.identity}><strong>{account?.name ?? t('account.unavailable')}</strong><small>{t('account.profile')}</small></span></>}
     <button type="button" className={css.settings} data-testid="slark-account-settings" aria-label={t('account.settings')}
-      aria-keyshortcuts={settingsShortcut?.aria} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={openSettings}>
+      aria-keyshortcuts={settingsShortcut?.aria} aria-haspopup="dialog" aria-expanded={settingsOpen} onClick={() => openSettings()}>
       <IconSettingsOutlineMedium size={18} />
     </button>
   </div>

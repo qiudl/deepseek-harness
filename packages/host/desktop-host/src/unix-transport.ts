@@ -2094,8 +2094,38 @@ export class HostControlAuthority {
             return this.options.host.authorizeExtensionView({ viewLeaseId: frame.params.view_lease_id as never,
               leaseGeneration: frame.params.lease_generation, runtimeGeneration: frame.params.runtime_generation, ownerId })
           }
-          const profileId = authority()
+          let profileId: string
+          try {
+            profileId = authority()
+          } catch (error) {
+            // Carry the phase in the message: the diagnostic writer keeps only the reason string.
+            if (error instanceof Error && !error.message.includes('@extensions_view_authority')) {
+              throw Object.assign(new Error(`${error.message}@extensions_view_authority`), { extensionStage: 'extensions_view_authority' })
+            }
+            throw error
+          }
           const command = frame.params.command
+          // REQ-20261213-0005: a rejected prepare must show the exact command shape the Host saw
+          // (kind, action, key set, size) without payload contents, so a client/serializer defect is
+          // distinguishable from a Host validation rule.
+          if (command.action === 'prepare' && this.options.diagnostics) {
+            let outline: { action?: string; keys?: number; bytes?: number } = {}
+            try {
+              const parsed: unknown = JSON.parse(command.payload)
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const row = parsed as Record<string, unknown>
+                outline = { ...(typeof row.action === 'string' ? { action: row.action } : {}),
+                  keys: Object.keys(row).length, bytes: Buffer.byteLength(command.payload, 'utf8') }
+              }
+            } catch { /* The executor reports malformed payloads itself. */ }
+            const record: import('./host-diagnostics.ts').HostDiagnosticRecord = {
+              event: 'control-session', method: 'profile.extensions.prepare', kind: String(command.kind),
+              reason: outline.keys === undefined ? 'prepare_outline_unavailable' : `keys_${outline.keys}`,
+              ...(outline.action === undefined ? {} : { action: outline.action }),
+              ...(outline.bytes === undefined ? {} : { stage: `bytes_${outline.bytes}` }),
+            }
+            this.options.diagnostics.record(record)
+          }
           if ('kind' in command && !extension.kinds.includes(command.kind)) throw new HostAuthorityError('upgrade_required')
           let result: HostExtensionResponse
           try {
@@ -2141,6 +2171,26 @@ export class HostControlAuthority {
             }
             // Keep definite refusals distinguishable from transport faults for callers that record them.
             if (EXTENSION_REFUSALS.has(code)) throw new HostAuthorityError('extension_refused')
+            // REQ-20261214-0016: 这里把未识别的执行器错误一律归成 invalid_input，客户端只看得到
+            // unavailable，真因（plugin_toggle_unsupported / plugin_not_managed_dependency /
+            // plugin_bundle_missing 等）就此消失。诊断日志留下原始码与阶段（仅稳定的短 token），
+            // 对外错误码保持原样，避免改变既有调用方语义。
+            // 执行器的 prepare 会在消息尾部追加 `@<stage>`（extension-operations 的 named()），
+            // 所以这里按 '@' 拆成码与阶段两段再各自校验。
+            if (this.options.diagnostics) {
+              const [rawCode, rawStage] = code.split('@')
+              // 诊断写入器只保留 ts/event/reason/method/status，所以把阶段并进 reason。
+              // 执行器可能抛 Node/系统错误（首段形如 ENOENT 的大写码），取冒号前首段
+              // 折叠成小写 token：保留可判定的原因，又不把路径写进日志。
+              const head = ((rawCode ?? '').split(':')[0] ?? '').toLowerCase()
+                .replace(/[^a-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '').slice(0, 48)
+              const stage = rawStage !== undefined && /^[a-z][a-z0-9_-]{1,47}$/u.test(rawStage)
+                ? rawStage.slice(0, 32) : 'executor'
+              this.options.diagnostics.record({
+                event: 'control-session', method: frame.method,
+                reason: `${head || 'rejected'}_${stage}`,
+              })
+            }
             throw new HostAuthorityError('invalid_input')
           }
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
@@ -3002,12 +3052,26 @@ export class HostControlAuthority {
           if (!capture) throw new HostAuthorityError('upgrade_required')
           const account = commandReadAccount(frame.params, ownerId)
           const authorize = collaborationReadAuthorizer(this.options.host, account, frame.params.expires_at, context.signal, clock)
-          const originalProfile = authorize()
+          // REQ-20261208-0002: worker capture is healthy on Windows, so separate an authorization
+          // failure from a transfer failure in the Host log instead of reporting only unavailable.
+          const originalProfile = (() => {
+            try { return authorize() } catch (error) {
+              console.warn(`[dsh-host] private twin authorize failed: ${error instanceof Error ? error.message : 'unknown'}`)
+              throw error
+            }
+          })()
           if (frame.params.expected_profile_id !== undefined && frame.params.expected_profile_id !== originalProfile)
             throw new HostAuthorityError('stale')
-          const result = await privateTwin.execute(frame.params.command, {
-            key: JSON.stringify(account), signal: context.signal, authorize, capture,
-          })
+          const result = await (async () => {
+            try {
+              return await privateTwin.execute(frame.params.command, {
+                key: JSON.stringify(account), signal: context.signal, authorize, capture,
+              })
+            } catch (error) {
+              console.warn(`[dsh-host] private twin execute failed: ${error instanceof Error ? error.message : 'unknown'}`)
+              throw error
+            }
+          })()
           if (authorize() !== originalProfile) throw new HostAuthorityError('stale')
           channel.send({ version: 1, type: 'result', request_id: frame.request_id, method: frame.method, result })
         } else if (frame.method === 'profile.twin_binding') {
@@ -3400,7 +3464,7 @@ export class HostControlAuthority {
           'profile.collaboration_registration',
           ...(this.options.resolveBotIdentity ? ['profile.bot_identity', 'profile.bot_identity_v2'] : []),
           ...(this.options.botSessionIdentityReceiver ? ['profile.bot_session_identity'] : []),
-          ...(this.options.privateTwinWorkerReceiver ? ['profile.private_twin'] : []),
+          ...(this.options.privateTwinWorkerReceiver ? ['profile.private_twin', 'profile.private_twin_receipt_recovery'] : []),
           ...(this.options.resolveBotIdentity && this.options.createTwinBindingReceiptStore
             && this.options.trustedBotGroupKeyrings?.length ? ['profile.twin_binding'] : []),
           ...(this.options.listBotRoster ? ['profile.bot_roster'] : []),
@@ -3585,7 +3649,10 @@ export class UnixHostServer {
     const server = this.server
     this.server = undefined
     for (const socket of this.connections) socket.destroy()
-    await this.options.extensions?.operations.dispose()
+    // Closing one transport must not retire the process-scoped extension owner: the Host keeps
+    // serving new connections, and a disposed owner answers every install/update/toggle with
+    // `unavailable` while inventory keeps working (REQ-20261212-0007 / REQ-20261213-0005).
+    await this.options.extensions?.operations.quiesce()
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => {
@@ -5564,6 +5631,7 @@ export class UnixHostClient {
     const account = { ...input }
     const peer = this.currentPeerFingerprint()
     return createPrivateTwinControlChannel({ profileId: account.profileId,
+      receiptRecovery: this.inspection.capabilities.includes('profile.private_twin_receipt_recovery' as HostControlCapability),
       assertCurrent: () => { account.signal?.throwIfAborted(); this.requireCurrentPeer(peer) },
       call: async (command, signal) => {
         const request: ProfilePrivateTwinRequest = { version: 1, type: 'request', request_id: requestId(),

@@ -24,7 +24,9 @@ export interface PrivateTwinControlChannel {
   claim(signal: AbortSignal): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
   /** Claim only through a Worker that understands the Slark read request and result frames. */
   claimSlarkRead(signal: AbortSignal): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
+  claimReceiptRecovery?(signal: AbortSignal, slarkRead: boolean): Promise<{ readonly request: PrivateTwinWorkerRequest | null }>
   check(ticket: string, signal: AbortSignal): Promise<{ readonly current: true }>
+  reserve?(ticket: string, receipt: string, signal: AbortSignal): Promise<void>
   finish(ticket: string, result: PrivateTwinWorkerResult, signal: AbortSignal): Promise<{ readonly completed: true }>
 }
 
@@ -34,6 +36,7 @@ const stale = (): never => { throw new HostAuthorityError('stale') }
 /** Retain the expected Main-owned Profile, peer guard, and exact claim for all data transfer. */
 export function createPrivateTwinControlChannel(input: Readonly<{
   profileId: string
+  receiptRecovery?: boolean
   assertCurrent(): void
   call(command: HostPrivateTwinCommand, signal: AbortSignal): Promise<unknown>
 }>): PrivateTwinControlChannel {
@@ -100,6 +103,7 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     assertCurrent: () => { input.assertCurrent() },
     async readMainBot(signal: AbortSignal) {
       const reply = await send({ operation: 'main-bot' }, signal)
+      if (reply.state === 'main-bot-unavailable' && reply.profile_id === profileId) throw Error('main_bot_attestation_unavailable')
       if (reply.state !== 'main-bot' || reply.profile_id !== profileId) return stale()
       return reply.bot
     },
@@ -131,6 +135,15 @@ export function createPrivateTwinControlChannel(input: Readonly<{
     },
     claim: (signal: AbortSignal) => claim(signal, { operation: 'claim' }),
     claimSlarkRead: (signal: AbortSignal) => claim(signal, { operation: 'claim', slarkRead: true }),
+    ...(input.receiptRecovery ? {
+      claimReceiptRecovery: (signal: AbortSignal, slarkRead: boolean) => claim(signal, { operation: 'claim', receiptRecovery: true,
+        ...(slarkRead ? { slarkRead: true } : {}) }),
+      async reserve(ticket: string, receipt: string, signal: AbortSignal) {
+        if (claimed !== ticket) return stale()
+        const reply = await send({ operation: 'reserve', ticket, receipt }, signal)
+        if (reply.state !== 'reserved' || reply.ticket !== ticket) return stale()
+      },
+    } : {}),
     async check(ticket: string, signal: AbortSignal) {
       if (claimed !== ticket) return stale()
       const result = await send({ operation: 'check', ticket }, signal)

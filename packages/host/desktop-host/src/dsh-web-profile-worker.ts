@@ -31,8 +31,8 @@ import { parseHostCollaborationReferenceGrant, parseHostCollaborationReferenceCo
 import type { HostCollaborationReferenceContentTarget, HostCollaborationReferenceContentChunk } from '@deepseek-ai/dsh-host-control-protocol'
 import type { HostCollaborationReferenceTarget, HostControlSha256 } from '@deepseek-ai/dsh-host-control-protocol'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { appendFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import { parseHostRemoteSessionJson, parseHostWorkspaceModelSelection, parseHostCollaborationSourceDescriptor, parseHostCollaborationSourceSnapshot } from '@deepseek-ai/dsh-host-control-protocol'
@@ -76,6 +76,7 @@ const RESERVED_ENV = new Set([
   'DSH_PROFILE_REMOTE_UI_TOKEN',
   'DSH_PROFILE_PRIVATE_TWIN_TOKEN',
   'DSH_PROFILE_PNPM_ENTRYPOINT',
+  'DSH_SQLITE_REPORT_ONLY',
   'DSH_SLARK_EMBEDDED',
 ])
 
@@ -244,9 +245,15 @@ export class DshWebProfileWorkerFactory {
         ...(privateTwinToken === undefined ? {} : { DSH_PROFILE_PRIVATE_TWIN_TOKEN: privateTwinToken }),
         ...(this.options.pnpmEntrypointPath === undefined
           ? {} : { DSH_PROFILE_PNPM_ENTRYPOINT: this.options.pnpmEntrypointPath }),
+        DSH_SQLITE_REPORT_ONLY: '1',
         DSH_SLARK_EMBEDDED: '1',
       },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    // REQ-20261214-0016: stderr 原先被忽略，ds-bot 等插件在 worker 里的挂载报错被丢弃。
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      try { appendFileSync(join(root, 'web-worker-stderr.log'), chunk) } catch { /* best-effort */ }
     })
     const activated = await this.waitForOrigin(child)
     this.generation += 1
@@ -923,12 +930,20 @@ export class DshWebProfileWorkerFactory {
     if (stopped()) throw new HostAuthorityError('stale')
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
     const negotiatedRead = command.operation === 'claim' && command.slarkRead === true
+    const receiptRecovery = command.operation === 'claim' && command.receiptRecovery === true
     // Old workers accept the original claim body and ignore the parent-only capability header.
     const response = await fetch(origin + PRIVATE_TWIN_WORKER_PATH, {
       method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
-      headers: negotiatedRead ? { ...headers, 'x-dsh-slark-read': '1' } : headers,
-      body: JSON.stringify(negotiatedRead ? { operation: 'claim' } : command), signal: active,
+      headers: { ...headers, ...(negotiatedRead ? { 'x-dsh-slark-read': '1' } : {}),
+        ...(receiptRecovery ? { 'x-dsh-receipt-recovery': '1' } : {}) },
+      body: JSON.stringify(command.operation === 'claim' ? { operation: 'claim' } : command), signal: active,
     })
+    if (command.operation === 'main-bot' && (response.status === 409 || response.status === 501)) {
+      void response.body?.cancel().catch(() => undefined)
+      active.throwIfAborted()
+      if (stopped()) throw new HostAuthorityError('stale')
+      return { unavailable: true }
+    }
     return this.readPrivateResponse(response, active, signal, stopped,
       command.operation === 'execution-session-snapshot' ? PRIVATE_TWIN_NATIVE_SNAPSHOT_BYTES + 32
         : command.operation === 'claim' || command.operation === 'execution-claim' ? PRIVATE_TWIN_WORKER_MAX_CLAIM_BYTES : 1024,

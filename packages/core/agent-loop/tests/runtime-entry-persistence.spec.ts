@@ -23,7 +23,7 @@ async function harness() {
   vi.spyOn(persistence, 'create').mockImplementation(async (...args) => {
     const handle = await create(...args); handles.push(handle); return handle
   })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('ordinary')]))
   const agent = await ctx.agentLoop.create(SessionId('actual-startup-human-session'), { provider: 'mock', model: 'mock' })
   const handle = handles[0]
@@ -76,10 +76,20 @@ describe('actual startup runtime-entry ownership', () => {
     const owned = await h.ctx.agents.create({ sessionId: SessionId('resume-native-unavailable'), agentOptions: { provider: 'mock', model: 'mock' } })
     await h.ctx.agentLoop.readOriginalInvocationEntrySession(owned.agent)
     await owned.dispose()
-    const resumed = (await h.ctx.agentLoop.resume(h.ctx, { resumeSessionId: SessionId('resume-native-unavailable'),
+    const resumed = (await h.ctx.agents.resume({ resumeSessionId: SessionId('resume-native-unavailable'),
       agentOptions: { provider: 'mock', model: 'mock' } })).agent
     expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession(resumed)).toBeUndefined()
     expect(await h.ctx.agentLoop.readOriginalInvocationEntrySession({ ...h.agent })).toBeUndefined()
+  })
+
+  it('reserves startup birth for data created by the agent factory', async () => {
+    const h = await harness()
+    const data = await h.ctx.sessionData.create(SessionId('caller-created'))
+    expect(data.originalStorage).toBeDefined()
+    const simulator = await h.ctx.agents.createFromData(data, {
+      mode: 'create', agentOptions: { provider: 'mock', model: 'mock' },
+    })
+    await expect(h.ctx.agentLoop.readOriginalInvocationEntrySession(simulator.agent)).resolves.toBeUndefined()
   })
 
   it('refuses a newly routed unacknowledged prefix racing the header-only metadata probe', async () => {

@@ -88,6 +88,9 @@ export class ProfileWorkerSupervisor {
     } }
   }
 
+  /** Last emitted twin-capture diagnostic, so a polling caller cannot spam the Host log. */
+  private twinCaptureState = ''
+
   /**
    * Capture the current Profile worker across private-twin transfer frames.
    * @param profileId - Native Profile selected by the current Account.
@@ -95,6 +98,14 @@ export class ProfileWorkerSupervisor {
    */
   privateTwinWorkerReceiver(profileId: string): PrivateTwinWorkerReceiver {
     const worker = this.workers.get(profileId)
+    // REQ-20261208-0002: Host stderr is forwarded into the desktop trace. Emit the failing branch
+    // once per state change (counts and booleans only, no Profile identifiers).
+    const state = `closed=${this.closed} worker=${worker ? 'present' : 'missing'} ` +
+      `operate=${typeof worker?.operatePrivateTwin === 'function'} liveWorkers=${this.workers.size}`
+    if (state !== this.twinCaptureState) {
+      this.twinCaptureState = state
+      console.warn(`[dsh-host] private twin capture: ${state}`)
+    }
     if (this.closed || !worker) throw new HostAuthorityError('unavailable')
     if (!worker.operatePrivateTwin) throw new HostAuthorityError('upgrade_required')
     const operate = worker.operatePrivateTwin.bind(worker)

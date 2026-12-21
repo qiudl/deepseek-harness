@@ -12,9 +12,11 @@ import { rootWorkerOperations } from './root-worker-operations.ts'
 import { TwinBindingReceipts } from './twin-binding-receipts.ts'
 import { createWindowsTwinBindingReceiptFile } from './twin-binding-receipt-files.ts'
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
-import { win32 } from 'node:path'
-import { loadProfileDirectory, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 } from 'node:path'
+import { parseDocument } from 'yaml'
+import { loadProfileDirectory, loadOverlayPatches, type ProfileLayer } from '@deepseek-ai/dsh-app-boot'
 import { DshAccountAccessTokenVerifier } from './account-access-token.ts'
 import { DesktopHost } from './desktop-host.ts'
 import { createSkillHubPackageStoreFactory } from './skillhub-package-install.ts'
@@ -26,7 +28,8 @@ import { runProfilePluginCommand } from './plugin-command.ts'
 import { inspectPluginScripts } from './plugin-script-preflight.ts'
 import { planPluginToggle } from './plugin-toggle-plan.ts'
 import { composedEntryIds, pluginBundleEntries } from './plugin-bundle-entries.ts'
-import { BundledPluginCatalog, bundledDependencySpec } from './bundled-plugins.ts'
+import { BundledPluginCatalog, bundledDependencySpec, parseBundledPluginSpec } from './bundled-plugins.ts'
+import { prepareBundledPluginUpgrade } from './plugin-upgrade-plan.ts'
 import { waitForPluginRuntime } from './plugin-runtime-ack.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { WindowsMcpStorage } from './windows-mcp-storage.ts'
@@ -67,6 +70,8 @@ import {
 } from './windows-pinned-vault-native.ts'
 import { loadWindowsWorkerIoCancellation } from './windows-worker-io-cancellation.ts'
 import { ProfileWorkerSupervisor, collaborationWorkerReaders } from './worker-supervisor.ts'
+import { BotUpgradePolicies } from './slark-bot-upgrade-policy.ts'
+import { assertWindowsPluginTreeCapturable, verifyWindowsLegacyBundledBotSource, verifyWindowsProfileRollbackArchive } from './windows-bundled-plugin-recovery.ts'
 
 export {
   loadWindowsLegacySourceProbe,
@@ -147,6 +152,8 @@ export interface WindowsDesktopHostBaseConfig extends Omit<
   readonly maximumExtensionReceiptBytes?: number
   /** Nonsecret signed-carrier JSON; mutually exclusive with the typed environment array. */
   readonly taskCoordinationEnvironmentsJson?: string
+  /** REQ-20261208-0002: same pilot switch as the Unix composition; the cordis patch already maps it. */
+  readonly enablePrivateTwin?: boolean
   readonly runtimeEntryOriginsJson?: string
   readonly botGroupPublicKeyringsJson?: string
   readonly taskCoordinationEnvironments?: readonly HostTaskCoordinationEnvironment[]
@@ -395,6 +402,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
     return keys
   })()
   const profileWorkerOptions = {
+    ...(config.enablePrivateTwin === true ? { enablePrivateTwin: true } : {}),
     ...(runtimeEntryOrigins ? { runtimeEntryOrigins } : {}),
     taskCoordinationEnvironments,
     projectOperationMemoryEnvironments,
@@ -503,6 +511,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
         if (claimMarker.pending(profile.profileId)) throw new HostAuthorityError('unavailable')
         await workers.ensure({
           profileId: profile.profileId,
+          // Same admission rule as the Unix composition: only verified Account Profiles may serve twin.
+          ...(profile.kind === 'account' ? { allowPrivateTwin: true as const } : {}),
           profileRoot: prepared.profileRoot,
           credentialHandle: profile.keyHandle,
           pluginRoots: prepared.pluginRoots,
@@ -564,6 +574,19 @@ async function startWindowsDesktopHostApplicationWithTrust(
           return { loaded, overlays }
         }
         const bundledCatalog = BundledPluginCatalog.tryLoad(config.bundledPluginsRoot, 0)
+        // Windows keeps the same reviewed declaration as macOS; only the file evidence differs.
+        let botPolicies: BotUpgradePolicies | undefined
+        if (bundledCatalog && config.bundledPluginsRoot) {
+          try {
+            botPolicies = BotUpgradePolicies.loadWindows(windowsFiles, config.bundledPluginsRoot, bundledCatalog)
+          } catch (error) {
+            // REQ-20261214-0016: 静默吞掉这个异常会让所有升级只看到 profile_upgrade_policy_unavailable。
+            console.warn(`[dsh-host] bot upgrade policy unavailable: ${error instanceof Error ? error.message : 'unknown'}`)
+            botPolicies = undefined
+          }
+        } else {
+          console.warn(`[dsh-host] bot upgrade policy skipped: catalog=${Boolean(bundledCatalog)} root=${Boolean(config.bundledPluginsRoot)}`)
+        }
         const commandBase = {
           nodeExecutablePath: config.nodeExecutablePath,
           dshEntrypointPath: config.dshEntrypointPath,
@@ -616,6 +639,49 @@ async function startWindowsDesktopHostApplicationWithTrust(
             reactivatePlugin(profileId, plan.expected, context, [], plan.disabled),
           resolve: profileRoot,
           ...(bundledCatalog === undefined ? {} : {
+            upgradePlan: async (profileId: string, packageName: string, spec: string, patch: string,
+              originalDependency: string, repairLegacySource?: true) => {
+              const requested = parseBundledPluginSpec(spec)
+              const policy = botPolicies?.target(spec)
+              if (packageName !== 'ds-bot' || requested?.name !== packageName || !policy) throw Error('profile_upgrade_policy_unavailable')
+              const plugin = bundledCatalog.get(requested.name, requested.version)
+              if (!plugin) throw Error('bundled_plugin_unavailable')
+              const profile = requiredProfile(profileId)
+              const root = profileRoot(profileId)
+              const web = webRoot(root)
+              const rollback = repairLegacySource && !originalDependency.startsWith('file:.bundled-plugins/')
+                ? await verifyWindowsLegacyBundledBotSource(windowsFiles, bundledCatalog, web, originalDependency)
+                : await verifyWindowsProfileRollbackArchive(windowsFiles, web, originalDependency, packageName, true)
+              if (!botPolicies?.allows(policy, rollback.spec, rollback.digest)) throw Error('profile_upgrade_source_unsupported')
+              await assertWindowsPluginTreeCapturable(windowsFiles, win32.join(web, 'node_modules', packageName))
+              const { loaded, overlays } = loadComposition(root)
+              // REQ-20261214-0016: 只要目标 bundle 还在组合里就允许升级；其它 bundle 的兼容性
+              // 问题（例如 Windows profile 里的旧 dsh-worktable）不应当卡住 ds-bot 的升级。
+              if (loaded.skippedBundles.some(skipped => skipped.packageName === packageName)) {
+                appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+                  `${new Date().toISOString()} pid=${process.pid} target_skipped=${packageName}:${
+                    loaded.skippedBundles.find(skipped => skipped.packageName === packageName)?.reason ?? 'unknown'
+                  }\n`)
+                throw Error('plugin_bundle_missing')
+              }
+              if (loaded.skippedBundles.length) {
+                appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+                  `${new Date().toISOString()} pid=${process.pid} other_skipped_bundles=${
+                    loaded.skippedBundles.map(skipped => `${skipped.packageName}:${skipped.reason}`).join('||')
+                  }\n`)
+              }
+              const plan = await prepareBundledPluginUpgrade(bundledCatalog, plugin, loaded.layers, patch, overlays, 'ds-bot-settings-seat-v1')
+              const document = parseDocument(plan.patch)
+              if (document.errors.length || document.warnings.length) throw Error('invalid_patch')
+              const local = document.toJSON() as ProfileLayer['patches']
+              const layers = loaded.layers.map(layer => layer.packageName === packageName ? { ...layer, patches: plan.patches } : layer)
+              // macOS 同样把 ui-settings-general 视为“仅禁用共享席位”的已审核行，Windows 需要一致。
+              const sharedDisabled = new Set(['ui-settings-general'])
+              const actual = pluginBundleEntries(layers, [...local, ...overlays], packageName, sharedDisabled).map(row => row.entryId.slice('include:'.length)).sort()
+              if (JSON.stringify(actual) !== JSON.stringify([...plugin.entryIds].sort())) throw Error('plugin_entry_conflict')
+              void profile
+              return { patch: plan.patch, rollback: { spec: rollback.spec, digest: rollback.digest } }
+            },
             bundledPlugin: (name: string, version: string) => {
               const entry = bundledCatalog.get(name, version)
               return entry && { entryIds: entry.entryIds, dependency: bundledDependencySpec(entry.sha256) }
@@ -644,7 +710,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
               context.guard(); context.signal.throwIfAborted()
               try {
                 const { loaded, overlays } = loadComposition(profileRoot(profileId))
-                expected = pluginBundleEntries(loaded.layers, [...loaded.patches, ...overlays], packageName)
+                expected = pluginBundleEntries(loaded.layers, [...loaded.patches, ...overlays], packageName,
+                  packageName === 'ds-bot' ? new Set(['ui-settings-general']) : undefined)
                 break
               } catch (error) {
                 if (!(error instanceof Error && error.message === 'plugin_bundle_missing') || Date.now() >= deadline) throw error
@@ -661,7 +728,7 @@ async function startWindowsDesktopHostApplicationWithTrust(
       const extensionOperations = extensionExecutor && config.maximumExtensionReceiptBytes !== undefined
         ? new ProfileExtensionOperations(new WindowsExtensionReceipts({
           root: win32.join(config.root, 'control'), userSid, bindings, maximumBytes: config.maximumExtensionReceiptBytes,
-        }), extensionExecutor, clock) : undefined
+        }), extensionExecutor, clock, diagnostics) : undefined
       const remoteSession = (profileId: string, command: Parameters<typeof executeRemoteSessionCommand>[0]['command'], signal: AbortSignal) =>
         executeRemoteSessionCommand({ authority: commandAuthority, workers, profileId, command, signal })
       const authority = new HostControlAuthority({
@@ -678,6 +745,10 @@ async function startWindowsDesktopHostApplicationWithTrust(
         host,
         taskCoordinationEnvironments,
         taskCoordinationReceiver: profileId => workers.taskCoordinationReceiver(profileId),
+        // The shared HostControlAuthority owns the profile.private_twin frame and capability
+        // advertisement; Windows only has to supply the receiver, exactly like the Unix startup.
+        ...(config.enablePrivateTwin === true
+          ? { privateTwinWorkerReceiver: workers.privateTwinWorkerReceiver.bind(workers) } : {}),
         ...(runtimeEntryOrigins ? { runtimeEntryOrigins, runtimeEntryKeyrings: operationOriginKeyrings ?? [],
           runtimeEntryReceiver: (profileId: string) => workers.taskCoordinationReceiver(profileId),
           runtimeEntryProfileRoot: (profileId: string) => {
@@ -772,8 +843,8 @@ async function startWindowsDesktopHostApplicationWithTrust(
           kinds: plugin ? ['plugin', 'mcp'] as const : ['mcp'] as const,
           ...(plugin ? { pluginRemove: true, pluginUpdate: true, pluginToggle: true } : {}),
           mcpRemove: true, mcpUpdate: true,
-          inventory: (profileId: string, kind: HostExtensionKind, signal?: AbortSignal) =>
-            extensionExecutor.inventory(profileId, kind, signal),
+          inventory: (profileId: string, kind: HostExtensionKind, signal?: AbortSignal, versions?: boolean) =>
+            extensionExecutor.inventory(profileId, kind, signal, versions),
         } } : {}),
         profilePersistenceGeneration: () => 1,
         now: () => clock.now(),
@@ -785,7 +856,10 @@ async function startWindowsDesktopHostApplicationWithTrust(
       return state.authority.openSession(ownerId, signal)
     },
     quiesceOwnedResources: async () => {
-      try { await state?.extensionOperations?.dispose() } finally { await workers.disposeAll() }
+      // A completed connection is not the end of the Host process: the transport injects this
+      // extension surface once, so disposing it here would reject every later install, update or
+      // toggle with `unavailable` while inventory kept working (REQ-20261212-0007).
+      try { await state?.extensionOperations?.quiesce() } finally { await workers.disposeAll() }
       await memoryDatabases?.close()
     },
   }, { loadCancellation, loadCurrentUserSid, loadRegistrationFileBindings })

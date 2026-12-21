@@ -3,7 +3,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { FiberState, symbols, type Context } from '@deepseek-ai/cordis'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -201,8 +201,8 @@ export class DesktopRuntimeEntryHost {
       || this.providers.sessions.get(agent.id) !== agent.session) return false
     try {
       artifacts(this.configuration)
-      const selected = this.providers.tools.inspectExecutor(agent)
-      if (!(selected instanceof NativeToolExecutor) || Object.getPrototypeOf(selected) !== NativeToolExecutor.prototype) return false
+      const selected = this.providers.tools.inspectRegistry(agent)
+      if (!(selected instanceof NativeToolRegistry) || Object.getPrototypeOf(selected) !== NativeToolRegistry.prototype) return false
       const previous = this.selected.get(agent)
       if (previous && previous !== selected) this.generation++
       this.selected.set(agent, selected)

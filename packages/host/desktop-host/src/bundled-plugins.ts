@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 /** Embedding-owned plugin archives the Host may install without network access. */
 export interface BundledPlugin {
@@ -107,6 +107,31 @@ export class BundledPluginCatalog {
   /** @param name Declared package name. @param spec Manifest dependency source. @returns Exact catalog archive identity, or undefined. */
   getForDependency(name: string, spec: unknown): BundledPlugin | undefined {
     return this.plugins.find(plugin => plugin.name === name && spec === bundledDependencySpec(plugin.sha256))
+  }
+
+  /** Locate an explicit legacy ds-bot dependency in this Slark embedding's shipped catalogs.
+   * @param dependency Profile manifest dependency.
+   * @param webRoot Authorized Profile web root for resolving the dependency.
+   * @returns The current catalog identity and bytes rehashed from the shipped source, if recognized.
+   */
+  legacyBotArchive(dependency: string, webRoot: string): { plugin: BundledPlugin; bytes: Buffer } | undefined {
+    if (!dependency.startsWith('file:') || dependency.includes('\0')) return
+    const path = resolve(webRoot, dependency.slice(5))
+    const plugin = this.plugins.find(row => row.name === 'ds-bot' && row.file === basename(path))
+    if (!plugin) return
+    let adjacentCatalog: BundledPluginCatalog | undefined
+    if (path !== join(this.root, plugin.file)) {
+      const runtime = dirname(this.root)
+      const resources = dirname(runtime)
+      const defaults = join(resources, 'dsh-default-plugins')
+      if (basename(this.root) !== 'private-twin-plugins' || basename(runtime) !== 'dsh-runtime'
+        || basename(resources) !== 'Resources' || basename(dirname(resources)) !== 'Contents'
+        || path !== join(defaults, plugin.file) || realpathSync(defaults) !== defaults) return
+      adjacentCatalog = BundledPluginCatalog.load(defaults, this.uid)
+    }
+    const prior = (adjacentCatalog ?? this).get(plugin.name, plugin.version)
+    if (!prior || prior.file !== plugin.file || prior.sha256 !== plugin.sha256 || realpathSync(path) !== path) return
+    return { plugin, bytes: (adjacentCatalog ?? this).readArchive(prior) }
   }
 
   /** @param plugin Catalog-owned row. @returns Re-hashed embedding archive bytes without writing Profile files. */

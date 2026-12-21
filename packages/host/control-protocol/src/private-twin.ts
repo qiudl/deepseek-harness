@@ -20,7 +20,7 @@ interface PrivateTwinTransfer {
 
 /** Main requests one claim, ticket check, request chunk, or result upload. */
 export type HostPrivateTwinCommand =
-  | { readonly operation: 'claim'; readonly slarkRead?: true }
+  | { readonly operation: 'claim'; readonly slarkRead?: true; readonly receiptRecovery?: true }
   | { readonly operation: 'execution-bind'; readonly receipt: string; readonly presetId: string; readonly allowFile: boolean }
   | { readonly operation: 'execution-claim'; readonly receipt: string }
   | { readonly operation: 'execution-release'; readonly receipt: string }
@@ -33,6 +33,7 @@ export type HostPrivateTwinCommand =
   | { readonly operation: 'main-bot' }
   | { readonly operation: 'project-role'; readonly botId: string }
   | { readonly operation: 'check'; readonly ticket: string }
+  | { readonly operation: 'reserve'; readonly ticket: string; readonly receipt: string }
   | { readonly operation: 'read'; readonly ticket: string; readonly offset: number }
   | ({ readonly operation: 'finish'; readonly offset: number; readonly bytes: string } & PrivateTwinTransfer)
 
@@ -62,9 +63,11 @@ export type HostPrivateTwinResult =
   }
   | ({ readonly state: 'execution-session-snapshot'; readonly profile_id: string; readonly receipt: string } & PrivateTwinTransfer)
   | { readonly state: 'main-bot'; readonly profile_id: string; readonly bot: HostPrivateTwinMainBot }
+  | { readonly state: 'main-bot-unavailable'; readonly profile_id: string }
   | { readonly state: 'project-role'; readonly profile_id: string; readonly role: HostPrivateTwinProjectRole }
   | ({ readonly state: 'claimed'; readonly profile_id: string } & PrivateTwinTransfer)
   | { readonly state: 'current'; readonly ticket: string }
+  | { readonly state: 'reserved'; readonly ticket: string }
   | { readonly state: 'chunk'; readonly ticket: string; readonly offset: number; readonly bytes: string }
   | { readonly state: 'staged'; readonly ticket: string; readonly next_offset: number }
   | { readonly state: 'completed'; readonly ticket: string }
@@ -132,14 +135,13 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
   const row = record(value)
   const { operation } = row
   switch (operation) {
-    case 'claim':
-      if (Object.hasOwn(row, 'slarkRead')) {
-        record(row, ['operation', 'slarkRead'])
-        if (row.slarkRead !== true) return invalid()
-        return { operation, slarkRead: true }
-      }
-      record(row, ['operation'])
-      return { operation }
+    case 'claim': {
+      const flags = ['slarkRead', 'receiptRecovery'].filter(key => Object.hasOwn(row, key))
+      record(row, ['operation', ...flags])
+      if (flags.some(key => row[key] !== true)) return invalid()
+      return { operation, ...(row.slarkRead === true ? { slarkRead: true } : {}),
+        ...(row.receiptRecovery === true ? { receiptRecovery: true } : {}) }
+    }
     case 'main-bot':
       record(row, ['operation'])
       return { operation }
@@ -167,6 +169,9 @@ export function parseHostPrivateTwinCommand(value: unknown): HostPrivateTwinComm
     case 'check':
       record(row, ['operation', 'ticket'])
       return { operation, ticket: ticket(row.ticket) }
+    case 'reserve':
+      record(row, ['operation', 'ticket', 'receipt'])
+      return { operation, ticket: ticket(row.ticket), receipt: ticket(row.receipt) }
     case 'read': case 'execution-read':
       record(row, ['operation', 'ticket', 'offset'])
       return { operation, ticket: ticket(row.ticket), offset: bounded(row.offset, 0, PRIVATE_TWIN_CONTROL_REQUEST_BYTES - 1) }
@@ -242,6 +247,9 @@ export function parseHostPrivateTwinResult(value: unknown): HostPrivateTwinResul
         return invalid()
       return { state, profile_id, bot: parseHostPrivateTwinMainBot(row.bot) }
     }
+    case 'main-bot-unavailable':
+      record(row, ['state', 'profile_id'])
+      return { state, profile_id: profileId(row.profile_id) }
     case 'project-role': {
       record(row, ['state', 'profile_id', 'role'])
       const { profile_id } = row
@@ -263,7 +271,7 @@ export function parseHostPrivateTwinResult(value: unknown): HostPrivateTwinResul
     case 'staged':
       record(row, ['state', 'ticket', 'next_offset'])
       return { state, ticket: ticket(row.ticket), next_offset: bounded(row.next_offset, 1, PRIVATE_TWIN_CONTROL_RESULT_BYTES - 1) }
-    case 'current': case 'completed':
+    case 'current': case 'completed': case 'reserved':
       record(row, ['state', 'ticket'])
       return { state, ticket: ticket(row.ticket) }
     default: return invalid()

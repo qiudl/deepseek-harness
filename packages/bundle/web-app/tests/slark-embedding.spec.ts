@@ -8,7 +8,7 @@ it('disables upstream account only in a Slark Profile worker', () => {
     ...loadOverlayPatches('slark-embedding', fileURLToPath(new URL('../../base/cordis.patch.yml', import.meta.url))),
     ...loadOverlayPatches('slark-embedding', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))),
   ].flatMap(patch => patch.insert ?? [])
-  for (const id of ['deepseek-account', 'llm-deepseek-account', 'ui-settings-account', 'account-controller']) {
+  for (const id of ['deepseek-account', 'llm-deepseek-account', 'ui-settings-account', 'ui-account-notifications']) {
     const row = rows.find(candidate => candidate.id === id)
     expect(row, id).toBeDefined()
     const expression = (row?.disabled as { __jsExpr?: string } | undefined)?.__jsExpr

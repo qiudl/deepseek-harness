@@ -3,9 +3,12 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as Persistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -53,13 +56,14 @@ class OneNativeCall extends LlmAdapter {
 }
 
 it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'composition_unsupported',
-  'composition_native', 'executor_replaced', 'executor_disposed', 'executor_frozen', 'executor_accessor', 'executor_nonconfigurable', 'executor_custom',
-  'executor_owned', 'executor_changed_prestart', 'provider_removed_prestart', 'executor_overwritten', 'executor_removed', 'binding_conflict', 'early_finish', 'flush_denied', 'tampered_call_id', 'unknown_tool', 'parallel', 'allowed'] as const)('closes an already-prepared call at %s before its body despite an awaited wrapper replacing its signal', async (mode) => {
+  'composition_native', 'executor_replaced', 'executor_disposed', 'executor_changed_prestart',
+  'provider_removed_prestart', 'executor_removed', 'binding_conflict', 'early_finish', 'flush_denied', 'tampered_call_id', 'unknown_tool', 'parallel', 'allowed'] as const)('closes an already-prepared call at %s before its body despite an awaited wrapper replacing its signal', async (mode) => {
   const root = await mkdtemp(join(tmpdir(), 'req0006-task-drain-loader-')), cwd = await realpath(root)
   const ctx = new Context(), entered = barrier(), release = barrier(), dispatched = barrier()
   const bodies = new Map<string, number>(), prepared = new Set<string>()
   let nativeSignal: AbortSignal | undefined
   // Controlled associations exercise restriction metadata, not Cloud authorization grants.
+  provideWorkingDirectoryFixture(ctx)
   await ctx.plugin(Storage)
   const backend = new JsonStorageBackend(join(root, 'coordination'))
   ctx.storage.backend.register('json', backend)
@@ -76,9 +80,9 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     await ctx.fiber.dispose()
     await rm(root, { recursive: true, force: true })
   })
-  const plugins = { sessions: SessionStore, projections: SessionProjectionRegistry, persistence: Persistence, agents: AgentRegistry,
+  const plugins = { sessions: SessionStore, sessionData: PersistedSessionDataService, projections: SessionProjectionRegistry, persistence: Persistence, agents: AgentRegistry,
     llm: LlmRuntime,
-    prompt: SystemPrompt, tools: Tools, executor: { apply: (mount: Context) => { mount.tools.setExecutor(new NativeToolExecutor(mount)) },
+    prompt: SystemPrompt, tools: Tools, executor: { apply: (mount: Context) => { mount.tools.setRoot(new NativeToolRegistry()) },
       inject: ['tools'] }, loop: AgentLoop }
   await writeFile(join(root, 'cordis.yml'), JSON.stringify(Object.keys(plugins).map(id => ({ id, name: `task-drain:${id}`,
     config: id === 'persistence' ? { root: join(root, 'sessions'), compression: 'none' } : {} }))))
@@ -121,16 +125,12 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     }
     async execute(_args: unknown, exec: ToolRunContext): Promise<string> {
       if (!exec.agent) throw Error('actual Agent required')
-      exec.toolSet?.dispose()
       const id = exec.agent.id
       bodies.set(id, (bodies.get(id) ?? 0) + 1)
       return 'recorded isolated effect'
     }
   }
   ctx.effect(() => ctx.tools.register(new InheritedTool()))
-  ctx.tools.register({ name: 'conditional_step', description: 'Not admitted outside a step', parameters: {},
-    output: { schema: { type: 'string' }, render: () => [] },
-    execute: () => { throw Error('conditional registration must stay unavailable') } }, { when: () => false })
   if (mode === 'unknown_tool') model.toolName = 'unoffered_tool'
   await journal.associate({ floorDigest: 'a'.repeat(64), scopeDigest: 'b'.repeat(64), commandId: 'original-command',
     invocationId: 'original-invocation', sessionId: 'root-a', commandDigest: 'c'.repeat(64), coordinationEpoch: '1' },
@@ -167,25 +167,9 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     await ctx.tools.execute({ agent: a, log: { turn: 1, step: 0 }, calls: [], signal: currentSignal })
     expect(bodies.size).toBe(0)
   }
-  const configurationReads = { count: 0 }
-  const special = new NativeToolExecutor(a.ctx, () => { configurationReads.count++; return 1 })
-  let removeSelected: (() => void) | undefined
-  if (['executor_frozen', 'executor_accessor', 'executor_nonconfigurable', 'executor_custom', 'executor_owned', 'executor_removed'].includes(mode)) {
-    if (mode === 'executor_frozen') Object.preventExtensions(special)
-    if (mode === 'executor_accessor') Object.defineProperty(special, 'execute', { configurable: true,
-      get: () => { throw Error('accessor must not be invoked') } })
-    if (mode === 'executor_nonconfigurable' || mode === 'executor_owned') Object.defineProperty(special, 'execute', {
-      value: Object.getOwnPropertyDescriptor(NativeToolExecutor.prototype, 'execute')?.value,
-      configurable: mode === 'executor_owned', writable: true })
-    if (mode === 'executor_custom') special.execute = async () => { throw Error('custom implementation must not run') }
-    removeSelected = a.ctx.tools.setExecutor(special)
-  }
+  const removeSelected = mode === 'executor_removed' ? a.ctx.tools.setRoot(new NativeToolRegistry()) : undefined
   const startIdentity = { commandId: view.commandId, agent: a, signal: currentSignal }
   await ctx.serial('task-coordination/consumer-settling', startIdentity)
-  if (['executor_frozen', 'executor_accessor', 'executor_nonconfigurable', 'executor_custom'].includes(mode)) {
-    await expect(ctx.serial('task-coordination/consumer-prepare', startIdentity)).rejects.toThrow('executor_unsupported')
-    return
-  }
   if (mode === 'provider_absent') {
     removeReader()
     await expect(ctx.serial('task-coordination/consumer-prepare', startIdentity)).rejects.toThrow('consumer_unavailable')
@@ -193,9 +177,10 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     return
   }
   if (mode === 'composition_unsupported' || mode === 'composition_native') {
-    a.ctx.tools.setExecutor(mode === 'composition_native' ? new NativeToolExecutor(a.ctx) : {
-      describe: () => ({ schemas: [] }), execute: async () => { throw Error('unsupported executor invoked') },
-    })
+    const registry = mode === 'composition_native'
+      ? new NativeToolRegistry()
+      : new class extends NativeToolRegistry {}()
+    a.ctx.tools.setRoot(registry)
     if (mode === 'composition_unsupported') {
       await expect(ctx.serial('task-coordination/consumer-prepare', startIdentity)).rejects.toThrow('executor_unsupported')
       expect(bodies.size).toBe(0)
@@ -204,10 +189,9 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
   }
   await ctx.serial('task-coordination/consumer-prepare', startIdentity)
   await ctx.serial('task-coordination/consumer-prepare', startIdentity)
-  const selected = ctx.tools.inspectExecutor(a)
-  const retainedExecute = selected.execute.bind(selected)
+  const selected = ctx.tools.inspectRegistry(a)
   if (mode === 'executor_changed_prestart') {
-    a.ctx.tools.setExecutor(new NativeToolExecutor(a.ctx))
+    a.ctx.tools.setRoot(new NativeToolRegistry())
     await expect(ctx.serial('task-coordination/consumer-start', startIdentity)).rejects.toThrow('executor_changed')
     return
   }
@@ -216,19 +200,11 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     await expect(ctx.serial('task-coordination/consumer-start', startIdentity)).rejects.toThrow('consumer_unavailable')
     return
   }
-  if (mode === 'executor_overwritten') {
-    const replacement = new NativeToolExecutor(a.ctx), execute = replacement.execute.bind(replacement)
-    Object.defineProperty(selected, 'execute', { value: execute, configurable: true })
-    await expect(ctx.serial('task-coordination/consumer-prepare', startIdentity)).rejects.toThrow('executor_changed')
-    await coordinationOwner.dispose()
-    expect(Object.getOwnPropertyDescriptor(selected, 'execute')?.value).toBe(execute)
-    return
-  }
   if (mode === 'allowed') {
     const other = brandString<CollaborationExecutionCommandId>('second-original-command')
     await journal.associate({ ...journal.association(view.commandId)!, commandId: other, sessionId: b.id,
       floorDigest: 'd'.repeat(64) }, new AbortController().signal)
-    b.ctx.tools.setExecutor(new NativeToolExecutor(b.ctx))
+    b.ctx.tools.setRoot(new NativeToolRegistry())
     await ctx.serial('task-coordination/consumer-prepare', { commandId: other, agent: b, signal: currentSignal })
   }
   if (mode === 'binding_conflict') {
@@ -242,17 +218,12 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     // An unrelated old completion cannot discard the original request's retained restriction.
     await ctx.serial('task-coordination/consumer-finished', { ...startIdentity, signal: new AbortController().signal })
   }
-  const allowed = mode === 'flush_denied' || mode === 'allowed' || mode === 'composition_native' || mode === 'binding_conflict' || mode === 'parallel' || mode === 'executor_owned'
+  const allowed = mode === 'flush_denied' || mode === 'allowed' || mode === 'composition_native' || mode === 'binding_conflict' || mode === 'parallel'
   const start = async () => {
     await ctx.serial('task-coordination/consumer-start', { commandId: view.commandId, agent: a, signal: currentSignal })
     a.followup(createUserMessage({ content: [{ type: 'text', text: 'start original root A' }], source: { kind: 'user' } }))
     dispatched.release()
     await a.whenIdle()
-    if (mode === 'binding_conflict' || mode === 'executor_owned') {
-      const outsideAdmission = await ctx.tools.execute({ agent: a, log: { turn: 1, step: 0 }, signal: currentSignal,
-        calls: [{ type: 'tool-call', id: ToolCallId('conditional-outside-admission'), name: 'conditional_step', arguments: '{}' }] })
-      expect(outsideAdmission.results[0]?.result.isError).toBe(true)
-    }
     await ctx.serial('task-coordination/consumer-finished', { commandId: view.commandId, agent: a, signal: currentSignal })
   }
   if (mode === 'unknown_tool') release.release()
@@ -279,16 +250,14 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     await expect(ctx.tools.execute({ agent: a, log: { turn: 1, step: 0 }, calls: [call, call], signal: currentSignal }))
       .rejects.toThrow('call_conflict')
   }
-  if (mode === 'executor_replaced') a.ctx.tools.setExecutor(new NativeToolExecutor(a.ctx))
+  if (mode === 'executor_replaced') a.ctx.tools.setRoot(new NativeToolRegistry())
   const ownerDisposal = mode === 'executor_disposed' ? coordinationOwner.dispose() : undefined
-  if (mode === 'executor_disposed') await expect(retainedExecute({ agent: a, log: { turn: 1, step: 0 },
-    calls: [], signal: currentSignal })).rejects.toThrow('executor_disposed')
   if (mode === 'executor_removed') {
     removeSelected?.()
     expect(native.observes(view.commandId)).toBe(false)
-    const result = await NativeToolExecutor.prototype.execute.call(special, { agent: a, log: { turn: 1, step: 0 },
-      calls: [{ type: 'tool-call', id: ToolCallId('unloaded-check'), name: 'perform_step', arguments: '{}' }], signal: currentSignal })
-    expect(result.results[0]?.result.isError).toBe(true)
+    await expect(ctx.tools.execute({ agent: a, log: { turn: 1, step: 0 },
+      calls: [{ type: 'tool-call', id: ToolCallId('unloaded-check'), name: 'perform_step', arguments: '{}' }],
+      signal: currentSignal })).rejects.toThrow(/coordination|registry/i)
   }
   if (mode === 'flush_denied') vi.spyOn(ctx.sessions, 'flush').mockResolvedValue(false)
   if (mode === 'early_finish') await ctx.serial('task-coordination/consumer-finished', startIdentity)
@@ -333,18 +302,11 @@ it.each(['floor', 'account', 'provider_replaced', 'provider_absent', 'compositio
     expect(Boolean(result.data.message.isError)).toBe(false)
     expect(result.data.message.content).toEqual([{ type: 'text', text: 'recorded isolated effect' }])
   }
-  if (mode === 'allowed' || mode === 'executor_owned') {
+  if (mode === 'allowed') {
     await coordinationOwner.dispose()
-    expect(ctx.tools.inspectExecutor(a)).toBe(selected)
-    if (mode === 'executor_owned') {
-      expect(configurationReads.count).toBeGreaterThan(0)
-      expect(Object.getOwnPropertyDescriptor(selected, 'execute')).toEqual(
-        Object.getOwnPropertyDescriptor(NativeToolExecutor.prototype, 'execute'))
-    }
-    else expect(Object.getOwnPropertyDescriptor(selected, 'execute')).toBeUndefined()
-    const replacement = new NativeToolExecutor(ctx)
-    removeSelected?.()
-    a.ctx.tools.setExecutor(replacement)
-    expect(a.ctx.tools.inspectExecutor(a)).toBe(replacement)
+    expect(ctx.tools.inspectRegistry(a)).toBe(selected)
+    const replacement = new NativeToolRegistry()
+    a.ctx.tools.setRoot(replacement)
+    expect(ctx.tools.inspectRegistry(a)).toBe(replacement)
   }
 })

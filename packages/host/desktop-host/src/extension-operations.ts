@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { validPluginPackageRecovery, type PluginPackageRecovery } from './plugin-package-recovery.ts'
 import { readOwnerPrivateFile } from './private-file-io.ts'
+import type { HostDiagnostics } from './host-diagnostics.ts'
+import { HostAuthorityError } from './types.ts'
 
 export type ExtensionKind = 'plugin' | 'mcp' | 'skill'
 /** Bounded source of the default-preset winner after removing a local Skill. */
@@ -100,6 +103,32 @@ const kinds = ['plugin', 'mcp', 'skill']
 function uuid(value: unknown): string {
   if (typeof value !== 'string' || !UUID.test(value)) throw new Error('invalid_input')
   return value
+}
+const EXTENSION_FAILURE_REASONS = new Set([
+  'invalid_checkpoint', 'invalid_recovery', 'invalid_package_intent', 'invalid_input', 'unauthorized', 'stale', 'busy',
+  'upgrade_required', 'expired', 'missing_receipt', 'revision_conflict', 'plugin_scope_changed', 'plugin_target_changed',
+  'plugin_bundle_missing', 'plugin_version_mismatch', 'plugin_state_changed', 'plugin_update_requires_enabled',
+  'plugin_not_managed_dependency', 'plugin_entry_conflict', 'plugin_already_installed', 'plugin_removal_unconfirmed',
+  'plugin_toggle_unsupported', 'unsafe_plugin_state', 'unsafe_profile', 'invalid_profile_manifest', 'invalid_plugin_policy',
+  'bundled_plugin_unavailable', 'profile_upgrade_policy_unavailable', 'profile_upgrade_source_unsupported',
+  'profile_upgrade_recovery_required', 'invalid_runtime_response', 'runtime_response_too_large',
+  'plugin_install_failed', 'plugin_install_timeout', 'plugin_launch_failed', 'plugin_termination_failed',
+  'plugin_authority_revoked', 'invalid_plugin_command', 'invalid_build_approval', 'unsafe_plugin_policy',
+  'build_policy_conflict', 'invalid_plugin_binary', 'unsafe_plugin_directory',
+])
+const NODE_FAILURE_CODES = new Set(['ENOENT', 'EBUSY', 'EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY', 'EMFILE', 'ENOSPC'])
+function extensionFailureReason(error: unknown): string {
+  const stage = error instanceof Error ? (error as Error & { extensionStage?: string }).extensionStage : undefined
+  if (typeof stage === 'string') return `stage_${stage}`
+  if (error instanceof HostAuthorityError) return error.diagnosticReason ?? error.code
+  if (error instanceof Error && EXTENSION_FAILURE_REASONS.has(error.message)) return error.message
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string' && NODE_FAILURE_CODES.has(error.code)) {
+    return `node_${error.code.toLowerCase()}`
+  }
+  if (error instanceof Error && error.name === 'AbortError') return 'aborted'
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return message ? `error_${createHash('sha256').update(message).digest('hex').slice(0, 16)}` : 'executor_failed'
 }
 /** @param input Durable metadata decoded from private storage. @returns Nothing; rejects invalid receipt fields. */
 export function validateExtensionReceipt(input: unknown): asserts input is ExtensionReceipt {
@@ -222,7 +251,10 @@ export class FileExtensionReceipts implements ExtensionReceiptStore {
   }
 }
 
-/** Target-bound operation owner. Call dispose and await it before releasing the Host process lock. */
+/**
+ * Target-bound operation owner. Call dispose and await it before releasing the Host process lock;
+ * a transport whose connection ends while the Host keeps serving must call quiesce instead.
+ */
 export class ProfileExtensionOperations {
   private readonly plans = new Map<string, Plan>()
   private readonly jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
@@ -233,6 +265,7 @@ export class ProfileExtensionOperations {
     private readonly store: ExtensionReceiptStore,
     private readonly executor: ExtensionExecutor,
     private readonly clock: { now(): number },
+    private readonly diagnostics?: HostDiagnostics,
   ) {}
 
   /**
@@ -242,9 +275,50 @@ export class ProfileExtensionOperations {
    * @returns A short-lived plan without payload secrets.
    */
   async prepare(authority: () => string, kind: ExtensionKind, payload: string): Promise<Omit<Plan, 'payload'>> {
+    // The diagnostic writer keeps only the reason string, so every refusal names its phase there.
+    const named = (error: unknown, name: string): unknown => {
+      if (!(error instanceof Error)) return error
+      const tagged = error as Error & { extensionStage?: string }
+      if (tagged.extensionStage !== undefined) return error
+      tagged.extensionStage = name
+      // REQ-20261214-0016: 不得把 HostAuthorityError 降级成普通 Error —— 那样
+      // transport 的 instanceof 分支失效，真实 code 被归成 invalid_input/unavailable。
+      if (error instanceof HostAuthorityError) {
+        return error.diagnosticReason === undefined
+          ? new HostAuthorityError(error.code, `${name}_${error.code}`)
+          : error
+      }
+      if (!error.message.includes('@')) return Object.assign(new Error(`${error.message}@${name}`), { extensionStage: name })
+      return error
+    }
+    const stage = <T>(name: string, run: () => T): T => {
+      try {
+        return run()
+      } catch (error) { throw named(error, name) }
+    }
+    const stageAsync = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run()
+      } catch (error) { throw named(error, name) }
+    }
     this.assertOpen()
-    const profileId = uuid(authority())
-    if (!kinds.includes(kind) || typeof payload !== 'string' || !payload || Buffer.byteLength(payload) > 32_768) throw new Error('invalid_input')
+    const profileId = stage('prepare_profile', () => uuid(authority()))
+    if (!kinds.includes(kind) || typeof payload !== 'string' || !payload || Buffer.byteLength(payload) > 32_768) {
+      // Name what the Host actually received: the diagnostic writer only keeps the reason string,
+      // so the shape has to travel inside it (REQ-20261213-0005).
+      let action = 'unparsed'
+      let keys = -1
+      try {
+        const parsed: unknown = JSON.parse(String(payload))
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const row = parsed as Record<string, unknown>
+          action = typeof row.action === 'string' && /^[a-z][a-z-]{0,24}$/u.test(row.action) ? row.action : 'none'
+          keys = Object.keys(row).length
+        }
+      } catch { /* Malformed payloads keep the placeholder values. */ }
+      throw Object.assign(new Error(`invalid_input:${String(kind).slice(0, 8)}:${action}:${keys}`),
+        { extensionStage: 'prepare_shape' })
+    }
     for (const [id, plan] of this.plans) if (plan.expiresAt <= this.clock.now()) this.plans.delete(id)
     if (this.plans.size >= 128) throw new Error('busy')
     let restores: string | undefined
@@ -256,12 +330,12 @@ export class ProfileExtensionOperations {
       catch { /* Ordinary executor payloads remain executor-owned. */ }
       const completing = kind === 'plugin' && input?.action === 'complete-package'
       if (input && (completing || input.action === (kind === 'skill' ? 'restore-removal' : kind === 'mcp' ? 'restore-config' : 'restore-toggle'))) {
-        if (Object.keys(input).length !== 2) throw Error('invalid_input')
+        if (Object.keys(input).length !== 2) throw Object.assign(Error('invalid_input'), { extensionStage: 'prepare_restore' })
         restores = uuid(input.operationId)
         const original = this.status(authority, restores)
         if (completing) recoveryMode = 'complete'
         const evidence = completing ? original.pluginPackage : kind === 'skill' ? original.skillRemoval : kind === 'mcp' ? original.mcpRecovery : original.pluginToggleRecovery
-        if (original.kind !== kind || original.state !== 'unknown' || !evidence || original.restoredBy || original.completedBy || original.restores || this.jobs.has(restores)) throw Error('invalid_input')
+        if (original.kind !== kind || original.state !== 'unknown' || !evidence || original.restoredBy || original.completedBy || original.restores || this.jobs.has(restores)) throw Object.assign(Error('invalid_input'), { extensionStage: 'prepare_restore' })
         const validateRestore = completing ? this.executor.validatePluginCompletion?.bind(this.executor) : kind === 'skill' ? this.executor.validateSkillRestore?.bind(this.executor) : kind === 'mcp' ? this.executor.validateMcpRestore?.bind(this.executor) : this.executor.validatePluginRestore?.bind(this.executor)
         const restore = completing ? !!this.executor.completePluginPackage : kind === 'skill' ? !!this.executor.restoreSkillRemoval
           : kind === 'mcp' ? !!this.executor.restoreMcpConfig : !!this.executor.restorePluginToggle
@@ -271,11 +345,13 @@ export class ProfileExtensionOperations {
         recoveryDigest = createHash('sha256').update(JSON.stringify(evidence)).digest('hex')
       }
     }
-    if (!restores) this.executor.validate?.(profileId, kind, payload)
-    const scriptApproval = !restores ? await this.executor.preflight?.(profileId, kind, payload) : undefined
-    const revision = await this.executor.revision(profileId)
+    if (!restores) await stageAsync('prepare_validate', async () => this.executor.validate?.(profileId, kind, payload))
+    const scriptApproval = !restores ? await stageAsync('prepare_preflight', async () => this.executor.preflight?.(profileId, kind, payload)) : undefined
+    const revision = await stageAsync('prepare_revision', async () => this.executor.revision(profileId))
     this.assertOpen()
-    if (authority() !== profileId) throw new Error('unauthorized')
+    let recheck: string
+    try { recheck = authority() } catch (error) { throw named(error, 'prepare_authority') }
+    if (recheck !== profileId) throw new Error('unauthorized')
     if (this.plans.size >= 128) throw new Error('busy')
     const plan: Plan = { planId: randomUUID(), profileId, kind, payload, revision,
       ...(restores && recoveryDigest ? { restores, recoveryDigest } : {}),
@@ -297,7 +373,11 @@ export class ProfileExtensionOperations {
    * @returns Durably queued or existing receipt.
    */
   commit(authority: () => string, planId: string, operationId: string, signal?: AbortSignal, scriptDigest?: string): ExtensionReceipt {
-    this.assertOpen(); uuid(planId); uuid(operationId)
+    this.assertOpen()
+    try { uuid(planId); uuid(operationId) } catch (error) {
+      if (error instanceof Error) Object.assign(error, { extensionStage: 'commit_ids' })
+      throw error
+    }
     const profileId = uuid(authority())
     const existing = this.store.read(operationId)
     if (existing) {
@@ -450,17 +530,37 @@ export class ProfileExtensionOperations {
         : await this.executor.execute(plan.profileId, plan.payload, context)
       state = result.state; skillSource = result.skillSource
       if (!['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)) state = 'unknown'
-    } catch { state = 'unknown' }
+    } catch (error) {
+      this.diagnostics?.record({ event: 'control-session', method: 'profile.extensions', reason: extensionFailureReason(error) })
+      // REQ-20261214-0016: 把原始 executor 错误和构造栈落盘，避免只剩哈希摘要无法定位。
+      try {
+        const frames = error instanceof Error && error.stack
+          ? error.stack.split('\n').slice(0, 6).map(line => line.trim()).join(' | ')
+          : ''
+        appendFileSync(join(tmpdir(), 'dsh-runtime-incompatible.log'),
+          `${new Date().toISOString()} pid=${process.pid} executor_error=${error instanceof Error ? error.message : String(error)} ${frames}\n`)
+      } catch { /* diagnostics never replace the failure */ }
+      state = 'unknown'
+    }
     finish(state, state === 'unknown' ? 'executor_failed' : undefined)
   }
   private restoredBy(receipt: ExtensionReceipt): string | undefined {
     const target = receipt.restores ?? receipt.operationId
     return this.store.list(receipt.profileId).find(item => item.restores === target && item.state === 'succeeded')?.operationId
   }
+  private earlierDuplicatePackageInstall(item: ExtensionReceipt, target: ExtensionReceipt): boolean {
+    const left = item.pluginPackage, right = target.pluginPackage
+    if (!left || !right) return false
+    return item.createdAt < target.createdAt && left.action === 'install' && right.action === 'install'
+      && left.upgrade === undefined && right.upgrade === undefined && left.stage === 'command_completed'
+      && right.stage === 'command_completed' && JSON.stringify(left) === JSON.stringify(right)
+  }
   private blocked(profileId: string, restores?: string, excluding?: string): boolean {
+    const recoveryTarget = restores ? this.store.read(restores) : undefined
     return this.store.list(profileId).some((item) => {
       if (item.operationId === excluding || this.recover(item).state !== 'unknown' || this.restoredBy(item)) return false
       if (restores && (item.operationId === restores || item.restores === restores) && !this.jobs.has(item.operationId)) return false
+      if (recoveryTarget && this.earlierDuplicatePackageInstall(item, recoveryTarget)) return false
       return true
     })
   }
@@ -503,6 +603,18 @@ export class ProfileExtensionOperations {
   }
   /** @returns Completion of all accepted work, including executor quiescence. */
   async settled(): Promise<void> { await Promise.all(this.tails.values()) }
+  /**
+   * Abort owned work and drop unusable plans while the Host keeps serving this Profile, so a later
+   * connection can still prepare operations. Unlike dispose this never makes the owner unusable:
+   * the extension surface is injected into the transport once per Host process, so closing one
+   * connection must not retire it for the rest of the process.
+   * @returns Quiescence of every aborted job.
+   */
+  async quiesce(): Promise<void> {
+    for (const job of this.jobs.values()) job.controller.abort()
+    await Promise.allSettled([...this.jobs.values()].map(job => job.done))
+    this.plans.clear()
+  }
   /** Abort owned work and await all effects before disposal. @returns Quiescence. */
   async dispose(): Promise<void> {
     this.closed = true

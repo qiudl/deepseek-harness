@@ -1,7 +1,7 @@
 /** Workspace collaboration results; plain text replies never submit a new chat turn. */
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useRef } from 'react'
-import type { PropsLocale, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime, SlotInjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { CollaborationResultsModel } from './collaboration-results.ts'
 import type { zh } from './locales.ts'
 import css from './CollaborationResultsDock.module.css'
@@ -42,10 +42,13 @@ export function CollaborationResultsDock({ useSlarkResults, loadSources, loadRep
   const focusDigest = state.focus?.snapshotDigest, focusSequence = state.focus?.sequence
   useEffect(() => {
     if (!focusDigest) return
-    const node = articles.current.get(focusDigest)
-    if (!node) return
-    node.focus({ preventScroll: true })
-    node.scrollIntoView({ block: 'nearest' })
+    const frame = requestAnimationFrame(() => {
+      const node = articles.current.get(focusDigest)
+      if (!node?.isConnected) return
+      node.focus({ preventScroll: true })
+      node.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
   }, [focusDigest, focusSequence])
   if (state.groups.length === 0 && state.phase !== 'error' && state.location?.status !== 'unavailable') return null
   const title = state.workspaceHistory ? 'task.workspaceHistory' : 'task.collaborationHistory'

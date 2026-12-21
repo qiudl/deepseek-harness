@@ -21,14 +21,18 @@ interface PrivateTwinSource {
   readonly sourceMessageId: string
 }
 
+export const privateTwinParentFailureCodes = ['parent_rejected', 'twin_offline', 'request_invalid', 'internal_error'] as const
+type PrivateTwinParentFailureCode = typeof privateTwinParentFailureCodes[number]
+
 export type PrivateTwinWorkerRequest = PrivateTwinSource & (
-  | { readonly operation: 'send'; readonly content: string }
-  | { readonly operation: 'read'; readonly receipt: string }
+  | { readonly operation: 'send'; readonly content: string; readonly receiptRecovery?: true }
+  | { readonly operation: 'read'; readonly receipt: string; readonly receiptRecovery?: true }
   | { readonly operation: 'slark-read'; readonly name: SlarkReadMethod; readonly arguments: Record<string, unknown> }
 )
 
 export type PrivateTwinWorkerResult =
   | { readonly state: 'unavailable' | 'pending' | 'failed' | 'unconfirmed' }
+  | { readonly state: 'unavailable'; readonly code: PrivateTwinParentFailureCode; readonly reason?: 'main_bot_attestation_unavailable' }
   | { readonly state: 'replied'; readonly answer: string | null }
   | { readonly state: 'slark-read-result'; readonly result: Record<string, unknown> }
   | { readonly state: 'accepted'; readonly receipt: string }
@@ -62,10 +66,11 @@ export type PrivateTwinWorkerCommand =
   | { readonly operation: 'execution-session-prompt'; readonly receipt: string; readonly content: string }
   | { readonly operation: 'execution-session-snapshot'; readonly receipt: string }
   | PrivateTwinExecutionFinish
-  | { readonly operation: 'claim'; readonly slarkRead?: true }
+  | { readonly operation: 'claim'; readonly slarkRead?: true; readonly receiptRecovery?: true }
   | { readonly operation: 'main-bot' }
   | { readonly operation: 'project-role'; readonly botId: string }
   | { readonly operation: 'check'; readonly ticket: string }
+  | { readonly operation: 'reserve'; readonly ticket: string; readonly receipt: string }
   | { readonly operation: 'finish'; readonly ticket: string; readonly result: PrivateTwinWorkerResult }
 
 export type PrivateTwinWorkerReply =
@@ -77,8 +82,10 @@ export type PrivateTwinWorkerReply =
   | { readonly released: true }
   | { readonly request: PrivateTwinWorkerRequest | null }
   | HostPrivateTwinMainBot
+  | { readonly unavailable: true }
   | HostPrivateTwinProjectRole
   | { readonly current: true }
+  | { readonly reserved: true }
   | { readonly completed: true }
 
 const invalid = (): never => { throw Error('invalid_private_twin_worker_frame') }
@@ -136,7 +143,18 @@ function text(value: unknown, bytes: number): string {
 export function parsePrivateTwinWorkerResult(value: unknown): PrivateTwinWorkerResult {
   const input = record(value)
   switch (input.state) {
-    case 'unavailable': case 'pending': case 'failed': case 'unconfirmed':
+    case 'unavailable': {
+      if (Object.hasOwn(input, 'code')) {
+        const code = privateTwinParentFailureCodes.find(value => value === input.code)
+        const hasReason = Object.hasOwn(input, 'reason')
+        record(input, hasReason ? ['state', 'code', 'reason'] : ['state', 'code'])
+        if (!code || hasReason && (code !== 'parent_rejected' || input.reason !== 'main_bot_attestation_unavailable')) return invalid()
+        return { state: input.state, code, ...(hasReason ? { reason: 'main_bot_attestation_unavailable' } : {}) }
+      }
+      record(input, ['state'])
+      return { state: input.state }
+    }
+    case 'pending': case 'failed': case 'unconfirmed':
       record(input, ['state'])
       return { state: input.state }
     case 'replied':
@@ -196,6 +214,8 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
     case 'check':
       record(input, ['operation', 'ticket'])
       return { operation: input.operation, ticket: opaque(input.ticket) }
+    case 'reserve':
+      return parseHostPrivateTwinCommand(value) as Extract<PrivateTwinWorkerCommand, { operation: 'reserve' }>
     case 'finish':
       record(input, ['operation', 'ticket', 'result'])
       return { operation: input.operation, ticket: opaque(input.ticket), result: parsePrivateTwinWorkerResult(input.result) }
@@ -208,7 +228,7 @@ export function parsePrivateTwinWorkerCommand(value: unknown): PrivateTwinWorker
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'claim' }>,
   value: unknown): { readonly request: PrivateTwinWorkerRequest | null }
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'main-bot' }>,
-  value: unknown): HostPrivateTwinMainBot
+  value: unknown): HostPrivateTwinMainBot | { readonly unavailable: true }
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'project-role' }>,
   value: unknown): HostPrivateTwinProjectRole
 export function parsePrivateTwinWorkerReply(command: Extract<PrivateTwinWorkerCommand, { operation: 'execution-claim' }>,
@@ -251,7 +271,13 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
     const { request } = record(value, ['request'])
     return { request: request === null ? null : parsePrivateTwinExecutionRequest(request) }
   }
-  if (command.operation === 'main-bot') return parseHostPrivateTwinMainBot(value)
+  if (command.operation === 'main-bot') {
+    if (record(value).unavailable === true) {
+      record(value, ['unavailable'])
+      return { unavailable: true }
+    }
+    return parseHostPrivateTwinMainBot(value)
+  }
   if (command.operation === 'project-role') {
     const role = parseHostPrivateTwinProjectRole(value)
     return role.botId === command.botId ? role : invalid()
@@ -259,6 +285,10 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
   if (command.operation === 'check' || command.operation === 'execution-check') {
     if (record(value, ['current']).current !== true) return invalid()
     return { current: true }
+  }
+  if (command.operation === 'reserve') {
+    if (record(value, ['reserved']).reserved !== true) return invalid()
+    return { reserved: true }
   }
   if (command.operation === 'finish' || command.operation === 'execution-finish') {
     if (record(value, ['completed']).completed !== true) return invalid()
@@ -280,8 +310,10 @@ export function parsePrivateTwinWorkerReply(command: PrivateTwinWorkerCommand, v
     if (!method || Buffer.byteLength(JSON.stringify(args)) > maxSlarkReadArgumentsBytes) return invalid()
     return { request: { ...base, operation: op, name: method, arguments: args } }
   }
-  record(fields, [...sourceFields, op === 'send' ? 'content' : 'receipt'])
+  const receiptRecovery = Object.hasOwn(fields, 'receiptRecovery')
+  if (receiptRecovery && (command.operation !== 'claim' || command.receiptRecovery !== true || fields.receiptRecovery !== true)) return invalid()
+  record(fields, [...sourceFields, op === 'send' ? 'content' : 'receipt', ...(receiptRecovery ? ['receiptRecovery'] : [])])
   return { request: op === 'send'
-    ? { ...base, operation: op, content: text(fields.content, maxQuestionBytes) }
-    : { ...base, operation: op, receipt: opaque(fields.receipt) } }
+    ? { ...base, operation: op, content: text(fields.content, maxQuestionBytes), ...(receiptRecovery ? { receiptRecovery: true } : {}) }
+    : { ...base, operation: op, receipt: opaque(fields.receipt), ...(receiptRecovery ? { receiptRecovery: true } : {}) } }
 }

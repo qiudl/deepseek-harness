@@ -1,7 +1,7 @@
 /** Original Session group ledger beneath the existing chat history and composer. */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { GroupMessageReply } from './collaboration-group-input.ts'
 import type { CollaborationResultGroup, CollaborationResultsModel } from './collaboration-results.ts'
