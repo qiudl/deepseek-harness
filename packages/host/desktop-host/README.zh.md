@@ -55,7 +55,7 @@ Windows Host 启动通过共享的 Host control authority 处理已验证的管�
 <a id="profile-and-execution-authority"></a>
 ## Profile 与执行权威
 
-`profile.workbench_session_source` 使用既有活动 Session 代际复核工作台预览。签名选择器标识的来源 Profile 和经令牌验证的目标账号必须由同一连接持有授权。账号 Profile 必须与目标一致，本机匿名 Profile 可以通过本地授权选为来源。撤权、Profile 替换或请求过期会取消读取。Host 只选择归属当前个人 Bot 或未桥接群的已读取 Session，并在 Host 内部保留其归属坐标供后续对象投影使用。Host 返回用设备密钥计算的指纹，绑定这对授权及所选 Session 的修订。有界读取保持 Profile 文件和 worker 原样。
+`profile.workbench_session_source` 使用既有活动 Session 代际复核工作台预览。签名选择器标识的来源 Profile 和经令牌验证的目标账号必须由同一连接持有授权。账号 Profile 必须与目标一致，本机匿名 Profile 可以通过本地授权选为来源。撤权、Profile 替换或请求过期会取消读取。Host 只选择归属当前个人 Bot 或未桥接群的已读取 Session，并在 Host 内部保留其归属坐标供后续对象投影使用。内部预览统计真人消息和可见的助手正文，并标记媒体或替换过的会话界面，且不返回正文或本机路径。Host 返回用设备密钥计算的指纹，绑定这对授权及所选 Session 的修订。有界读取保持 Profile 文件和 worker 原样。
 
 指纹还覆盖受管 Bot 目录中的归属坐标。Host 索引当前及归档的 Bot 对话、群会话、群成员会话与外部群成员周期，重复归属标记为有歧义。未指定 Session ID 的群以群 ID 对应的 Session 为主会话。修订分量仅包含当前个人 Bot 会话及未桥接的群会话；归档的群成员会话还要求对应 Bot 仍属于此 Profile。桥接、外部、有歧义和无归属的会话不进入该分量。Host 在读取 Session 前后核对 Bot 目录与归属摘要。该摘要只使用归属字段，排除 Bot 设置和群消息正文。
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { inspectBotUpgradeState } from './bot-upgrade-state.ts'
 import { HostAuthorityError } from './types.ts'
 
@@ -55,6 +56,64 @@ export function selectAccountOwnedWorkbenchSessions<T extends { readonly inspect
     if (owner && isAccountOwnedWorkbenchSession(owner, ownership.currentBotIds)) selected.push({ session, owner })
   }
   return selected
+}
+
+/** A text-free, bounded preview of an admitted Session; it never exposes stored prompts or local paths. */
+export type WorkbenchSessionPreview = Readonly<{
+  sourceSessionId: string
+  ownerKind: 'bot' | 'room' | 'room_member'
+  ownerId: string
+  part: number
+  directUserMessages: number
+  assistantTextMessages: number
+  visibleTextBytes: number
+  previewStatus: 'text_only' | 'requires_attachment' | 'unsupported_surface' | 'unsupported_content'
+}>
+
+/**
+ * Count only direct human input and visible assistant text from owned Sessions.
+ * Compacted/replaced surfaces and media remain explicit blockers until the lossless export path handles them.
+ */
+export function previewAccountOwnedWorkbenchSessions(
+  selected: readonly Readonly<{ session: { readonly inspection: { readonly meta: { readonly id: string }, readonly events: readonly SessionEvent[] } },
+    owner: WorkbenchBotSessionOwner }>[],
+): readonly WorkbenchSessionPreview[] {
+  return selected.map(({ session, owner }) => {
+    if (owner.kind !== 'bot' && owner.kind !== 'room' && owner.kind !== 'room_member') {
+      throw new HostAuthorityError('unavailable')
+    }
+    let directUserMessages = 0, assistantTextMessages = 0, visibleTextBytes = 0
+    let requiresAttachment = false, unsupportedSurface = false, unsupportedContent = false
+    for (const event of session.inspection.events) {
+      if (event.surfaceOp && event.surfaceOp !== 'append') unsupportedSurface = true
+      if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
+      if (event.type === 'user/message' && event.data.source.kind !== 'user') continue
+      const blocks = event.type === 'user/message' ? event.data.content : event.data.message.content
+      let text = false
+      for (const block of blocks) {
+        if (block.type === 'text') {
+          visibleTextBytes += Buffer.byteLength(block.text, 'utf8')
+          text ||= block.text.length > 0
+        } else if (block.type === 'image' || block.type === 'file') {
+          requiresAttachment = true
+        } else if (block.type !== 'reasoning' && block.type !== 'tool-call') {
+          unsupportedContent = true
+        }
+      }
+      if (event.type === 'user/message') directUserMessages += 1
+      else if (text) assistantTextMessages += 1
+    }
+    return {
+      sourceSessionId: coordinate(session.inspection.meta.id),
+      ownerKind: owner.kind,
+      ownerId: coordinate(owner.kind === 'bot' ? owner.botId : owner.roomId),
+      part: owner.part,
+      directUserMessages, assistantTextMessages, visibleTextBytes,
+      previewStatus: unsupportedSurface ? 'unsupported_surface'
+        : unsupportedContent ? 'unsupported_content'
+          : requiresAttachment ? 'requires_attachment' : 'text_only',
+    }
+  })
 }
 
 const MAX_STATE_BYTES = 8 * 1024 * 1024

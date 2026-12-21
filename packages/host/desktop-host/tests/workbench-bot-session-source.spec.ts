@@ -2,7 +2,8 @@ import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, tru
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from '../src/workbench-bot-session-source.ts'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, previewAccountOwnedWorkbenchSessions, readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from '../src/workbench-bot-session-source.ts'
 
 const stateBytes = (fields: object = {}) => Buffer.from(JSON.stringify({
   version: 1, mainBotIds: ['desk'], bots: { desk: { id: 'desk' } }, rooms: {}, ...fields,
@@ -153,6 +154,39 @@ it('retains ownership coordinates only for inspected personal Sessions', () => {
   const selected = selectAccountOwnedWorkbenchSessions(sessions, source)
   expect(selected.map(({ session }) => session.revision)).toEqual(['rev:desk', 'rev:personal'])
   expect(selected.map(({ owner }) => owner.kind)).toEqual(['bot', 'room'])
+})
+
+it('previews owned text without exposing prompts, reasoning, synthetic injections or local paths', () => {
+  const events = [
+    { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' },
+      content: [{ type: 'text', text: 'hello' }] } },
+    { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'inject' },
+      content: [{ type: 'text', text: '/Users/me/private/secret' }] } },
+    { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [
+      { type: 'reasoning', text: 'private reasoning' }, { type: 'text', text: '你好' },
+      { type: 'tool-call', name: 'read', arguments: '/Users/me/private/secret' },
+    ] } } },
+  ] as unknown as SessionEvent[]
+  const preview = previewAccountOwnedWorkbenchSessions([{ session: { inspection: { meta: { id: 'local-session' }, events } },
+    owner: { kind: 'bot', botId: 'desk', threadId: 'desk', part: 0 } }])
+  expect(preview).toEqual([{ sourceSessionId: 'local-session', ownerKind: 'bot', ownerId: 'desk', part: 0,
+    directUserMessages: 1, assistantTextMessages: 1, visibleTextBytes: 11, previewStatus: 'text_only' }])
+  expect(JSON.stringify(preview)).not.toMatch(/hello|private|你好/u)
+})
+
+it('marks media and replaced surfaces as not ready for a lossless text export', () => {
+  const user = (surfaceOp: unknown, content: unknown) => ({ type: 'user/message', surfaceOp,
+    data: { source: { kind: 'user' }, content } }) as SessionEvent
+  const media = previewAccountOwnedWorkbenchSessions([{ session: { inspection: { meta: { id: 'media' },
+    events: [user('append', [{ type: 'image', attachment: { name: 'photo' } }])] } },
+  owner: { kind: 'room', roomId: 'personal', part: 0, bridge: { kind: 'none' } } }])
+  expect(media[0]?.previewStatus).toBe('requires_attachment')
+  const replaced = previewAccountOwnedWorkbenchSessions([{ session: { inspection: { meta: { id: 'replaced' },
+    events: [user({ op: 'replace', startSeq: 0, endSeq: 0 }, [{ type: 'text', text: 'new' }])] } },
+  owner: { kind: 'room_member', roomId: 'personal', botId: 'desk', part: 1, bridge: { kind: 'none' } } }])
+  expect(replaced[0]?.previewStatus).toBe('unsupported_surface')
+  expect(() => previewAccountOwnedWorkbenchSessions([{ session: { inspection: { meta: { id: '/Users/me/private' },
+    events: [] } }, owner: { kind: 'bot', botId: 'desk', threadId: 'desk', part: 0 } }])).toThrow(/unavailable/u)
 })
 
 it('fences Bot membership changes even when all newly claimed Session IDs were already ambiguous', () => {
