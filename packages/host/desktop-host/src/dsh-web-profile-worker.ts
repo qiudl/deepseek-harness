@@ -925,9 +925,9 @@ export class DshWebProfileWorkerFactory {
     stopped: () => boolean, exited: AbortSignal,
   ): Promise<PrivateTwinWorkerReply> {
     const command = parsePrivateTwinWorkerCommand(value)
-    // REQ-20261221-0004: the first private twin read after a cold Profile start can lose to the
-    // worker's own warm-up; keep the same budget as the other Profile worker operations.
-    const active = AbortSignal.any([signal, exited, AbortSignal.timeout(15_000)])
+    // REQ-20261221-0004: a cold Profile worker can stall for tens of seconds while its plugins
+    // initialize, so give the private twin calls a budget above that warm-up.
+    const active = AbortSignal.any([signal, exited, AbortSignal.timeout(30_000)])
     active.throwIfAborted()
     if (stopped()) throw new HostAuthorityError('stale')
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }

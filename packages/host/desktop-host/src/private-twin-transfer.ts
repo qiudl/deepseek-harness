@@ -111,7 +111,7 @@ export class PrivateTwinTransfer {
       }
       if (command.operation === 'claim') return await this.claim(authority, profile, command)
       if (command.operation === 'main-bot' || command.operation === 'project-role') {
-        const signal = AbortSignal.any([authority.signal, this.connection, AbortSignal.timeout(6000)])
+        const signal = AbortSignal.any([authority.signal, this.connection, AbortSignal.timeout(15_000)])
         const receiver = authority.capture(profile)
         receiver.assertCurrent()
         const response = await receiver.operate(command, signal)
@@ -302,7 +302,7 @@ export class PrivateTwinTransfer {
   private async claim(authority: TransferAuthority, profile: string,
     command: Extract<HostPrivateTwinCommand, { operation: 'claim' }>): Promise<HostPrivateTwinResult> {
     if (this.lease) throw new HostAuthorityError('busy')
-    const lifetime = AbortSignal.timeout(20_000)
+    const lifetime = AbortSignal.timeout(40_000)
     const signal = AbortSignal.any([this.connection, authority.signal, lifetime])
     const receiver = authority.capture(profile)
     receiver.assertCurrent()
