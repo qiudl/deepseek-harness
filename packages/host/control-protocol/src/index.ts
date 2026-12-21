@@ -310,6 +310,8 @@ export type {
   ProfileStatusResult,
   ProfileWorkbenchSessionSourceRequest,
   ProfileWorkbenchSessionSourceResult,
+  ProfileWorkbenchSessionPreviewRequest,
+  ProfileWorkbenchSessionPreviewResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
   ProfileWorkbenchPluginStateRequest,

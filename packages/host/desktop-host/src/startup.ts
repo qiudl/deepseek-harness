@@ -55,7 +55,7 @@ import { ProfileExtensionExecutor } from './profile-extension-executor.ts'
 import { readProfileSkillCatalog, readProfileSkillRuntime } from './skill-worker-client.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { DesktopHost } from './desktop-host.ts'
-import { readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from './workbench-bot-session-source.ts'
+import { previewAccountOwnedWorkbenchSessions, readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from './workbench-bot-session-source.ts'
 import { readWorkbenchPortableSettings } from './workbench-portable-settings-source.ts'
 import { readWorkbenchPluginState } from './workbench-plugin-state-source.ts'
 import { readWorkbenchSkillResources, readWorkbenchSkillSource } from './workbench-skill-source.ts'
@@ -1126,6 +1126,36 @@ export async function startDesktopHostApplication(
           'dsh-workbench-session-source/v2', scope.sourceProfileId, scope.sourceBindingGeneration,
           scope.targetProfileId, scope.targetBindingVersion, generation, home, ownership.digest, ownedRevisions,
         ])).digest('hex')
+      },
+      workbenchSessionPreview: async (scope, signal) => {
+        signal.throwIfAborted()
+        const profileRoot = profileDirectory(scope.sourceProfileId)
+        const home = managedBotHome(profileRoot, true)
+        if (home === undefined) throw new HostAuthorityError('unavailable')
+        const ownership = readWorkbenchBotSessions(profileRoot, home, uid)
+        const { generation, sessions } = await targetFor(scope.sourceProfileId).readActiveSessionInspections({
+          maxSessions: 10_000, maxBytes: 64 * 1024 * 1024,
+        }, signal)
+        if (managedBotHome(profileRoot, true) !== home || readWorkbenchBotSessions(profileRoot, home, uid).digest !== ownership.digest) {
+          throw new HostAuthorityError('stale')
+        }
+        const selected = selectAccountOwnedWorkbenchSessions(sessions, ownership)
+        const summaries = previewAccountOwnedWorkbenchSessions(selected)
+        const count = (status: string) => summaries.filter(row => row.previewStatus === status).length
+        return {
+          source_fingerprint: createHmac('sha256', deviceIndexKey).update(JSON.stringify([
+            'dsh-workbench-session-source/v2', scope.sourceProfileId, scope.sourceBindingGeneration,
+            scope.targetProfileId, scope.targetBindingVersion, generation, home, ownership.digest,
+            selected.map(({ session }) => session.revision),
+          ])).digest('hex') as HostControlSha256,
+          sessions: summaries.length,
+          direct_user_messages: summaries.reduce((sum, row) => sum + row.directUserMessages, 0),
+          assistant_text_messages: summaries.reduce((sum, row) => sum + row.assistantTextMessages, 0),
+          visible_text_bytes: summaries.reduce((sum, row) => sum + row.visibleTextBytes, 0),
+          requires_attachment: count('requires_attachment'),
+          unsupported_surface: count('unsupported_surface'),
+          unsupported_content: count('unsupported_content'),
+        }
       },
       workbenchPortableSettings: (scope, signal) => targetFor(scope.sourceProfileId).inspectActiveGeneration(async (generation) => {
         const settings = await readWorkbenchPortableSettings(profileDirectory(scope.sourceProfileId), generation, uid, signal)

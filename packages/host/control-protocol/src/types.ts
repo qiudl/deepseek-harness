@@ -245,6 +245,26 @@ export interface ProfileWorkbenchSessionSourceResult {
   readonly result: { readonly source_fingerprint: HostControlSha256 }
 }
 
+/** Bounded, text-free summary of Sessions eligible for Account Workbench export. */
+export type ProfileWorkbenchSessionPreviewRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
+  readonly method: 'profile.workbench_session_preview'
+}
+
+/** Aggregate preview counters and the unchanged source fingerprint. */
+export type ProfileWorkbenchSessionPreviewResult = Omit<ProfileWorkbenchSessionSourceResult, 'method' | 'result'> & {
+  readonly method: 'profile.workbench_session_preview'
+  readonly result: {
+    readonly source_fingerprint: HostControlSha256
+    readonly sessions: number
+    readonly direct_user_messages: number
+    readonly assistant_text_messages: number
+    readonly visible_text_bytes: number
+    readonly requires_attachment: number
+    readonly unsupported_surface: number
+    readonly unsupported_content: number
+  }
+}
+
 /** Read selected portable preferences for the connection's verified Workbench Account. */
 export type ProfileWorkbenchPortableSettingsRequest = Omit<ProfileWorkbenchSessionSourceRequest, 'method'> & {
   readonly method: 'profile.workbench_portable_settings'
@@ -2721,6 +2741,8 @@ export type HostControlFrame =
   | ProfileStatusResult
   | ProfileWorkbenchSessionSourceRequest
   | ProfileWorkbenchSessionSourceResult
+  | ProfileWorkbenchSessionPreviewRequest
+  | ProfileWorkbenchSessionPreviewResult
   | ProfileWorkbenchPortableSettingsRequest
   | ProfileWorkbenchPortableSettingsResult
   | ProfileWorkbenchPluginStateRequest

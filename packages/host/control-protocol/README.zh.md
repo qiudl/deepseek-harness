@@ -36,6 +36,8 @@ kind: "package-reference"
 
 `profile.workbench_session_source` 接受当前认证连接持有的来源 Profile 签名选择器和目标账号绑定。响应仅包含 `source_fingerprint`，这是限于这对绑定的不透明摘要。Host 具备用于工作台预览的只读 Session 来源时才公布此方法。
 
+`profile.workbench_session_preview` 使用相同授权和独立公布的能力，返回来源指纹、已归属 Session、可见消息和正文的有界汇总计数，以及需要附件或暂不支持的界面处理的数量。响应不包含 Session ID、提示词、标题、路径或原始内容。
+
 `profile.workbench_portable_settings` 使用同一对绑定，返回所选偏好及其 `source_fingerprint`。响应接受内置语言和主题值，以及限定范围的整数字号。未出现的字段表示没有明确保存的便携覆盖值。签名握手为此方法公布独立能力。
 
 `profile.workbench_plugin_state` 使用同一对绑定，签名握手为其公布独立能力。响应包含包名、固定版本、npm 或随包来源类型、可选启用偏好、不可用项计数和来源指纹。各项按包名字典序排列，每个包名最多出现一次。安装路径和私有依赖地址留在设备上。

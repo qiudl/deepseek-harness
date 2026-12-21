@@ -34,6 +34,8 @@ The transport is not JSON-RPC. A malformed line is a connection-fatal protocol v
 
 `profile.workbench_session_source` accepts the signed source Profile selector and target Account binding from the authenticated connection. Its result contains only `source_fingerprint`, an opaque digest scoped to the source and target bindings. The Host advertises this method when it has a read-only Session source for Workbench previews.
 
+`profile.workbench_session_preview` uses the same grants and separately advertised capability. It returns the source fingerprint and bounded aggregate counts for owned Sessions, visible messages and text bytes, plus counts that require attachment or unsupported surface handling. The response carries no Session ID, prompt, title, path or raw content.
+
 `profile.workbench_portable_settings` uses the same bindings and returns the selected preferences and their `source_fingerprint`. Its result accepts built-in locale and theme values and bounded integer font sizes. Omitted fields have no explicit portable override. The method has its own capability on the signed handshake.
 
 `profile.workbench_plugin_state` uses the same bindings and a separate signed handshake capability. It returns exact package names, pinned versions, npm or bundled source kinds, optional enable preferences, an unavailable count, and a source fingerprint. Each entry appears once in package-name order. The response excludes installation paths and private dependency sources.

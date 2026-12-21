@@ -189,6 +189,8 @@ import type {
   ProfileStatusResult,
   ProfileWorkbenchSessionSourceRequest,
   ProfileWorkbenchSessionSourceResult,
+  ProfileWorkbenchSessionPreviewRequest,
+  ProfileWorkbenchSessionPreviewResult,
   ProfileWorkbenchPortableSettingsRequest,
   ProfileWorkbenchPortableSettingsResult,
   ProfileWorkbenchPluginStateRequest,
@@ -2201,7 +2203,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Request
   | ProfileRecoveryMaterialsDescribeRequest | ProfileRecoveryMaterialsValidateRequest
   | ProfileStatusRequest | ProfileEnsureRequest | ProfileRestoreRequest
-  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
+  | ProfileWorkbenchSessionSourceRequest | ProfileWorkbenchSessionPreviewRequest | ProfileWorkbenchPortableSettingsRequest | ProfileWorkbenchPluginStateRequest
   | ProfileWorkbenchSkillSourceRequest
   | ProfileWorkbenchSkillResourcesRequest
   | ProfileBootstrapLocalRequest | ProfileRestoreLocalRequest | ProfileOpenRequest | ProfileOpenLocalRequest
@@ -2626,7 +2628,7 @@ function decodeProfileRequest(frame: Record<string, unknown>):
         package_receipt: skillHubPackageReceipt(params.package_receipt),
         execution: skillHubExecutionReport(params.execution) } }
   }
-  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_portable_settings'
+  if (frame.method === 'profile.workbench_session_source' || frame.method === 'profile.workbench_session_preview' || frame.method === 'profile.workbench_portable_settings'
     || frame.method === 'profile.workbench_plugin_state' || frame.method === 'profile.workbench_skill_source'
     || frame.method === 'profile.workbench_skill_resources') {
     const selected = frame.method === 'profile.workbench_skill_resources'
@@ -3167,7 +3169,7 @@ function decodeProfileResult(frame: Record<string, unknown>):
   | ProfileSkillHubClockV2Result
   | ProfileRecoveryMaterialsDescribeResult | ProfileRecoveryMaterialsValidateResult
   | ProfileStatusResult | ProfileEnsureResult | ProfileRestoreResult
-  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
+  | ProfileWorkbenchSessionSourceResult | ProfileWorkbenchSessionPreviewResult | ProfileWorkbenchPortableSettingsResult | ProfileWorkbenchPluginStateResult
   | ProfileWorkbenchSkillSourceResult
   | ProfileWorkbenchSkillResourcesResult
   | ProfileBootstrapLocalResult | ProfileRestoreLocalResult | ProfileOpenResult | ProfileOpenLocalResult
@@ -3323,6 +3325,20 @@ function decodeProfileResult(frame: Record<string, unknown>):
     exactKeys(result, ['source_fingerprint'])
     return { version: 1, type: 'result', request_id, method: frame.method,
       result: { source_fingerprint: digest(result.source_fingerprint) } }
+  }
+  if (frame.method === 'profile.workbench_session_preview') {
+    const keys = ['sessions', 'direct_user_messages', 'assistant_text_messages', 'visible_text_bytes',
+      'requires_attachment', 'unsupported_surface', 'unsupported_content'] as const
+    exactKeys(result, ['source_fingerprint', ...keys])
+    const summary = {} as Record<(typeof keys)[number], number>
+    for (const key of keys) {
+      const value = result[key]
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 100_000_000) reject()
+      summary[key] = value
+    }
+    if (summary.requires_attachment + summary.unsupported_surface + summary.unsupported_content > summary.sessions) reject()
+    return { version: 1, type: 'result', request_id, method: frame.method,
+      result: { source_fingerprint: digest(result.source_fingerprint), ...summary } }
   }
   if (frame.method === 'profile.workbench_portable_settings') {
     exactKeys(result, ['source_fingerprint', 'settings'])

@@ -47,6 +47,26 @@ describe('Host control protocol golden vectors', () => {
     expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private/session'])
   })
 
+  it('round trips a bounded, text-free Workbench Session preview', () => {
+    const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
+    const method = 'profile.workbench_session_preview'
+    const request = { version: 1, type: 'request', request_id: requestId, method, params: {
+      client_instance_id: requestId, host_instance_id: requestId, process_nonce: 'A'.repeat(43),
+      jti: requestId, issued_at: 1000, expires_at: 2000, authority_environment_id: requestId,
+      account_binding_handle: 'binding:workbench', authority_binding_version: 1,
+      source_profile_selector: `${'A'.repeat(32)}.${'A'.repeat(86)}`,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(request)))).toBe(wire(request))
+    const reply = { version: 1, type: 'result', request_id: requestId, method, result: {
+      source_fingerprint: 'c'.repeat(64), sessions: 3, direct_user_messages: 2,
+      assistant_text_messages: 1, visible_text_bytes: 64, requires_attachment: 1,
+      unsupported_surface: 1, unsupported_content: 0,
+    } }
+    expect(encodeHostControlFrame(decodeHostControlFrame(wire(reply)))).toBe(wire(reply))
+    expectMutationsRejected(wire(reply), ['result', 'sessions'], [-1, 1.5, 100_000_001])
+    expectMutationsRejected(wire(reply), ['result', 'session_path'], ['/local/private/session'])
+  })
+
   it('round trips only supported Workbench portable preferences', () => {
     const requestId = '018f0f4c-87f8-7e2d-a2f8-7b93d34e3110'
     const method = 'profile.workbench_portable_settings'
