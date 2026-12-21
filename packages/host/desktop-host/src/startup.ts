@@ -55,7 +55,7 @@ import { ProfileExtensionExecutor } from './profile-extension-executor.ts'
 import { readProfileSkillCatalog, readProfileSkillRuntime } from './skill-worker-client.ts'
 import { reloadProfileMcpRuntime } from './mcp-runtime-ack.ts'
 import { DesktopHost } from './desktop-host.ts'
-import { isAccountOwnedWorkbenchSession, readWorkbenchBotSessions } from './workbench-bot-session-source.ts'
+import { readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from './workbench-bot-session-source.ts'
 import { readWorkbenchPortableSettings } from './workbench-portable-settings-source.ts'
 import { readWorkbenchPluginState } from './workbench-plugin-state-source.ts'
 import { readWorkbenchSkillResources, readWorkbenchSkillSource } from './workbench-skill-source.ts'
@@ -1121,9 +1121,7 @@ export async function startDesktopHostApplication(
         if (managedBotHome(profileRoot, true) !== home || readWorkbenchBotSessions(profileRoot, home, uid).digest !== ownership.digest) {
           throw new HostAuthorityError('stale')
         }
-        const ownedRevisions = sessions.filter(session => isAccountOwnedWorkbenchSession(
-          ownership.owners.get(session.inspection.meta.id), ownership.currentBotIds,
-        )).map(session => session.revision)
+        const ownedRevisions = selectAccountOwnedWorkbenchSessions(sessions, ownership).map(({ session }) => session.revision)
         return createHmac('sha256', deviceIndexKey).update(JSON.stringify([
           'dsh-workbench-session-source/v2', scope.sourceProfileId, scope.sourceBindingGeneration,
           scope.targetProfileId, scope.targetBindingVersion, generation, home, ownership.digest, ownedRevisions,

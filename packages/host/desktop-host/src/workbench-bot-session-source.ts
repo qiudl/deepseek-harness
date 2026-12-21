@@ -40,6 +40,23 @@ export function isAccountOwnedWorkbenchSession(owner: WorkbenchBotSessionOwner |
   return false
 }
 
+/**
+ * Select inspected Sessions that belong to the current personal Workbench source.
+ * @param sessions - bounded Session inspections from the active persistence generation.
+ * @param ownership - current Bot and room ownership read from the same Profile.
+ * @returns admitted Sessions with their private ownership coordinates, in inspection order.
+ */
+export function selectAccountOwnedWorkbenchSessions<T extends { readonly inspection: { readonly meta: { readonly id: string } } }>(
+  sessions: readonly T[], ownership: Pick<OwnershipSnapshot, 'owners' | 'currentBotIds'>,
+): readonly Readonly<{ session: T, owner: WorkbenchBotSessionOwner }>[] {
+  const selected: { session: T, owner: WorkbenchBotSessionOwner }[] = []
+  for (const session of sessions) {
+    const owner = ownership.owners.get(session.inspection.meta.id)
+    if (owner && isAccountOwnedWorkbenchSession(owner, ownership.currentBotIds)) selected.push({ session, owner })
+  }
+  return selected
+}
+
 const MAX_STATE_BYTES = 8 * 1024 * 1024
 const MANAGED_HOME = /^(?:bot|bot-upgrades\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/u
 

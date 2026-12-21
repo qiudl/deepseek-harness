@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, tru
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, readWorkbenchBotSessions } from '../src/workbench-bot-session-source.ts'
+import { inspectWorkbenchBotSessions, isAccountOwnedWorkbenchSession, readWorkbenchBotSessions, selectAccountOwnedWorkbenchSessions } from '../src/workbench-bot-session-source.ts'
 
 const stateBytes = (fields: object = {}) => Buffer.from(JSON.stringify({
   version: 1, mainBotIds: ['desk'], bots: { desk: { id: 'desk' } }, rooms: {}, ...fields,
@@ -135,6 +135,24 @@ it('selects only current personal Bot and unbridged room Sessions for the Workbe
     isAccountOwnedWorkbenchSession(owner, source.currentBotIds)).map(([id]) => id).sort()
   expect(eligible).toEqual(['desk', 'personal', 'personal-member'])
   expect(isAccountOwnedWorkbenchSession(undefined, source.currentBotIds)).toBe(false)
+})
+
+it('retains ownership coordinates only for inspected personal Sessions', () => {
+  const source = inspectWorkbenchBotSessions(stateBytes({
+    bots: { desk: { sessionId: 'desk' }, first: { sessionId: 'shared' }, second: { sessionId: 'shared' } },
+    rooms: {
+      personal: { members: ['desk'] },
+      bridged: { members: ['desk'], channelBridge: { roomId: 'bridged', namespaceId: 'workspace',
+        groupId: 'external', bindingId: 'binding', bindingVersion: 1, state: 'active' } },
+    },
+    externalGroup: { cycles: { 'external:desk:1': { groupId: 'external', botId: 'desk', memberCycle: 1,
+      sessionId: 'external-session', revoked: false } } },
+  }))
+  const sessions = ['desk', 'personal', 'bridged', 'external-session', 'shared', 'unclaimed'].map(id =>
+    ({ inspection: { meta: { id } }, revision: `rev:${id}` }))
+  const selected = selectAccountOwnedWorkbenchSessions(sessions, source)
+  expect(selected.map(({ session }) => session.revision)).toEqual(['rev:desk', 'rev:personal'])
+  expect(selected.map(({ owner }) => owner.kind)).toEqual(['bot', 'room'])
 })
 
 it('fences Bot membership changes even when all newly claimed Session IDs were already ambiguous', () => {
