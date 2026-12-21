@@ -170,8 +170,30 @@ it('previews owned text without exposing prompts, reasoning, synthetic injection
   const preview = previewAccountOwnedWorkbenchSessions([{ session: { inspection: { meta: { id: 'local-session' }, events } },
     owner: { kind: 'bot', botId: 'desk', threadId: 'desk', part: 0 } }])
   expect(preview).toEqual([{ sourceSessionId: 'local-session', ownerKind: 'bot', ownerId: 'desk', part: 0,
-    directUserMessages: 1, assistantTextMessages: 1, visibleTextBytes: 11, previewStatus: 'text_only' }])
+    directUserMessages: 1, assistantTextMessages: 1, visibleTextBytes: 11, previewStatus: 'unsupported_content' }])
   expect(JSON.stringify(preview)).not.toMatch(/hello|private|你好/u)
+})
+
+it('marks visible non-message surfaces and tool blocks as needing a lossless projector', () => {
+  const base = { session: { inspection: { meta: { id: 'local-session' }, events: [] as SessionEvent[] } },
+    owner: { kind: 'bot' as const, botId: 'desk', threadId: 'desk', part: 0 } }
+  const user = { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' },
+    content: [{ type: 'text', text: 'hello' }] } } as SessionEvent
+  const assistant = { type: 'assistant/message', surfaceOp: 'append', data: { message: {
+    content: [{ type: 'text', text: 'world' }] } } } as SessionEvent
+  expect(previewAccountOwnedWorkbenchSessions([{ ...base, session: { inspection: {
+    meta: { id: 'local-session' }, events: [user, assistant],
+  } } }])[0]?.previewStatus).toBe('text_only')
+  for (const extra of [
+    { type: 'system/message', surfaceOp: 'append', data: {} },
+    { type: 'tool/result', surfaceOp: 'append', data: {} },
+    { type: 'assistant/message', surfaceOp: 'append', data: { message: {
+      content: [{ type: 'tool-call', name: 'read', arguments: '/private/path' }] } } },
+  ] as SessionEvent[]) {
+    expect(previewAccountOwnedWorkbenchSessions([{ ...base, session: { inspection: {
+      meta: { id: 'local-session' }, events: [user, extra],
+    } } }])[0]?.previewStatus).toBe('unsupported_content')
+  }
 })
 
 it('marks media and replaced surfaces as not ready for a lossless text export', () => {

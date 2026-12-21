@@ -72,7 +72,8 @@ export type WorkbenchSessionPreview = Readonly<{
 
 /**
  * Count only direct human input and visible assistant text from owned Sessions.
- * Compacted/replaced surfaces and media remain explicit blockers until the lossless export path handles them.
+ * Non-human or non-message surfaces, tool calls, media and replacements remain explicit blockers
+ * until the lossless export path handles them. A text_only result must never imply silent omission.
  */
 export function previewAccountOwnedWorkbenchSessions(
   selected: readonly Readonly<{ session: { readonly inspection: { readonly meta: { readonly id: string }, readonly events: readonly SessionEvent[] } },
@@ -86,8 +87,14 @@ export function previewAccountOwnedWorkbenchSessions(
     let requiresAttachment = false, unsupportedSurface = false, unsupportedContent = false
     for (const event of session.inspection.events) {
       if (event.surfaceOp && event.surfaceOp !== 'append') unsupportedSurface = true
-      if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
-      if (event.type === 'user/message' && event.data.source.kind !== 'user') continue
+      if (event.type !== 'user/message' && event.type !== 'assistant/message') {
+        if (event.surfaceOp) unsupportedContent = true
+        continue
+      }
+      if (event.type === 'user/message' && event.data.source.kind !== 'user') {
+        unsupportedContent = true
+        continue
+      }
       const blocks = event.type === 'user/message' ? event.data.content : event.data.message.content
       let text = false
       for (const block of blocks) {
@@ -96,7 +103,7 @@ export function previewAccountOwnedWorkbenchSessions(
           text ||= block.text.length > 0
         } else if (block.type === 'image' || block.type === 'file') {
           requiresAttachment = true
-        } else if (block.type !== 'reasoning' && block.type !== 'tool-call') {
+        } else if (block.type !== 'reasoning') {
           unsupportedContent = true
         }
       }
