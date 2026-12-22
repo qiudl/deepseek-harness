@@ -37,6 +37,19 @@ it('aborts the original awaited request on owner revoke and keeps another owner 
   })).rejects.toMatchObject({ code: 'unauthorized' })
 })
 
+it('retains a pending collaboration request when a second request from the same owner finishes', async () => {
+  const f = await fixture()
+  const proof = { ...f.account, ownerId: f.ownerId }
+  const signal = new AbortController().signal
+
+  await expect(f.host.withCollaborationAccountRequest(proof, signal, async (_profile, pending) => {
+    const settled = await f.host.withCollaborationAccountRequest(proof, signal, async (_sameProfile, owned) => owned)
+    f.host.revokeOwner(f.ownerId)
+    expect(settled.aborted).toBe(false)
+    expect(pending.reason).toMatchObject({ code: 'unauthorized' })
+  })).rejects.toMatchObject({ code: 'unauthorized' })
+})
+
 it.each(['registry_rotation', 'profile_revoke',
   'original_abort'] as const)('cancels the live request at %s and never revives it on a later grant', async (boundary) => {
   const f = await fixture(), own = new AbortController(), proof = { ...f.account, ownerId: f.ownerId }
