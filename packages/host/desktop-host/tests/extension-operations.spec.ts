@@ -420,6 +420,23 @@ describe('Profile extension operations', () => {
     await engine.dispose(); await f.operations.dispose()
   })
 
+  it('records the rejected prepare shape while keeping fixture payload values out of the reason', async () => {
+    const f = setup()
+    const cases = [
+      [JSON.stringify({ action: 'update', value: 'private-fixture' }), 'update:2'],
+      [JSON.stringify({ action: 'private fixture', value: 'private-fixture' }), 'none:2'],
+      ['["private-fixture"]', 'unparsed:-1'],
+      ['{private-fixture', 'unparsed:-1'],
+    ] as const
+    for (const [payload, shape] of cases) {
+      await expect(f.operations.prepare(f.authority, 'unsupported' as never, payload)).rejects.toMatchObject({
+        message: `invalid_input:unsuppor:${shape}`,
+        extensionStage: 'prepare_shape',
+      })
+    }
+    await f.operations.dispose()
+  })
+
   it('rejects malformed recovery plans, missing recovery support and changed prepare authority', async () => {
     const f = setup()
     await expect(f.operations.prepare(f.authority, 'invalid' as never, 'payload')).rejects.toThrow('invalid_input')
