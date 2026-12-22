@@ -1,11 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { runProfilePluginCommand } from '../src/plugin-command.ts'
 import { ProfilePluginExecutor } from '../src/profile-plugin-executor.ts'
-import { assertWindowsExtensionDirectory, readWindowsExtensionStateFile, readWindowsExtensionBackupFile } from '../src/windows-extension-files.ts'
+import { assertWindowsPluginTreeCapturable, captureWindowsPluginTree } from '../src/windows-bundled-plugin-recovery.ts'
+import {
+  assertWindowsExtensionDirectory,
+  readWindowsExtensionBackupFile,
+  readWindowsExtensionPrivateBytes,
+  readWindowsExtensionStateFile,
+} from '../src/windows-extension-files.ts'
 import { assertWindowsWorkerMutableFileEvidence } from '../src/windows-isolated-profile.ts'
 import type { ExtensionReceipt, PluginToggleRecovery } from '../src/extension-operations.ts'
 import type { PluginTogglePlan } from '../src/plugin-toggle-plan.ts'
@@ -274,6 +280,94 @@ it('refuses worker files with denied, incomplete, or duplicated ACL principals',
   }
   // Duplicate expected principals cannot satisfy the complete three-principal set.
   expect(() => { assertWindowsWorkerMutableFileEvidence(mutableEvidence(), 'S-1-5-18') }).toThrow()
+})
+
+it('checks the length of plugin bytes returned by the Windows native reader', () => {
+  const { profile, windows } = commandFixture()
+  const path = join(profile, 'plugin.js')
+  const contents = Buffer.from('plugin')
+  writeFileSync(path, contents)
+  windows.bindings.readPrivateFile.mockImplementation(file => ({
+    contents: readFileSync(file),
+    evidence: mutableEvidence(),
+  }))
+
+  expect(readWindowsExtensionPrivateBytes(windows, path, contents.length)).toEqual(contents)
+  expect(() => readWindowsExtensionPrivateBytes(windows, path, contents.length - 1))
+    .toThrow('unsafe_plugin_archive')
+  expect(windows.bindings.readPrivateFile).toHaveBeenLastCalledWith(path, contents.length - 1)
+})
+
+it('captures a stable, content-bound inventory of the Windows plugin tree', async () => {
+  const { profile, windows } = commandFixture()
+  const nested = join(profile, 'a')
+  const plugin = join(nested, 'plugin.js')
+  writeFileSync(join(profile, 'z.json'), '{}')
+  mkdirSync(nested)
+  writeFileSync(plugin, 'before')
+
+  const checkpoint = await captureWindowsPluginTree(windows, profile)
+  expect(JSON.parse(checkpoint.bytes.toString('utf8'))).toEqual({
+    version: 1,
+    entries: [
+      { path: 'a', kind: 'directory' },
+      { path: 'a/plugin.js', kind: 'file', size: 6, digest: createHash('sha256').update('before').digest('hex') },
+      { path: 'z.json', kind: 'file', size: 2, digest: createHash('sha256').update('{}').digest('hex') },
+    ],
+  })
+  expect(checkpoint.digest).toBe(createHash('sha256').update(checkpoint.bytes).digest('hex'))
+  expect(await captureWindowsPluginTree(windows, profile)).toEqual(checkpoint)
+
+  writeFileSync(plugin, 'after!')
+  expect((await captureWindowsPluginTree(windows, profile)).digest).not.toBe(checkpoint.digest)
+})
+
+it('rejects a Windows plugin checkpoint if a listed file disappears during capture', async () => {
+  const { profile, windows } = commandFixture()
+  const plugin = join(profile, 'plugin.js')
+  writeFileSync(plugin, 'fixture')
+  windows.bindings.readPrivateFile.mockImplementationOnce((path) => {
+    rmSync(path)
+    return undefined
+  })
+
+  await expect(captureWindowsPluginTree(windows, profile)).rejects.toThrow('unsafe_plugin_tree')
+  expect(windows.bindings.readPrivateFile).toHaveBeenCalledWith(plugin, expect.any(Number))
+})
+
+offWindows('refuses a linked plugin file before opening it during backup', async () => {
+  const { root, profile, windows } = commandFixture()
+  const external = join(root, 'external.js')
+  writeFileSync(external, 'outside the plugin tree')
+  symlinkSync(external, join(profile, 'plugin.js'))
+
+  await expect(assertWindowsPluginTreeCapturable(windows, profile)).rejects.toThrow('unsafe_plugin_tree')
+  await expect(captureWindowsPluginTree(windows, profile)).rejects.toThrow('unsafe_plugin_tree')
+  expect(windows.bindings.readPrivateFile).not.toHaveBeenCalled()
+})
+
+it('rejects a plugin tree beyond the checkpoint depth limit', async () => {
+  const { profile, windows } = commandFixture()
+  const withinLimit = join(profile, ...Array<string>(64).fill('child'))
+  mkdirSync(withinLimit, { recursive: true })
+  await expect(assertWindowsPluginTreeCapturable(windows, profile)).resolves.toBeUndefined()
+
+  mkdirSync(join(withinLimit, 'extra'))
+  await expect(assertWindowsPluginTreeCapturable(windows, profile)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  await expect(captureWindowsPluginTree(windows, profile)).rejects.toMatchObject({ code: 'runtime_incompatible' })
+  expect(windows.bindings.readPrivateFile).not.toHaveBeenCalled()
+})
+
+it('rejects a Windows plugin checkpoint if a nested directory is a reparse point', async () => {
+  const { profile, windows } = commandFixture()
+  const nested = join(profile, 'junction')
+  mkdirSync(nested)
+  windows.bindings.inspectExistingDirectory
+    .mockReturnValueOnce(evidence('directory'))
+    .mockReturnValueOnce({ ...evidence('directory'), reparsePoint: true })
+
+  await expect(captureWindowsPluginTree(windows, profile)).rejects.toMatchObject({ code: 'unavailable' })
+  expect(windows.bindings.inspectExistingDirectory).toHaveBeenLastCalledWith(nested)
 })
 
 it('backs up and validates Windows plugin toggles through private native files', async () => {
